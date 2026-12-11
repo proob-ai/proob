@@ -262,6 +262,7 @@ fn tlc_finds_no_violation_of_the_holding_invariant_and_a_trace_for_the_others() 
     let adapter = TlaAdapter::at(".");
     let holds = adapter.check(&fixture(), &binding(MUTUAL_EXCLUSION), Budget::DEFAULT, Seed(0)).expect("runs");
     assert_eq!(holds.outcome, CheckOutcome::NoViolation);
+    assert_eq!(holds.unchecked, ["CountBelowTwo", "SomeoneEnters"], "the cfg's other checks are named");
     let names: Vec<&str> = holds.tool_versions.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(names, ["java", "tlc"]);
     let fails = adapter.check(&fixture(), &binding(COUNT_BELOW_TWO), Budget::DEFAULT, Seed(0)).expect("runs");

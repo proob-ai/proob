@@ -213,6 +213,10 @@ pub enum Readiness {
 pub struct Check {
     pub outcome: CheckOutcome,
     pub tool_versions: ToolVersions,
+    /// The checks the model lists that this check did not run (TLA+: the
+    /// cfg's other invariants and properties); for text output only, never
+    /// evidence.
+    pub unchecked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

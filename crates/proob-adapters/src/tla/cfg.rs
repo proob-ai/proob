@@ -80,6 +80,13 @@ pub fn only(cfg: &str, name: &str) -> String {
         .collect()
 }
 
+/// The invariants and properties the cfg lists that `only(cfg, name)` drops,
+/// each once, in the cfg's order: what a check of `name` does not check.
+pub fn dropped(cfg: &str, name: &str) -> Vec<String> {
+    let listed = names(cfg, &[INVARIANTS, PROPERTIES].concat());
+    listed.iter().enumerate().filter(|(i, n)| *n != name && !listed[..*i].contains(n)).map(|(_, n)| n.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +112,13 @@ mod tests {
         assert_eq!(names("INIT Init NEXT Next \\* SPECIFICATION Spec\n", &["SPECIFICATION"]), Vec::<String>::new());
         assert_eq!(checked_as(CFG, "Live"), Checked::Property);
         assert_eq!(checked_as(CFG, "TypeOK"), Checked::Invariant);
+    }
+
+    #[test]
+    fn dropped_names_every_other_invariant_and_property_once() {
+        assert_eq!(dropped(CFG, "Safety"), vec!["TypeOK", "Other", "Live"]);
+        assert_eq!(dropped(CFG, "Live"), vec!["TypeOK", "Safety", "Other"]);
+        assert_eq!(dropped("INVARIANT A B\nINVARIANT A\n", "B"), vec!["A"]);
+        assert_eq!(dropped("SPECIFICATION Spec\nINVARIANT Inv\n", "Inv"), Vec::<String>::new());
     }
 }

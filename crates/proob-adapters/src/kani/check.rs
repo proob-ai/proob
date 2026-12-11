@@ -51,12 +51,20 @@ pub fn run(adapter: &KaniAdapter, repo: &Path, binding: &Binding) -> Result<Chec
     let tc = match resolve(adapter.tool_env()) {
         Resolution::Ready(tc) => tc,
         Resolution::Missing { reason, versions } => {
-            return Ok(Check { outcome: CheckOutcome::Errored { reason }, tool_versions: versions });
+            return Ok(Check {
+                outcome: CheckOutcome::Errored { reason },
+                tool_versions: versions,
+                unchecked: Vec::new(),
+            });
         }
     };
     let target = target_base(&root, adapter.tool_env())?.join(TARGET_SUBDIR);
     if let Err(reason) = room(&target) {
-        return Ok(Check { outcome: CheckOutcome::Errored { reason }, tool_versions: tc.versions });
+        return Ok(Check {
+            outcome: CheckOutcome::Errored { reason },
+            tool_versions: tc.versions,
+            unchecked: Vec::new(),
+        });
     }
     let _held = lock(&target)?;
     let temp = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
@@ -74,13 +82,14 @@ pub fn run(adapter: &KaniAdapter, repo: &Path, binding: &Binding) -> Result<Chec
                 reason: format!("Kani changed Cargo.lock and proob could not restore it: {e}"),
             },
             tool_versions: tc.versions,
+            unchecked: Vec::new(),
         });
     }
     let outcome = match ran {
         Ok(out) => judge(&out, std::fs::read_to_string(&sarif).ok().as_deref(), &r),
         Err(e) => stopped(&e),
     };
-    Ok(Check { outcome, tool_versions: tc.versions })
+    Ok(Check { outcome, tool_versions: tc.versions, unchecked: Vec::new() })
 }
 
 /// The outcome of a run that never finished: always errored.

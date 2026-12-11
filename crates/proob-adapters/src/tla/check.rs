@@ -47,7 +47,11 @@ pub fn run(adapter: &TlaAdapter, repo: &Path, binding: &Binding) -> Result<Check
     let tools = match resolve(adapter.tool_env()) {
         Resolution::Ready(tools) => tools,
         Resolution::Missing { reason, versions } => {
-            return Ok(Check { outcome: CheckOutcome::Errored { reason }, tool_versions: versions });
+            return Ok(Check {
+                outcome: CheckOutcome::Errored { reason },
+                tool_versions: versions,
+                unchecked: Vec::new(),
+            });
         }
     };
     let lab = Lab::new(adapter, repo, binding, &r)?;
@@ -55,7 +59,7 @@ pub fn run(adapter: &TlaAdapter, repo: &Path, binding: &Binding) -> Result<Check
         Ok(out) => (judge(&out, r.name.as_str()), versions_of(&tools, &out)),
         Err(e) => (stopped(&e), tools.versions.clone()),
     };
-    Ok(Check { outcome, tool_versions: versions })
+    Ok(Check { outcome, tool_versions: versions, unchecked: lab.unchecked })
 }
 
 /// The tools' versions with the TLC release the run printed.
@@ -130,6 +134,8 @@ pub(crate) struct Lab {
     dir: tempfile::TempDir,
     /// The bound module's copy.
     pub(crate) spec: PathBuf,
+    /// The cfg's other invariants and properties, which the generated cfg drops.
+    pub(crate) unchecked: Vec<String>,
     runs: Cell<u32>,
 }
 
@@ -148,7 +154,8 @@ impl Lab {
         let generated = model.join(CFG_NAME);
         std::fs::write(&generated, cfg::only(&original, r.name.as_str())).map_err(|e| io(&generated, e))?;
         let name = Path::new(r.module.as_str()).file_name().unwrap_or_default();
-        Ok(Lab { spec: model.join(name), dir, runs: Cell::new(0) })
+        let unchecked = cfg::dropped(&original, r.name.as_str());
+        Ok(Lab { spec: model.join(name), dir, unchecked, runs: Cell::new(0) })
     }
 
     /// One TLC run in the lab, with a metadir of its own (TLC refuses to reuse one).

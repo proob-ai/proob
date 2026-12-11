@@ -139,7 +139,7 @@ pub fn run(
         Ok(parsed) => outcome_of(&parsed, &r, budget, seed, adapter.witness(), &out),
         Err(e) => CheckOutcome::Errored { reason: format!("pytest's JUnit report could not be read: {e}") },
     };
-    Ok(Check { outcome, tool_versions: tools.versions })
+    Ok(Check { outcome, tool_versions: tools.versions, unchecked: Vec::new() })
 }
 
 /// Why pytest wrote no report. A configuration whose `addopts` names a
@@ -157,7 +157,7 @@ pub fn no_report(out: &Output) -> String {
 }
 
 fn errored(reason: String, tool_versions: ToolVersions) -> Check {
-    Check { outcome: CheckOutcome::Errored { reason }, tool_versions }
+    Check { outcome: CheckOutcome::Errored { reason }, tool_versions, unchecked: Vec::new() }
 }
 
 /// The end of what the runner printed: stderr when it said anything there, else stdout.
