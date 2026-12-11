@@ -8,7 +8,7 @@ use proob_adapters::tla::TlaAdapter;
 use proob_adapters::tla::check::{outcome, plan, stopped};
 use proob_adapters::tla::tools::{JAR_ENV, Resolution, Tools, resolve};
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, CheckOutcome, RegistryError, ScoreOutcome, Seed, TokenProblem,
+    Adapter, AdapterError, Binding, Budget, CheckOutcome, RegistryError, ScoreOutcome, Seed, TokenProblem, WITNESS_CAP,
 };
 use proob_core::types::Kind;
 use proob_facts::parsers::tlc::classify;
@@ -205,6 +205,42 @@ fn each_row_of_the_outcome_table() {
         "the exit code must agree"
     );
     assert!(reason(&outcome(classify(&stdout, ""), None, "M")).contains("signal"));
+}
+
+/// TLC's stdout for an `error` followed by a 15-state trace of five
+/// variables per state, too long for any cap to hold whole.
+fn long_race(error: &str) -> String {
+    let state = |i: usize| {
+        let vars =
+            ["owner", "queue", "pending", "done", "epoch"].map(|v| format!("/\\ {v} = <<\"req{i}\", {i}, {}>>", i * 7));
+        format!("State {i}: <Step line {i}, col 1 to line {i}, col 40 of module Race>\n{}\n\n", vars.join("\n"))
+    };
+    let states: String = (1..=15).map(state).collect();
+    format!("{error}\nError: The behavior up to this point is:\n{states}15 states generated\nFinished in 00s\n")
+}
+
+#[test]
+fn a_violation_trace_past_the_witness_cap_keeps_the_first_and_last_states_and_counts_the_rest() {
+    let CheckOutcome::Violation { trace } =
+        outcome(classify(&long_race("Error: Invariant Inv is violated."), ""), Some(12), "Inv")
+    else {
+        panic!()
+    };
+    assert!(trace.len() <= WITNESS_CAP, "{} bytes", trace.len());
+    assert!(trace.starts_with("Invariant Inv is violated.\nState 1: <Step"), "{trace}");
+    let shown = trace.lines().filter(|l| l.starts_with("State ")).count();
+    let gap =
+        format!("… {} states left out (15 in all); TLC's raw output has the full trace\nState 15: <Step", 15 - shown);
+    assert!(trace.contains(&gap), "{trace}");
+    assert!(trace.ends_with("/\\ epoch = <<\"req15\", 15, 105>>"), "the last state whole: {trace}");
+}
+
+#[test]
+fn a_deadlock_trace_fits_the_reason_cap_and_keeps_its_last_state() {
+    let why = reason(&outcome(classify(&long_race("Error: Deadlock reached."), ""), Some(11), "Inv")).to_string();
+    assert!(why.len() <= 600, "{} bytes", why.len());
+    assert!(why.contains("states left out (15 in all)"), "{why}");
+    assert!(why.ends_with("/\\ epoch = <<\"req15\", 15, 105>>"), "the last state whole: {why}");
 }
 
 #[test]

@@ -164,8 +164,8 @@ about the design over the constants in its `.cfg`, never about the code: TLC nev
 code, and nothing checks that the code follows the spec.
 
 `check` runs TLC on the module with only the bound name checked. `outcome.result` is
-`no_violation`, `violation` (with `trace`: the violated property and the trace's first and last
-states), or `errored` (with `reason`); `tool_versions` records the TLC release. The words for a
+`no_violation`, `violation` (with `trace`: the violated property and the trace's states in order; when they
+do not fit, the first ones that do, a line counting the rest, and the last), or `errored` (with `reason`); `tool_versions` records the TLC release. The words for a
 local `no_violation` are "model-checked locally over the constants in the cfg: unverified until
 the default-branch run". A `violation` is read as a counterexample: quote the trace, offer the
 two exits (fix the design in the code and the spec, or amend the statement).

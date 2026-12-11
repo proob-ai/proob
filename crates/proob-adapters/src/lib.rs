@@ -178,7 +178,8 @@ pub enum CheckOutcome {
     /// A model: the model checker explored every reachable state of the
     /// spec under its constants and the bound property held in all of them.
     NoViolation,
-    /// A model: the bound property fails; the trace's first and last states.
+    /// A model: the bound property fails; the trace's states, every one that
+    /// fits `WITNESS_CAP` and always the last.
     Violation {
         trace: String,
     },

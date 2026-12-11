@@ -18,19 +18,19 @@
 pub enum Class {
     /// TLC explored every reachable state and found no error.
     NoError,
-    /// A state violates the invariant `invariant`; `trace` is the error
-    /// trace's first and last states.
+    /// A state violates the invariant `invariant`; `trace` is every state
+    /// of the error trace, in order, one string each (render with `trace`).
     InvariantViolated {
         invariant: String,
-        trace: String,
+        trace: Vec<String>,
     },
     /// A behaviour violates a temporal property; `trace` as above.
     TemporalViolated {
-        trace: String,
+        trace: Vec<String>,
     },
     /// A reachable state has no successor and the cfg checks deadlock.
     Deadlock {
-        trace: String,
+        trace: Vec<String>,
     },
     /// SANY could not parse a module.
     ParseError {
@@ -92,7 +92,7 @@ pub fn classify(stdout: &str, stderr: &str) -> Class {
 
 /// The class of the one `Error:` line at `at`.
 fn violation(lines: &[&str], at: usize, line: &str) -> Class {
-    let trace = || trace(&lines[at + 1..]);
+    let trace = || states(&lines[at + 1..]).iter().map(|b| b.join("\n")).collect();
     if line == TEMPORAL {
         return Class::TemporalViolated { trace: trace() };
     }
@@ -134,19 +134,41 @@ fn detail_after(lines: &[&str], marker: &str) -> String {
         .join("; ")
 }
 
-/// The error trace's first and last states, with how many there are:
-/// `State <n>: …` and `Back to state <n>: …` headers, each with the
-/// variable lines under it.
-pub fn trace(lines: &[&str]) -> String {
-    let blocks = states(lines);
-    match blocks.as_slice() {
+/// The error trace's states as text of at most `budget` bytes, so the
+/// caller's own cap never cuts it: every state when they fit, since the
+/// middle states are the interleaving that explains a race. Otherwise the
+/// last (violating) state whole, after the first states that fit in order
+/// and one line saying how many were left out.
+pub fn trace(states: &[String], budget: usize) -> String {
+    let whole = states.join("\n");
+    match states {
         [] => "(TLC printed no trace)".to_string(),
-        [only] => only.join("\n"),
-        [first, .., last] => {
-            let gap = if blocks.len() > 2 { format!("\n… ({} states in all)\n", blocks.len()) } else { "\n".into() };
-            format!("{}{gap}{}", first.join("\n"), last.join("\n"))
+        [only] => only.clone(),
+        _ if whole.len() <= budget => whole,
+        // shortcut: the last state alone does not fit, so print the first and
+        // last as before and let the caller's cap cut it.
+        [first, .., last] if gap(states.len(), states.len()).len() + 1 + last.len() > budget => {
+            format!("{first}\n… ({} states in all)\n{last}", states.len())
+        }
+        [head @ .., last] => {
+            let room = budget - gap(states.len(), states.len()).len() - 1 - last.len();
+            let kept: Vec<&str> = head
+                .iter()
+                .scan(0, |used, s| {
+                    *used += s.len() + 1;
+                    (*used <= room).then_some(s.as_str())
+                })
+                .collect();
+            let shown = kept.iter().map(|s| format!("{s}\n")).collect::<String>();
+            format!("{shown}{}\n{last}", gap(head.len() - kept.len(), states.len()))
         }
     }
+}
+
+/// The line that stands for the states a budget left out; `gap(n, n)` is
+/// the longest it gets for an `n`-state trace.
+fn gap(left_out: usize, all: usize) -> String {
+    format!("… {left_out} states left out ({all} in all); TLC's raw output has the full trace")
 }
 
 fn states<'a>(lines: &[&'a str]) -> Vec<Vec<&'a str>> {
@@ -198,6 +220,11 @@ mod tests {
         classify(&read(&format!("{case}.stdout.txt")), &read(&format!("{case}.stderr.txt")))
     }
 
+    /// The whole trace, as an unbounded caller sees it.
+    fn all(states: &[String]) -> String {
+        trace(states, usize::MAX)
+    }
+
     #[test]
     fn a_complete_run_without_error_is_no_error_and_names_its_release() {
         assert_eq!(captured("no_error"), Class::NoError);
@@ -205,22 +232,25 @@ mod tests {
     }
 
     #[test]
-    fn an_invariant_violation_names_the_invariant_and_keeps_the_first_and_last_states() {
+    fn an_invariant_violation_names_the_invariant_and_keeps_every_state() {
         let Class::InvariantViolated { invariant, trace } = captured("invariant_violated") else {
             panic!("{:?}", captured("invariant_violated"))
         };
+        let trace = all(&trace);
         assert_eq!(invariant, "CountBelowTwo");
         assert!(trace.starts_with("State 1: <Initial predicate>\n/\\ lock = FALSE"), "{trace}");
-        assert!(trace.contains("… (4 states in all)"), "{trace}");
         assert!(trace.ends_with("/\\ count = 2"), "{trace}");
-        assert!(!trace.contains("State 2:"), "only the first and last: {trace}");
+        let headers: Vec<&str> = trace.lines().filter(|l| l.starts_with("State ")).map(|l| &l[..8]).collect();
+        assert_eq!(headers, ["State 1:", "State 2:", "State 3:", "State 4:"], "every state, in order: {trace}");
     }
 
     #[test]
     fn a_temporal_violation_and_a_deadlock_carry_their_traces() {
         let Class::TemporalViolated { trace } = captured("temporal_violated") else { panic!() };
+        let trace = all(&trace);
         assert!(trace.starts_with("State 1: <Initial predicate>") && trace.ends_with("State 2: Stuttering"), "{trace}");
         let Class::Deadlock { trace } = captured("deadlock") else { panic!("{:?}", captured("deadlock")) };
+        let trace = all(&trace);
         assert!(trace.contains("State 2: <Acquire"), "{trace}");
     }
 
@@ -265,6 +295,43 @@ mod tests {
             "Back to state 1: <Inc>",
             "Finished",
         ];
-        assert_eq!(trace(&lines), "State 1: <Initial predicate>\nx = 0\n… (3 states in all)\nBack to state 1: <Inc>");
+        let blocks: Vec<String> = states(&lines).iter().map(|b| b.join("\n")).collect();
+        assert_eq!(all(&blocks), "State 1: <Initial predicate>\nx = 0\nState 2: <Inc>\nx = 1\nBack to state 1: <Inc>");
+    }
+
+    /// `n` states, `State <i>: <Step>` with two variables each.
+    fn steps(n: usize) -> Vec<String> {
+        (1..=n).map(|i| format!("State {i}: <Step>\n/\\ x = {i}\n/\\ y = {}", i * 2)).collect()
+    }
+
+    fn headers(trace: &str) -> Vec<&str> {
+        trace.lines().filter(|l| l.starts_with("State ")).collect()
+    }
+
+    #[test]
+    fn a_race_trace_shows_every_state_in_order() {
+        let race = steps(9);
+        let shown = all(&race);
+        let want: Vec<String> = (1..=9).map(|i| format!("State {i}: <Step>")).collect();
+        assert_eq!(headers(&shown), want, "{shown}");
+        assert_eq!(trace(&race, shown.len()), shown, "a trace that fits its budget is printed whole");
+    }
+
+    #[test]
+    fn a_trace_past_its_budget_keeps_the_first_states_that_fit_then_says_what_it_left_out_then_the_last() {
+        let race = steps(15);
+        let gap = "… 10 states left out (15 in all); TLC's raw output has the full trace";
+        let want = format!("{}\n{gap}\n{}", race[..4].join("\n"), race[14]);
+        // A budget one byte short of the fifth state.
+        let budget = want.len() + race[4].len();
+        let shown = trace(&race, budget);
+        assert_eq!(shown, want);
+        assert!(shown.len() <= budget);
+    }
+
+    #[test]
+    fn a_last_state_too_big_for_the_budget_falls_back_to_the_first_and_last() {
+        let race = steps(5);
+        assert_eq!(trace(&race, 10), format!("{}\n… (5 states in all)\n{}", race[0], race[4]));
     }
 }

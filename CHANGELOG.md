@@ -8,6 +8,13 @@ version as a comment.
 
 ## Unreleased
 
+### Fixed
+
+- A TLC violation shows every state of its error trace in order, not only the
+  first and last: the middle states are the interleaving that explains a race.
+  A trace too long for the witness keeps the first states that fit, a line
+  counting the rest, and the last state.
+
 ## v0.2.2 (2026-11-13)
 
 ### Added
