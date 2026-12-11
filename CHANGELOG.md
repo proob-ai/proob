@@ -8,6 +8,13 @@ version as a comment.
 
 ## Unreleased
 
+### Fixed
+
+- A Python check or score whose runner crashed (`Fatal Python error:
+  Segmentation fault`) now names the cause: the error keeps the fatal line
+  and the first stack frames, then the end of the output. It used to keep
+  only the end, which is faulthandler's list of extension modules.
+
 ## v0.2.2 (2026-11-13)
 
 ### Added
