@@ -448,6 +448,31 @@ fn a_renamed_bound_test_is_errored_as_not_found() {
 }
 
 #[test]
+fn a_parametrized_test_passes_only_if_every_parametrization_passes() {
+    let copy = copy_fixture();
+    // pytest leaves the JUnit classname empty under a symlinked root (macOS's /var).
+    let root = copy.path().canonicalize().expect("canonical");
+    edit(&root, "tests/test_unrelated.py", |t| {
+        format!(
+            "{t}\n\nimport pytest\n\n\n# proob:{C}\n@pytest.mark.parametrize(\"n\", [0, 1, 2])\ndef test_parametrized(n):\n    assert n < 3\n"
+        )
+    });
+    let b = binding(&root, C);
+    assert_eq!(b.check_ref, "tests/test_unrelated.py::test_parametrized");
+    let out = adapter().check(&root, &b, Budget(8), Seed(1)).expect("check runs");
+    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(8), replay: Seed(1) });
+
+    edit(&root, "tests/test_unrelated.py", |t| t.replace("[0, 1, 2]", "[0, 3, 2]"));
+    let out = adapter().check(&root, &b, Budget(8), Seed(1)).expect("check runs");
+    match out.outcome {
+        CheckOutcome::Counterexample { witness: Witness::Full(text), .. } => {
+            assert!(text.starts_with("tests/test_unrelated.py::test_parametrized[3]: "), "{text}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_test_module_that_does_not_import_is_a_runner_error_not_a_pass() {
     let copy = copy_fixture();
     edit(copy.path(), "tests/test_props.py", |t| {
