@@ -39,7 +39,7 @@ use std::process::ExitCode;
 
 /// Team-approved, machine-checked, continuously guarded properties.
 #[derive(Parser)]
-#[command(name = "proob", version, about, long_about = None)]
+#[command(name = "proob", version = env!("PROOB_LONG_VERSION"), about, long_about = None)]
 pub struct Cli {
     #[command(flatten)]
     common: Common,
