@@ -243,6 +243,17 @@ fn tlc_here() -> bool {
     }
 }
 
+/// The pinned jar resolves: `resolve` compares its SHA-256 with the pin's
+/// (a jar with another digest is refused, in `tla::tools`' unit tests).
+#[test]
+fn the_pinned_jar_resolves() {
+    if !tlc_here() {
+        return;
+    }
+    let Resolution::Ready(tools) = resolve(&[]) else { unreachable!("tlc_here resolved it") };
+    assert!(tools.versions.iter().any(|(k, _)| k == "java"), "{:?}", tools.versions);
+}
+
 fn listing(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(dir)
         .expect("dir")

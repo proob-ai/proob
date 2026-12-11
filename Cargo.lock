@@ -974,6 +974,7 @@ dependencies = [
  "proob-spawn",
  "proptest",
  "rustix",
+ "sha2",
  "tempfile",
  "toml",
 ]

@@ -14,6 +14,7 @@ publish = false
 proob-core.workspace = true
 proob-facts.workspace = true
 proob-spawn.workspace = true
+sha2.workspace = true
 toml.workspace = true
 tempfile.workspace = true
 

@@ -8,6 +8,13 @@ version as a comment.
 
 ## Unreleased
 
+### Fixed
+
+- The TLA+ adapter checks the SHA-256 of the jar `PROOB_TLA2TOOLS` names
+  before every check and score, and errors naming both digests when it is not
+  the pinned release. Before, only `proob doctor` compared it, so a run with
+  another jar recorded a result as if TLC were the pinned release.
+
 ## v0.2.2 (2026-11-13)
 
 ### Added
