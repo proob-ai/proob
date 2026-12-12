@@ -134,11 +134,14 @@ writing only the operators.
      \/ Event("ping") /\ UNCHANGED vars               \* each ignored kind
      \/ h < 2 /\ Tick /\ h' = h + 1 /\ UNCHANGED l
    Unfinished == l < Len(Trace) \/ ~Finished          \* checked as an INVARIANT
+   ASSUME TLCSet(1, 0)                                \* registers start undefined
+   Longest == IF l > TLCGet(1) THEN TLCSet(1, l) /\ PrintT(<<"k", l>>) ELSE TRUE
    ```
 
 4. Run TLC with today's flags (`-workers 1 -fp 0 -seed 0`, fresh `-metadir`, its own
    `java.io.tmpdir`, the 30-minute limit, the memory budget), a cfg made from the trace cfg's
-   constants with `INIT TraceInit`, `NEXT TraceNext`, `INVARIANT Unfinished`, and
+   constants with `INIT TraceInit`, `NEXT TraceNext`, `INVARIANT Unfinished`, `CONSTRAINT
+   Longest` (proob's own, always true; the user's trace cfg still may not carry one), and
    `CHECK_DEADLOCK FALSE`.
 
 **Reading the result, inverted on purpose.** TLC reporting `Unfinished` violated means some
@@ -185,11 +188,16 @@ first new C dependency of the adapters, so it must pass `tools/crate-graph-check
 approved in its own pull request. JSONL journals need neither.
 
 **Locating a divergence.** The first diverging event is event `k+1`, where `k` is the most events
-any path consumed. The harness tracks `k` with a constraint that is always true and prints on
-each new maximum (`TLCGet`/`TLCSet` registers); with one worker the last line printed is `k`. A
-second run with `INVARIANT l # k` stops at the first state in breadth-first order that consumed
-`k` events and returns the shortest path to it. With one worker, a fixed fingerprint and seed,
-and the same spec and trace, that state is the same on every run: it is the one reported. An `ALIAS` lists which mapped and hidden actions are enabled there. The report:
+any path consumed. The first run already tracks `k`: `Longest` is a constraint that is always
+true and prints on each new maximum (`TLCGet`/`TLCSet` registers, set to 0 by the `ASSUME`);
+with one worker the last line printed is `k`. A second run, only for a diverging trace, has one
+invariant, `AtK == IF l = k THEN PrintT(<<"enabled", Enabled>>) /\ FALSE ELSE TRUE`, where
+`Enabled` is a record of `ENABLED` of each mapped operator applied to event `k+1` and of each
+hidden action under its `h` bound. It stops at the first state in breadth-first order that
+consumed `k` events, prints which actions are enabled there, and returns the shortest path to
+it. With one worker, a fixed fingerprint and seed, and the same spec and trace, that state is
+the same on every run: it is the one reported. Not an `ALIAS`: TLC 1.7.4 has no `ALIAS` (see
+"Spike results"). The report:
 
 ```
 diverged: tests/journals/run-07.sqlite, instance run=7f3a…, event 41 of 118
@@ -216,8 +224,8 @@ binding names its own cfg: decision 2 and the trace design need the same schema 
 journal is a prefix of a behaviour, plus `final` when given. Temporal properties are never
 checked on traces, and the guide must say so.
 
-**Cost.** One TLC run per trace (per journal, or per instance), sequential, at about a second of
-JVM start each: a suite of a few hundred journals takes several minutes. That fits the
+**Cost.** One TLC run per trace (per journal, or per instance), two for a diverging one,
+sequential, at about a second each (JVM start dominates up to 10 000 events; see "Spike results"): a suite of a few hundred journals takes several minutes. That fits the
 scheduled evidence run; it may not fit a pull request. Batching all traces into one TLC run (an
 `Init` that picks the trace) is a later optimisation, not part of the first slice.
 
@@ -442,12 +450,12 @@ Having `/proob:declare` propose a mapping is fine: a proposal is reviewed like a
 
 Each slice ships alone, behind nothing, with its test.
 
-0. **Spike, not merged.** On the pinned TLC 1.7.4, confirm the pieces the trace design leans on:
-   the inverted acceptance invariant, `TLCGet`/`TLCSet` registers for the longest prefix, `ALIAS`
-   for enabled actions, and how TLC handles a 10 000-event trace constant. *Test:* a three-action
-   fixture spec and three hand traces (conforms; diverges at event 4; conforms only through one
-   hidden step), each giving the expected outcome and prefix. If `ALIAS` is missing, fall back to
-   one extra TLC run per candidate action.
+0. **Spike, not merged. Done 2026-12-12; see "Spike results".** On the pinned TLC 1.7.4, confirm
+   the pieces the trace design leans on: the inverted acceptance invariant, `TLCGet`/`TLCSet`
+   registers for the longest prefix, enabled actions at the divergence, and how TLC handles a
+   10 000-event trace constant. *Test:* a three-action fixture spec and three hand traces
+   (conforms; diverges at event 4; conforms only through one hidden step), each giving the
+   expected outcome and prefix.
 1. **`cfg=` on the token (P2).** Adapter only: grammar, check reference, binding set. *Test:* two
    tokens on one definition with two cfgs give two bindings with different binding sets; a bare
    token's check reference and binding hash equal a golden value from before the change; unknown
@@ -476,6 +484,57 @@ Each slice ships alone, behind nothing, with its test.
    journal change reads `Re-record`; the grouped comment golden.
 8. **Later, not planned:** journals produced by running a command, batching traces into one TLC
    run, Apalache.
+
+## What this guards against
+
+Hillel Wayne's [Formal Methods Theater](https://buttondown.com/hillelwayne/archive/formal-methods-theater/)
+(2026-12-10) lists signs of performative verification, among them not knowing what properties
+were proved and having no answer to "what if the spec doesn't match the code?" ("what if the AI
+mistranslated the code into the spec/proof language?"). Trace conformance is one answer to that
+question; four mechanisms keep its result, and the model's, from claiming more than they show:
+
+- **The `Checked (traced)` ceiling.** A trace property never reads `Holds`, whatever passes, so a
+  finite set of recordings is never reported as a proof (assertion 3, `verified_kind`).
+- **Naming unbound cfg names.** `no violation; not checked here: TypeOK, Live` in the text output
+  (`Luke/tla-name-dropped-checks`) and the derived PR-comment line stop `no violation` of one name
+  being read as the cfg, or the spec, holding.
+- **`Re-record` on scope drift.** Journals recorded before the code changed no longer speak for
+  it; the property says so instead of keeping a verdict about code that is gone.
+- **Spec-mutant scoring of traces.** A mapping that constrains nothing (`ClaimEv(e) == Claim`),
+  or journals that never reach part of the spec, let mutants
+  survive. Hand-written or AI-written, a vacuous mapping shows up as a low score, not as a pass.
+
+What none of them catches: a spec and mapping that are wrong together in a way the journals agree
+with. That is what review of the binding is for.
+
+## Spike results
+
+Slice 0, run 2026-12-12 on `tla2tools.jar` 1.7.4 (sha256 `936a2620…0e88`, matching
+`tools/tla.toml`; banner `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`), OpenJDK 25,
+`-workers 1 -fp 0 -seed 0`, a fresh `-metadir` per run. Fixture: two variables, three actions
+(`Inc` and `Fire` journalled, `Arm` hidden), the harness above with `max_hidden = 1`.
+
+| Check | Result | TLC output it rests on |
+|---|---|---|
+| a. Conforming trace (5 events, one `ping`) | pass: conforms | `Error: Invariant Unfinished is violated.` |
+| a. Diverging at event 4 | pass: diverges | `Model checking completed. No error has been found.` |
+| a. Needs one hidden step, `max_hidden = 1` / `0` | pass: conforms / diverges | the error trace has the `Arm` step between events 2 and 3; with `0`, `No error has been found.` |
+| b. Longest prefix | pass, after a fix: k = 3 (diverge-at-4) and 2 (hidden, `max_hidden = 0`), same output on a re-run | last line `<<"k", 3>>`. Without the `ASSUME`: `Error: TLCGet(1) was undefined.` |
+| b. Shortest path to the k-state | pass: 4 states (`l` = 0..3), the first k-state in breadth-first order | `Error: Invariant AtK is violated.` |
+| c. `ALIAS` | **fail: not in 1.7.4** | `TLC found an error in the configuration file at line 3` (the `ALIAS` line); `ModelConfig` lists no `ALIAS` keyword |
+| c. `ENABLED` in the locating invariant (replaces `ALIAS`) | pass, no extra run | `<<"enabled", [IncEv \|-> FALSE, FireEv \|-> FALSE, Arm \|-> TRUE]>>` |
+| d. 10 000 events, conforming (309 KB module) | pass: parses; 29 998 distinct states, 1.2 s wall, 357 MB peak RSS | `Invariant Unfinished is violated` |
+| d. 10 000 events, diverging at 9 990 | pass: 29 969 distinct states, 0.9 s, 292 MB; prefix run k = 9 989, 1.0 s; locating run 1.3 s, 363 MB | `<<"k", 9989>>` |
+| d. 10 000 events with a five-field payload (1.25 MB module) | pass: 1.7 s, 667 MB peak RSS | `Invariant Unfinished is violated` |
+
+Consequences, already folded in above: the registers need `ASSUME TLCSet(1, 0)`; the prefix is
+tracked in the acceptance run itself, so a diverging trace costs two runs, not three; enabled
+actions come from `ENABLED` in the locating invariant, not `ALIAS`, and the per-action fallback
+is not needed. Two notes for slice 4: the locating run's error trace holds every state up to the
+divergence (9 990 states, 1.4 MB of output at k = 9 989), so proob reads only its last state; and
+`Longest` prints one line per new maximum (k lines), harmless but worth printing once at the end
+if it ever shows in run time. Peak memory grew with the module's size at the same state count (357 MB at
+309 KB, 667 MB at 1.25 MB): the memory budget, not the event count, is the limit to watch.
 
 ## Open questions for the owner
 
