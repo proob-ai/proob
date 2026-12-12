@@ -5,9 +5,15 @@ Status: proposal, for the owner's decision. Nothing here is built.
 Scope: the field report's P8 (trace conformance), P2 (several cfgs per module), P3 (expected
 violations), P4 option B (unchecked names in evidence), and P9 and P12 only as far as they fall
 out of the trace design. The report came from one project: a multi-actor async queue that
-journals every event to SQLite, a 370-line TLA+ spec of it with nine cfgs (a buggy variant per
-known defect, the fixed protocol, a larger bound), and a hand-written Python validator that
+journals every event to SQLite, a TLA+ spec of it with several cfgs (buggy variants that
+reproduce known defects, the fixed protocol, a larger bound), and a hand-written validator that
 replays the journals through a second encoding of the spec's state machine.
+
+**Location.** This doc is in `docs/design/`, not `docs/plans/` where the repository's dated plans
+live, because `/docs/plans/` is in `.gitignore`: plans there are private and never pushed. A
+design the owner reviews on a pushed branch has to be tracked, and `git add -f` into an ignored
+directory would contradict that choice. If the owner wants it beside the plans, it can be copied
+there privately as `2026-12-12-001-feat-trace-conformance-design.md`.
 
 ## What proob must keep
 
@@ -41,8 +47,8 @@ one, rendered `Checked (traced)`.
 
 What it adds over a model: the model is checked inside the cfg's small bounds; the journals come
 from the real system, at real sizes, through code paths the spec abstracts. In the field report
-the journals were what showed the spec matched the code (471 suite journals accepted, one
-deliberately malformed one rejected, a model counterexample reproduced on the original code).
+the journals were what showed the spec matched the code (every journal of the test suite accepted,
+one deliberately malformed one rejected, a model counterexample reproduced on the original code).
 
 ### Options for the checker
 
@@ -51,7 +57,7 @@ deliberately malformed one rejected, a model counterexample reproduced on the or
 | **A. TLC on a generated trace spec** (the standard method: Cirstea, Kuppe, Merz, Loillier, *Validating Traces of Distributed Programs Against TLA+ Specifications*, 2024; the `tlaplus/Examples` trace specs) | The trace is a constant sequence of event records. A variable `l` counts consumed events. `TraceNext` is `Next` constrained so that each step either consumes event `l+1` through the action it maps to, or takes a hidden step. TLC explores every spec path consistent with the trace (breadth first). The trace conforms if some path consumes every event. | **Recommended.** Complete over the spec's nondeterminism, so a divergence is real. Same jar, same pinned release, same flags as the model check. |
 | B. TLC `-simulate` on the same trace spec | Random walks of `TraceNext`, seeded. | Rejected. With hidden state (a mode the journal never records, an update with no event) a random walk takes a wrong branch and dead-ends, which reads as a divergence that is not there. A false `Broken` is worse than a slow check. Reproducible with a seed, but not complete. |
 | C. Apalache | Symbolic: the trace length bounds the unrolling, an SMT solver finds an assignment. | Deferred. Handles large unconstrained hidden state better than TLC, but needs type annotations on the user's spec, supports a different subset of TLA+, and adds a second pinned toolchain (Apalache and Z3). Revisit only if a real trace explodes under TLC. |
-| D. A hand-written replay (what the field report did) | A program re-encodes the spec's state machine. | Rejected. Two encodings of one design drift apart, which is the problem proob exists to stop. The report's validator also had to guess at hidden state ("the effective judge mode is not journaled: infer it") and gave up on one check it could not see ("unverifiable"). Option A handles both without guessing: hidden state stays unconstrained and TLC tries every value. |
+| D. A hand-written replay (what the field report did) | A program re-encodes the spec's state machine. | Rejected. Two encodings of one design drift apart, which is the problem proob exists to stop. The report's validator also had to infer state the journal never recorded, and marked one check it could not see as unverifiable. Option A handles both without guessing: hidden state stays unconstrained and TLC tries every value. |
 
 ### The binding
 
@@ -68,33 +74,32 @@ journals = ["tests/journals/*.sqlite"]
 
 [source]
 format = "sqlite"                   # or "jsonl"
-query = "SELECT seq, root_id, kind, payload FROM events"
+query = "SELECT seq, run, kind, body FROM events"
 order = "seq"                       # strictly increasing within a trace, else errored
-instance = "root_id"                # optional: one trace per value, checked separately
-json = ["payload"]                  # columns parsed as JSON
+instance = "run"                    # optional: one trace per value, checked separately
+json = ["body"]                     # columns parsed as JSON
 
 [events]                            # event kind (column `kind`) -> mapping operator
 claim = "ClaimEv"
-settlement = "SettleEv"
-control = "ControlEv"
-ignore = ["heartbeat"]              # consumed with every spec variable unchanged
+settle = "SettleEv"
+ignore = ["ping"]                                 # consumed with every spec variable unchanged
 
-hidden = ["GameTick", "Observe"]    # spec actions that happen with no event
+hidden = ["Tick"]                   # spec actions that happen with no event
 max_hidden = 2                      # at most this many hidden steps between two events
 final = "Finished"                  # optional: the last state must satisfy this
 ```
 
 For JSONL, `format = "jsonl"`, each line is one row, and `order` and `instance` name fields.
 
-**Why the mapping is TLA+, not TOML.** The spec abstracts the code: real item ids become a
-boolean pair, a payload becomes a settlement kind. A TOML field-path language cannot express
+**Why the mapping is TLA+, not TOML.** The spec abstracts the code: a real item id becomes
+one of two model values, a free-text result becomes one of three outcomes. A TOML field-path language cannot express
 that without growing into a second expression language, which proob would then have to define,
 test, and explain. Instead each event kind names an operator of one argument, written in a
 mapping module that `EXTENDS` the spec:
 
 ```tla
-ClaimEv(e)  == Claim /\ active'.item = e.payload.claim.item_id
-SettleEv(e) == \E o \in Outcomes : Settle(o) /\ o = KindOf(e.payload)
+ClaimEv(e)  == Claim /\ held' = e.body.item
+SettleEv(e) == \E o \in Results : Settle(o) /\ o = ResultOf(e.body)
 ```
 
 The operator is an action: the spec's action plus constraints on the primed variables. A
@@ -109,11 +114,12 @@ writing only the operators.
 1. Read each journal (in path order) with the declared query or line format, on a read-only
    copy in the lab. Split by `instance` when given. Refuse, as errored: a row whose `order`
    value is not strictly greater than the last; an event kind that is neither mapped nor in
-   `ignore` (naming the kind and its first journal and row); a JSON value with no TLA+ form
-   (a float, `null`, an object key that is not an identifier); a `journals` glob matching no
-   file. An unmapped event is a gap in the mapping, not a divergence.
+   `ignore` (naming the kind and its first journal and row); an object key that is not a TLA+
+   identifier; an integer outside TLC's range; a SQLite journal with a `-wal` or `-shm` file
+   beside it (see "SQLite journals" below); a `journals` glob matching no file. An unmapped
+   event is a gap in the mapping, not a divergence.
 2. Convert each row to a TLA+ record (objects to records, arrays to sequences, strings,
-   integers, booleans) and write a module `ProobTrace` holding the trace as a constant
+   integers, booleans; floats and `null` as below) and write a module `ProobTrace` holding the trace as a constant
    `Trace == << ... >>`. A constant, not TLC's JSON reader: the JSON reader lives in the
    Community Modules jar, a second tool to pin.
 3. Write a harness module, `EXTENDS` the mapping module and `ProobTrace`:
@@ -125,8 +131,8 @@ writing only the operators.
    TraceNext ==
      \/ Event("claim") /\ ClaimEv(Trace[l+1])
      \/ ...                                           \* one line per mapped kind
-     \/ Event("heartbeat") /\ UNCHANGED vars          \* each ignored kind
-     \/ h < 2 /\ (GameTick \/ Observe) /\ h' = h + 1 /\ UNCHANGED l
+     \/ Event("ping") /\ UNCHANGED vars               \* each ignored kind
+     \/ h < 2 /\ Tick /\ h' = h + 1 /\ UNCHANGED l
    Unfinished == l < Len(Trace) \/ ~Finished          \* checked as an INVARIANT
    ```
 
@@ -141,27 +147,66 @@ no error means no path got to the end: the trace **diverges**. Every other TLC o
 semantic error, timeout, out of memory, unrecognised output) is errored, as today. Breadth-first
 search with one worker makes all of it deterministic.
 
+**Floats and nulls.** Real payloads carry timestamps and scores, so a float does not refuse the
+journal: it becomes a TLA+ string holding its source text verbatim (`0.75` becomes `"0.75"`;
+a SQLite `REAL` column, which has no source text, is written with Rust's shortest round-trip
+form). Chosen over requiring the query to project floats away with `json_extract`, because a
+JSONL journal has no query, and because TLC has no real numbers: nothing a mapping could do with
+the value is lost. A mapping that needs a float's size decides it in the query, for SQLite
+journals:
+
+```sql
+SELECT seq, run, kind, json_extract(body, '$.score') >= 0.8 AS confident FROM events
+```
+
+A `null` leaves its field out of the record; a mapping that reads that field gets TLC's error
+naming it, which is errored, never a pass.
+
+**SQLite journals.** A journal in WAL mode with an uncheckpointed `<name>-wal` beside it holds
+rows that the main file alone does not show, so a copy of the main file would check a different
+journal than the one on disk. proob refuses a journal whose `-wal` or `-shm` file exists, naming
+it and saying to checkpoint (`PRAGMA wal_checkpoint(TRUNCATE)`) before committing. Rejected: adding
+the sidecars to the binding set and copying them too, because then the committed bytes of the
+main file are not the rows, and a reviewer reading the diff cannot tell. Refusing keeps one rule:
+the committed file is the journal.
+
+proob reads SQLite with `rusqlite` and its `bundled` feature, in `proob-adapters` only. The
+trade-off against shelling out to the `sqlite3` command-line tool:
+
+| | `rusqlite`, bundled | `sqlite3` CLI |
+|---|---|---|
+| Build cost | compiles the SQLite C amalgamation once (`cc` is already in the graph): tens of seconds on a clean build, roughly 1 to 2 MB in the binary (to be measured in slice 5) | none |
+| Pinning | the SQLite release is fixed by `Cargo.lock` (`libsqlite3-sys`), the same on every machine | whatever is on `PATH`: macOS, Linux distributions and CI images ship different releases, and JSON functions need 3.38 or later; pinning it would mean a download and a checksum per platform, as for the TLC jar |
+| Output | typed values, no parsing | text or `-json` output for proob to parse, one more classifier |
+| `tool_versions` | `"sqlite"`: the linked library's version (`rusqlite::version()`), recorded on every trace record | `"sqlite"`: whatever `sqlite3 --version` printed |
+
+The bundled library wins on reproducibility, which is the point of the evidence. Its cost is the
+first new C dependency of the adapters, so it must pass `tools/crate-graph-check.sh` and be
+approved in its own pull request. JSONL journals need neither.
+
 **Locating a divergence.** The first diverging event is event `k+1`, where `k` is the most events
 any path consumed. The harness tracks `k` with a constraint that is always true and prints on
 each new maximum (`TLCGet`/`TLCSet` registers); with one worker the last line printed is `k`. A
-second run with `INVARIANT l # k` returns the shortest path to a state that consumed `k` events,
-and an `ALIAS` lists which mapped and hidden actions are enabled there. The report:
+second run with `INVARIANT l # k` stops at the first state in breadth-first order that consumed
+`k` events and returns the shortest path to it. With one worker, a fixed fingerprint and seed,
+and the same spec and trace, that state is the same on every run: it is the one reported. An `ALIAS` lists which mapped and hidden actions are enabled there. The report:
 
 ```
-diverged: tests/journals/run-07.sqlite, instance root_id=ab12…, event 41 of 118
+diverged: tests/journals/run-07.sqlite, instance run=7f3a…, event 41 of 118
   (seq 2207, kind "claim", mapped to ClaimEv)
-  40 events matched; spec state after event 40 (one of the states TLC reached):
-    /\ active = [on |-> TRUE, ...]  /\ pending = << ... >>  /\ needsReview = TRUE
-  enabled there: SettleEv, ControlEv; hidden: Observe.  ClaimEv is not enabled.
+  40 events matched; spec state after event 40 (first of the states TLC reached, breadth-first):
+    /\ held = "i1"  /\ queue = << "i2" >>  /\ open = TRUE
+  enabled there: SettleEv; hidden: Tick.  ClaimEv is not enabled.
 ```
 
-The report names *one* state reached at `k`; TLC may have reached several. It says so ("one of
-the states"), rather than claiming it is the state. Under `witness = "seed_only"` the record keeps
+TLC may reach the `k`-event prefix through several states. The report names the first of them in
+breadth-first order, says so ("first of the states TLC reached"), and never claims it is the
+only one. Under `witness = "seed_only"` the record keeps
 the location line (journal, instance, event index, seq, kind) and withholds the state and the
 event's payload, since journals can hold user data.
 
 **Bounds.** A trace run explores only the paths the trace allows, so it can use constants far
-larger than the model's: a real run has five pending items where the model's cfg has two. The
+larger than the model's: a real run has ten queued items where the model's cfg has two. The
 trace cfg must not carry a state `CONSTRAINT` that the real system exceeds, or a conforming run
 is cut off and reads as divergent. proob refuses a trace cfg with `CONSTRAINT` or
 `ACTION_CONSTRAINT`, naming them, rather than guess which bound is safe. This is why the trace
@@ -172,7 +217,7 @@ journal is a prefix of a behaviour, plus `final` when given. Temporal properties
 checked on traces, and the guide must say so.
 
 **Cost.** One TLC run per trace (per journal, or per instance), sequential, at about a second of
-JVM start each: the field report's 471 journals would take several minutes. That fits the
+JVM start each: a suite of a few hundred journals takes several minutes. That fits the
 scheduled evidence run; it may not fit a pull request. Batching all traces into one TLC run (an
 `Init` that picks the trace) is a later optimisation, not part of the first slice.
 
@@ -196,7 +241,7 @@ as a change; that errs on the safe side.
 **The record.** A new evidence kind, `trace`, with two new outcomes:
 
 ```json
-{"kind": "trace", "outcome": {"result": "conforms", "traces": 471, "events": 52310}, "spec_hash": "…", …}
+{"kind": "trace", "outcome": {"result": "conforms", "traces": 412, "events": 50318}, "spec_hash": "…", …}
 {"kind": "trace", "outcome": {"result": "diverged", "witness": "diverged: tests/journals/run-07.sqlite …"}, …}
 ```
 
@@ -261,7 +306,7 @@ Both are about what TLC runs for a bound name, so they are one change to the tok
 \* proob:01KD...A                                       (today: Queue.cfg, must hold)
 \* proob:01KD...B cfg=Queue_V2.cfg                      (must hold under Queue_V2.cfg)
 \* proob:01KD...C cfg=Queue_Stock.cfg expect=violation  (must be violated under Queue_Stock.cfg)
-GuardedReleaseSafety == ~badRelease
+SafeRelease == released => settled
 ```
 
 - Words after the token are `key=value`. Keys: `cfg`, `expect`. `cfg` is a file name beside the
@@ -300,6 +345,11 @@ spec that hides the bug is caught.
   keeps today; the evidence workflow also uploads TLC's full trace as a plain file in the same
   artifact, outside the records file, for a reader who wants all of it. Pinning the trace's hash
   was rejected: any edit to the spec changes the shortest path while the bug is still there.
+- **Rendering.** `Holds` next to an invariant's name reads as "the invariant holds", the opposite
+  of this claim. The core verdict stays `Holds`; every surface that shows the verdict of an
+  `expect=violation` binding (the PR comment, `proob status`, `proob run`, the shadow report)
+  renders it `Violation reproduced (expected)`, and its negative `Broken` as `Broken (violation no
+  longer reproduced)`. The same for a trace binding: `Divergence reproduced (expected)`.
 - **Strength:** a spec mutant is killed when the bound name is no longer violated (the mutation
   removed the bug's path). Same mutator, outcome inverted.
 
@@ -308,12 +358,26 @@ spec that hides the bug is caught.
 | Change | Binding hash changes for | Re-approval |
 |---|---|---|
 | Ship the new token grammar | nobody | none |
-| Add a token with `cfg=` or `expect=` | every property bound in that module (its text changed) | those bindings, as for any edit to a `.tla` file today |
+| Add a token with `cfg=` or `expect=` | every property bound in that module (its text changed) | those bindings, as for any edit to a `.tla` file today. **And an older proob breaks:** see below |
+| Add a property with `kind = "trace"` | none (new property) | the new property and binding. **An older proob refuses the property file:** see below |
 | Edit a cfg named by `cfg=` | the properties naming it | those bindings |
 | Add, change, or delete a journal | the trace properties whose globs match it | those bindings |
 | Edit the mapping module or `.trace.toml` | that trace property | that binding |
 | Edit the spec | model and trace properties that reach it | those bindings |
 | Commit to the modelled scope | none | model: spec drift, as today; trace: `Re-record` (recommended) |
+
+**Older proobs.** "Re-approval: nobody" is true, but adopting the new words is not free for a
+repository whose gate or evidence workflow pins an older proob. An older TLA adapter reads
+everything after `proob:` as the ULID, so `\* proob:<ULID> cfg=X.cfg` fails to decode
+(`binding token ... is not proob:<ULID>`). That token problem refuses discovery, and today a
+refused discovery stops every command in the repository, not only the TLA+ ones (the report's
+P5). An older proob also refuses a property file with `kind = "trace"`, since `kind` is a closed
+enum; it never reads `.trace.toml` files at all. So the rule for users, which the guide and the
+release notes must state: upgrade the pinned proob in the gate and the evidence workflow (in a
+pull request of its own, approved, merged) before the first token with words or the first trace
+property lands. `proob validate` in the new release says so when it sees the words and the
+repository's workflows pin an older release. Nothing in a new proob can make an old one accept
+the words; making old tokens tolerant would have needed a grammar slot that does not exist.
 
 ## 3. Unchecked names in evidence (P4, option B)
 
@@ -345,20 +409,20 @@ claims under one binding.
 test]`). That is two claims under one property, which proob does not allow, and each has a
 different best verdict (`Holds` and `Checked (traced)`), so one verdict could not report both
 honestly. What falls out of the trace design instead: a trace binding may name one invariant of
-the spec, `invariant = "GuardedReleaseSafety"` in the `.trace.toml`, checked on every state of
+the spec, `invariant = "SafeRelease"` in the `.trace.toml`, checked on every state of
 every trace. The claim stays one sentence: *recorded runs are behaviours of the spec in which
-GuardedReleaseSafety holds.* This adds information the model cannot give: the traces run past the
+SafeRelease holds.* This adds information the model cannot give: the traces run past the
 model's bounds. The PR comment groups properties that name the same `(module, definition)`,
 an exact match, never a guess:
 
 ```
-GuardedReleaseSafety (specs/Queue.tla)
+SafeRelease (specs/Queue.tla)
   model, Queue_V2.cfg          Holds
-  model, Queue_Stock.cfg       Holds (violation reproduced)
-  471 recorded runs            Checked (traced)
+  model, Queue_Stock.cfg       Violation reproduced (expected)
+  412 recorded runs            Checked (traced)
 ```
 
-The report's Hypothesis state machine and pytest tests that re-encode the invariant are not
+The report's property-based tests that re-encode the invariant are not
 replaced by this until journals can be produced by running a command (open question 2).
 
 **P12.** Each event kind in `[events]` may carry the source files that emit it, as paths, not
@@ -366,11 +430,11 @@ lines (lines move with every edit):
 
 ```toml
 [events]
-claim = { op = "ClaimEv", code = ["src/queue/runtime.py"] }
+claim = { op = "ClaimEv", code = ["src/queue/worker.py"] }
 ```
 
 proob checks that each path exists and matches the property's scope, and the divergence report
-names it ("event 41 `claim`, emitted by src/queue/runtime.py"). The paths are informational: they
+names it ("event 41 `claim`, emitted by src/queue/worker.py"). The paths are informational: they
 are part of the `.trace.toml`, so the binding hash covers them, but no verdict depends on them.
 Having `/proob:declare` propose a mapping is fine: a proposal is reviewed like any other.
 
@@ -402,7 +466,8 @@ Each slice ships alone, behind nothing, with its test.
    non-increasing order errored, a float refused; an older-proob golden that skips a trace record.
 5. **SQLite source.** A read-only copy, `query_only`, declared `order`, `instance` split, SQLite
    version in `tool_versions`. *Test:* a two-instance SQLite fixture gives two traces; a write
-   statement in `query` is errored; the journal file's bytes are unchanged after the run.
+   statement in `query` is errored; a journal with a `-wal` file beside it is refused by name; a
+   `REAL` column and a JSON float both become the expected strings; the journal file's bytes are unchanged after the run.
 6. **Hidden actions, `final`, and `expect=violation` for traces.** *Test:* the hidden-step fixture
    conforms only with `max_hidden >= 1`; a truncated journal fails `final`; a known-bad journal
    with `expect=violation` is positive.
