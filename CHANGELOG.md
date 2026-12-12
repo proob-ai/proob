@@ -8,6 +8,12 @@ version as a comment.
 
 ## Unreleased
 
+### Fixed
+
+- Python: a bound test is found when the adapter root is reached through a
+  symlink (such as macOS's `/var`); pytest named its case with an empty
+  classname there, so `check` reported "bound test not found".
+
 ## v0.2.2 (2026-11-13)
 
 ### Added

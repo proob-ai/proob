@@ -160,9 +160,12 @@ impl PythonAdapter {
         if self.root == Path::new(".") { Path::new("") } else { &self.root }
     }
 
-    /// The root as a directory on disk.
+    /// The root as a directory on disk, symlinks resolved: through a symlink
+    /// pytest names every case with an empty classname, so no bound test is
+    /// found. A root that does not exist is kept as joined, for the caller's error.
     pub fn root_in(&self, repo: &Path) -> PathBuf {
-        repo.join(self.root())
+        let root = repo.join(self.root());
+        std::fs::canonicalize(&root).unwrap_or(root)
     }
 
     /// A root-relative path made repo-relative.

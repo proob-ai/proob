@@ -127,7 +127,9 @@ pub fn own_python(repo: &Path) -> Option<PathBuf> {
 
 /// The pip arguments that install the project at `root`, by the file it is described in.
 fn project_install(repo: &Path, root: &Path) -> String {
-    let dir = match root.strip_prefix(repo).map(|r| r.display().to_string()) {
+    // The root arrives with symlinks resolved (`PythonAdapter::root_in`); the repo may not.
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = match canonical(root).strip_prefix(canonical(repo)).map(|r| r.display().to_string()) {
         Ok(r) if !r.is_empty() => r,
         _ => ".".to_string(),
     };
@@ -314,6 +316,8 @@ mod tests {
         assert_eq!(hint.matches("python3 -m pip install").count(), 1, "the only bare pip is CI's: {hint}");
         std::fs::write(root.join("requirements.txt"), "").expect("write");
         assert_eq!(project_install(repo.path(), &root), " -e svc -r svc/requirements.txt");
+        let resolved = root.canonicalize().expect("canonical");
+        assert_eq!(project_install(repo.path(), &resolved), " -e svc -r svc/requirements.txt", "a resolved root");
         assert_eq!(project_install(repo.path(), repo.path()), "");
     }
 

@@ -447,6 +447,18 @@ fn a_renamed_bound_test_is_errored_as_not_found() {
     }
 }
 
+/// pytest names the case with an empty classname when `--rootdir` is reached
+/// through a symlink (as macOS's `/var` is), so the bound test was not found.
+#[cfg(unix)]
+#[test]
+fn a_bound_test_under_a_symlinked_root_is_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(fixture(), &link).expect("symlink");
+    let out = adapter().check(&link, &binding(&link, A), Budget(8), Seed(1)).expect("check runs");
+    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(8), replay: Seed(1) });
+}
+
 #[test]
 fn a_test_module_that_does_not_import_is_a_runner_error_not_a_pass() {
     let copy = copy_fixture();
