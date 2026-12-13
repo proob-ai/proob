@@ -514,7 +514,7 @@ Each slice ships alone, behind nothing, with its test.
    `Kind::Trace` in the core with the tested verdict, evidence kind `trace`. *Test:* fixtures for
    conforms, diverges at a known event (golden report), unmapped kind errored, empty glob errored,
    a journal with zero events errored by name, a journal of only `ignore` kinds errored, an
-   `[events]` table with no mapped kind errored, non-increasing order errored, a float refused;
+   `[events]` table with no mapped kind errored, non-increasing order errored, a float in a JSONL payload checked as its string;
    an older-proob golden that skips a trace record.
 5. **SQLite source.** A read-only copy, `query_only`, declared `order`, `instance` split, SQLite
    version in `tool_versions`. *Test:* a two-instance SQLite fixture gives two traces; a write
