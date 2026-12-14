@@ -1,13 +1,15 @@
 //! The TLC the adapter drives: `java` from `PATH` and the `tla2tools.jar`
 //! that `PROOB_TLA2TOOLS` names, a fact of the machine like the memory
 //! budget. proob never looks for the jar anywhere else: a guessed path could
-//! be any release, or not TLC at all. Both are located before any run; a
-//! missing one is an errored check naming how to install it. Every result
+//! be any release, or not TLC at all. Both are located, and the jar's SHA-256
+//! compared with the pin's, before any run; a missing tool or another jar is
+//! an errored check naming how to install the pinned one. Every result
 //! records `java`, and `tlc` once a run has printed its release.
 use crate::ToolVersions;
 use crate::argv::Command;
 use crate::kani::tools::var;
 use crate::rust::tools::find_on_path;
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -73,12 +75,33 @@ pub fn resolve(tool_env: &[(OsString, OsString)]) -> Resolution {
             "Java was not found on PATH: TLC runs on a Java runtime (11 or later); install one".to_string(),
         );
     };
+    match digest_of(&jar) {
+        Ok(d) if d == PIN.sha256 => {}
+        Ok(d) => return missing(not_pinned(&d)),
+        Err(e) => return missing(hint(&format!("{JAR_ENV} names {}, which cannot be read: {e}", jar.display()))),
+    }
     match java_version(&java, tool_env) {
         Ok(v) => Resolution::Ready(Tools { java, jar, versions: vec![("java".to_string(), v)] }),
         Err(e) => {
             missing(format!("`java -version` failed, so TLC cannot run: {e}; install a Java runtime (11 or later)"))
         }
     }
+}
+
+/// The jar's SHA-256 in lowercase hex, as `tools/tla.toml` writes it.
+fn digest_of(jar: &std::path::Path) -> Result<String, std::io::Error> {
+    Ok(Sha256::digest(std::fs::read(jar)?).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Why a jar other than the pin is refused: evidence records the pinned
+/// release, and the TLC parser is tested against that release only.
+fn not_pinned(digest: &str) -> String {
+    format!(
+        "the jar {JAR_ENV} names is not TLA+ {v} (its sha256 is {digest}, the pin's is {sha}): proob's TLC parser is tested against that release; download {url} and point {JAR_ENV} at it",
+        v = PIN.version,
+        sha = PIN.sha256,
+        url = PIN.url
+    )
 }
 
 /// `java -version` prints to stderr; a launcher with no runtime behind it
@@ -124,6 +147,19 @@ mod tests {
         let absent = [(OsString::from(JAR_ENV), dir.path().join("tla2tools.jar").into_os_string())];
         let Resolution::Missing { reason, .. } = resolve(&absent) else { panic!("resolved") };
         assert!(reason.contains("which is not a file"), "{reason}");
+    }
+
+    #[test]
+    fn a_jar_that_is_not_the_pinned_release_is_refused_with_both_digests() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let jar = dir.path().join("tla2tools.jar");
+        std::fs::write(&jar, b"").expect("write");
+        std::fs::write(dir.path().join("java"), b"").expect("write");
+        let env = [(OsString::from(JAR_ENV), jar.into_os_string()), (OsString::from("PATH"), dir.path().into())];
+        let Resolution::Missing { reason, .. } = resolve(&env) else { panic!("resolved") };
+        let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(reason.starts_with("the jar PROOB_TLA2TOOLS names is not TLA+"), "{reason}");
+        assert!(reason.contains(empty) && reason.contains(&PIN.sha256), "{reason}");
     }
 
     #[test]
