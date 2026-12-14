@@ -8,6 +8,8 @@ version as a comment.
 
 ## Unreleased
 
+## v0.2.3 (2026-12-14)
+
 ### Added
 
 - `proob --version` names the commit the binary was built from, as
@@ -22,6 +24,7 @@ version as a comment.
   `PROPERTY` names it did not check, after the outcome: `no violation; not
   checked here: TypeOK, Live` (on stderr with `--json`). The evidence record
   and the PR comment are unchanged.
+- The README links proob.ai.
 
 ### Fixed
 
@@ -40,6 +43,10 @@ version as a comment.
 - Python: a bound test is found when the adapter root is reached through a
   symlink (such as macOS's `/var`); pytest named its case with an empty
   classname there, so `check` reported "bound test not found".
+- Python: a test bound with `@pytest.mark.parametrize` is found; pytest names
+  each case `name[<id>]`, so `check` reported "bound test not found" although
+  every case passed. The check passes only if every case passed; the first
+  failed case is the counterexample, and a skipped case is an error naming it.
 
 ## v0.2.2 (2026-11-13)
 
