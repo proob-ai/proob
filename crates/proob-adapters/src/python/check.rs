@@ -254,6 +254,35 @@ mod tests {
         );
     }
 
+    /// What faulthandler prints when a native extension segfaults under
+    /// pytest: the cause first, then every loaded extension module.
+    fn segfault_dump() -> String {
+        let modules: Vec<String> = (0..80).map(|i| format!("torch._C._module_{i}")).collect();
+        format!(
+            "Fatal Python error: Segmentation fault\n\nThread 0x00007f3a1c7fe640 (most recent call first):\n  File \"/usr/lib/python3.12/threading.py\", line 359 in wait\n\nCurrent thread 0x00007f3a9e1b5740 (most recent call first):\n  File \"/repo/ops/_custom_ops.py\", line 142 in paged_attention_v1\n  File \"/repo/tests/kernels/test_attention.py\", line 88 in test_paged_attention\n\nExtension modules: numpy._core._multiarray_umath, {} (total: 81)\n",
+            modules.join(", ")
+        )
+    }
+
+    #[test]
+    fn a_fatal_python_error_keeps_its_cause_and_first_frames() {
+        let out = Output { code: None, stdout: Vec::new(), stderr: segfault_dump().into_bytes() };
+        let why = no_report(&out);
+        assert!(why.contains("Fatal Python error: Segmentation fault"), "{why}");
+        assert!(why.contains("line 359 in wait"), "first frame: {why}");
+        assert!(why.contains("(total: 81)"), "the tail is kept: {why}");
+    }
+
+    #[test]
+    fn a_short_error_is_unchanged() {
+        let out = Output { code: Some(1), stdout: Vec::new(), stderr: b"\nImportError: no module named x\n".to_vec() };
+        assert_eq!(tail(&out), "ImportError: no module named x");
+        let long = "x".repeat(2 * TAIL);
+        let out = Output { code: Some(1), stdout: Vec::new(), stderr: long.clone().into_bytes() };
+        assert_eq!(tail(&out), last(&long, TAIL), "no Fatal line: the plain tail");
+        assert!(tail(&out).starts_with('…') && tail(&out).len() == TAIL - 1 + '…'.len_utf8());
+    }
+
     #[test]
     fn the_plugin_directory_leads_pythonpath() {
         let tmp = Path::new("/tmp/proob-x");
