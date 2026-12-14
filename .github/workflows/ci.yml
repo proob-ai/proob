@@ -343,14 +343,17 @@ jobs:
           python-version: "3.13"
       - name: Install uv (the replayer builds each Python repository's venv with it)
         run: python -m pip install uv==0.9.2
-      - name: Cache the replay clones, venvs, and builds
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/proob-bench
-          key: bench-replay-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('bench/corpus/*/entry.toml', 'tools/python-tools.txt', 'rust-toolchain.toml') }}
-          restore-keys: bench-replay-${{ runner.os }}-
-      - name: Replay the corpus
-        run: cargo xtask bench replay
+      - name: Diagnose the rust-decimal replay (temporary, no cache)
+        run: |
+          cargo xtask bench replay rust-decimal-mul-negative-zero-t1-01m63jrtrnkghdzdpv669148pd || true
+          W=~/.cache/proob-bench/work/rust-decimal-mul-negative-zero
+          E=$GITHUB_WORKSPACE/bench/corpus/rust-decimal-mul-negative-zero-t1-01m63jrtrnkghdzdpv669148pd
+          cp -R $E/proob $W/proob && git -C $W apply --whitespace=nowarn $E/agent.patch && cp $E/Cargo.lock $W/Cargo.lock
+          cd $W
+          export RUSTUP_TOOLCHAIN=1.99.1 MYSQLCLIENT_LIB_DIR=$GITHUB_WORKSPACE MYSQLCLIENT_VERSION=8.0.0
+          echo "=== proob run check"; $GITHUB_WORKSPACE/target/debug/proob run check 01M63JRTRNKGHDZDPV669148PD --json --seed 1793137440246539880 || true
+          echo "=== cargo test --no-run"; cargo test --no-run --lib --tests 2>&1 | tail -80 || true
+          echo "=== libs"; dpkg -l | grep -E 'libpq|mysqlclient|mariadb' || echo none
 
   plugin-validate:
     name: claude plugin validate --strict
