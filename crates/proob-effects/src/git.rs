@@ -242,7 +242,8 @@ impl Repo for Git {
 
     fn changed_paths(&self, base: &str, head: &str) -> Result<Vec<String>, GitError> {
         let range = format!("{}...{}", checked_rev(base)?, checked_rev(head)?);
-        Ok(nul_separated(&self.run(&["diff", "--name-only", "-z", &range])?))
+        // No rename detection: a moved file is its old path and its new one, never the new alone.
+        Ok(nul_separated(&self.run(&["diff", "--name-only", "--no-renames", "-z", &range])?))
     }
 
     fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>, GitError> {

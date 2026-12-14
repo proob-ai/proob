@@ -22,14 +22,14 @@ pub mod workspace;
 use crate::cli::backend::{Backend, with_backend};
 use crate::cli::error::CliError;
 use crate::cli::pipeline::{CheckInputs, Inputs};
-use crate::cli::report::Report;
+use crate::cli::report::{Mode, Report};
 use crate::cli::workspace::{ConfigSource, LoadedProperty, Workspace, parse_config_text};
 use clap::{Args, Parser, Subcommand};
 use proob_core::types::PropertyId;
 use proob_effects::git::Repo;
 use proob_facts::config::Config;
 use proob_facts::date::SECS_PER_DAY;
-use proob_facts::paths::CONFIG;
+use proob_facts::paths::{CONFIG, PROPERTIES_DIR};
 use proob_facts::results::{RunResultRecord, parse_results};
 use proob_facts::ulid;
 use serde::Serialize;
@@ -487,10 +487,36 @@ fn check_report(
         // The head's config names the languages and the ignore list: like the
         // bindings, they are facts about the tree, and the list decides nothing.
         let changed = git.changed_paths(base, head).map_err(CliError::failed)?;
+        let deleted = match report.mode {
+            Mode::Check { .. } => deleted_properties(&git, base, &changed, &loaded.properties)?,
+            Mode::Status | Mode::Bootstrap { .. } => Vec::new(),
+        };
         let uncovered =
             uncovered::for_tree(&loaded.ws.root, changed, &loaded.properties, backend.bindings, &head_config)?;
-        Ok(Report { uncovered: Some(uncovered), ..report })
+        Ok(Report { uncovered: Some(uncovered), deleted, ..report })
     })?
+}
+
+/// The property files `base` has that the head (the loaded tree) does not:
+/// a changed path of the loader's shape, `proob/properties/<name>.toml`.
+fn deleted_properties(
+    repo: &dyn Repo,
+    base: &str,
+    changed: &[String],
+    head: &[LoadedProperty],
+) -> Result<Vec<String>, CliError> {
+    let shape = |p: &str| {
+        p.strip_prefix(PROPERTIES_DIR)
+            .and_then(|r| r.strip_prefix('/'))
+            .is_some_and(|n| n.ends_with(".toml") && !n.starts_with('.') && !n.contains('/'))
+    };
+    let mut deleted = Vec::new();
+    for p in changed.iter().filter(|p| shape(p) && !head.iter().any(|h| &h.path == *p)) {
+        if repo.file_at(base, p).map_err(CliError::failed)?.is_some() {
+            deleted.push(p.clone());
+        }
+    }
+    Ok(deleted)
 }
 
 /// The working tree is what `check` judges, so it must be at `--head`.

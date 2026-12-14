@@ -714,6 +714,9 @@ pub struct ReportJ<'a> {
     /// Changed source files no property covers; absent when the run did not look.
     #[serde(skip_serializing_if = "Option::is_none")]
     uncovered: Option<&'a [String]>,
+    /// Property files the base declares and the head deletes; each blocks. Absent when none.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    deleted: &'a [String],
     exit: u8,
 }
 
@@ -774,6 +777,7 @@ pub fn report_json(r: &Report, headline: String, exit: u8) -> ReportJ<'_> {
         },
         notes: &r.notes,
         uncovered: r.uncovered.as_deref(),
+        deleted: &r.deleted,
         exit,
     }
 }

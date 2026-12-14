@@ -193,6 +193,10 @@ pub struct Report {
     /// Changed source files no property covers (`uncovered`), informational
     /// only; `None` only before the command attaches it.
     pub uncovered: Option<Vec<String>>,
+    /// Check mode: property files the base declares and the head deletes.
+    /// The gate reads its properties from the head, so these have no row;
+    /// any one blocks.
+    pub deleted: Vec<String>,
 }
 
 /// How many rows carry each word.
@@ -244,7 +248,7 @@ impl Report {
     }
 
     pub fn blocks(&self) -> bool {
-        self.rows.iter().any(Row::blocks)
+        self.rows.iter().any(Row::blocks) || !self.deleted.is_empty()
     }
 
     pub fn warns(&self) -> bool {

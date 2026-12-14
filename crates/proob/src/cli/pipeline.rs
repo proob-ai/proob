@@ -482,6 +482,7 @@ fn blocked_report(
         notes: Vec::new(),
         calls_spent: inp.backend.budget.spent(),
         uncovered: None,
+        deleted: Vec::new(),
     })
 }
 
@@ -585,6 +586,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         notes,
         calls_spent: inp.backend.budget.spent(),
         uncovered: None,
+        deleted: Vec::new(),
     })
 }
 
@@ -613,5 +615,6 @@ pub fn bootstrap(inp: &Inputs<'_>, base: &str, head: &str) -> Report {
         notes: vec![format!("{base} has no {CONFIG}: the gate is not in force yet")],
         calls_spent: 0,
         uncovered: None,
+        deleted: Vec::new(),
     }
 }

@@ -71,6 +71,13 @@ fn gate_word(r: &Report) -> &'static str {
     }
 }
 
+fn deleted_words(deleted: &[String]) -> Option<String> {
+    let names: Vec<String> = deleted.iter().map(|p| format!("`{p}`")).collect();
+    (!names.is_empty()).then(|| {
+        format!("deletes {} propert{} ({})", names.len(), if names.len() == 1 { "y" } else { "ies" }, names.join(", "))
+    })
+}
+
 /// The one line `--summary` and the session hook print.
 pub fn summary_line(r: &Report) -> String {
     let mut line = match &r.mode {
@@ -86,6 +93,9 @@ pub fn summary_line(r: &Report) -> String {
     };
     if let Some(a) = amendments_words(&r.amendments) {
         let _ = write!(line, "; {a}");
+    }
+    if let Some(d) = deleted_words(&r.deleted) {
+        let _ = write!(line, "; {d}");
     }
     if let Some(m) = marker(&r.verification) {
         let _ = write!(line, " [{m}]");
@@ -205,6 +215,16 @@ pub fn markdown(r: &Report) -> String {
             out,
             "{a}: governed content changed since its approval; the built-in policy applies until it is re-approved.\n"
         );
+    }
+    if !r.deleted.is_empty() {
+        let _ = writeln!(
+            out,
+            "**Deleted properties** (declared at the base, gone at the head; each blocks: a gate that reads the head cannot check them):\n"
+        );
+        for p in &r.deleted {
+            let _ = writeln!(out, "- `{p}`");
+        }
+        out.push('\n');
     }
     let _ = writeln!(out, "{}\n", inputs_line(r));
     match &r.mode {
