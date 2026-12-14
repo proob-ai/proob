@@ -37,6 +37,9 @@ version as a comment.
   before every check and score, and errors naming both digests when it is not
   the pinned release. Before, only `proob doctor` compared it, so a run with
   another jar recorded a result as if TLC were the pinned release.
+- Python: a bound test is found when the adapter root is reached through a
+  symlink (such as macOS's `/var`); pytest named its case with an empty
+  classname there, so `check` reported "bound test not found".
 
 ## v0.2.2 (2026-11-13)
 
