@@ -126,6 +126,12 @@ pub fn outcome_of(
             witness: Witness::new(policy, &proptest::witness_text(message, body)),
             replay: seed,
         },
+        Some(CaseStatus::Errored { message, .. }) => CheckOutcome::Errored {
+            reason: format!(
+                "bound test `{}` could not run (nextest reported an error, not a test failure): {message}",
+                r.test_path.as_str()
+            ),
+        },
         Some(CaseStatus::Skipped) => {
             CheckOutcome::Errored { reason: format!("bound test `{}` was skipped by nextest", r.test_path.as_str()) }
         }

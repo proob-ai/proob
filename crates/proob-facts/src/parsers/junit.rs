@@ -1,8 +1,9 @@
 //! The JUnit XML report cargo-nextest writes for a profile with `junit.path`
 //! set: `testsuites > testsuite > testcase`, where a test case that failed
-//! carries a `failure` (or `error`) child whose `message` attribute is the
-//! short reason and whose body is the captured output, and a skipped one
-//! carries `skipped`. nextest names each case by its test path (`name`) and
+//! carries a `failure` child whose `message` attribute is the short reason
+//! and whose body is the captured output, one that could not run (a fixture,
+//! setup, teardown or collection error) an `error` child of the same shape,
+//! and a skipped one carries `skipped`. nextest names each case by its test path (`name`) and
 //! its binary id (`classname`).
 use crate::error::ParseError;
 use crate::parsers::xml::{self, Element};
@@ -24,8 +25,14 @@ pub struct TestCase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaseStatus {
     Passed,
-    /// The test ran and failed (`failure`) or could not complete (`error`).
+    /// The test ran and its assertion failed (`failure`).
     Failed {
+        message: String,
+        body: String,
+    },
+    /// The test could not run or complete (`error`): a fixture, setup,
+    /// teardown or collection error, which says nothing about the code under test.
+    Errored {
         message: String,
         body: String,
     },
@@ -61,12 +68,21 @@ fn case_of(e: &Element) -> Result<TestCase, ParseError> {
     Ok(TestCase { classname: classname.to_string(), name: name.to_string(), status: status_of(e) })
 }
 
+/// A `failure` wins over an `error` on the same case (pytest adds a teardown
+/// error to a case whose call already failed).
 fn status_of(e: &Element) -> CaseStatus {
-    let failed = e.children_named("failure").chain(e.children_named("error")).next();
-    match failed {
-        Some(f) => CaseStatus::Failed { message: f.attr("message").unwrap_or_default().to_string(), body: f.text() },
-        None if e.children_named("skipped").next().is_some() => CaseStatus::Skipped,
-        None => CaseStatus::Passed,
+    let text = |f: &Element| (f.attr("message").unwrap_or_default().to_string(), f.text());
+    match (e.children_named("failure").next(), e.children_named("error").next()) {
+        (Some(f), _) => {
+            let (message, body) = text(f);
+            CaseStatus::Failed { message, body }
+        }
+        (None, Some(f)) => {
+            let (message, body) = text(f);
+            CaseStatus::Errored { message, body }
+        }
+        (None, None) if e.children_named("skipped").next().is_some() => CaseStatus::Skipped,
+        (None, None) => CaseStatus::Passed,
     }
 }
 
@@ -119,6 +135,27 @@ minimal failing input: x = 1</failure>
         assert_eq!(names("test_a"), ["test_a[1-x]", "test_a[2]"]);
         assert_eq!(names("test_ab"), ["test_ab", "test_ab[1]"]);
         assert!(names("test").is_empty());
+    }
+
+    #[test]
+    fn an_error_is_its_own_status_and_a_failure_wins_over_it() {
+        let r = parse_junit(
+            r#"<testsuite name="pytest">
+  <testcase classname="tests.t" name="test_db"><error message="failed on setup with &quot;ConnectionError: refused&quot;">conftest.py:4: ConnectionError</error></testcase>
+  <testcase classname="tests.t" name="test_both"><failure message="assert 1 == 2">x</failure><error message="failed on teardown">y</error></testcase>
+</testsuite>"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            r.case("tests.t", "test_db").map(|c| &c.status),
+            Some(&CaseStatus::Errored {
+                message: "failed on setup with \"ConnectionError: refused\"".into(),
+                body: "conftest.py:4: ConnectionError".into()
+            })
+        );
+        assert!(
+            matches!(&r.case("tests.t", "test_both").expect("case").status, CaseStatus::Failed { message, .. } if message == "assert 1 == 2")
+        );
     }
 
     #[test]
