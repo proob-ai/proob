@@ -200,7 +200,10 @@ pub fn parse_check_ref(text: &str) -> Result<CheckRef, AdapterError> {
 }
 
 /// The last `max` bytes of a tool's output, on a character boundary, marked
-/// when cut: the end is where a runner says what went wrong.
+/// when cut: the end is where a runner says what went wrong. A crash is the
+/// exception: faulthandler prints its cause and stack first and a long list
+/// of extension modules last, so up to `max` bytes from the `Fatal Python
+/// error` line on come before the end.
 pub fn last(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
@@ -209,7 +212,23 @@ pub fn last(text: &str, max: usize) -> String {
     while !text.is_char_boundary(start) {
         start += 1;
     }
-    format!("…{}", &text[start..])
+    match fatal_error(text).filter(|&f| f < start) {
+        None => format!("…{}", &text[start..]),
+        Some(f) => {
+            let mut end = (f + max).min(start);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let before = if f > 0 { "…" } else { "" };
+            let gap = if end < start { "\n…\n" } else { "" };
+            format!("{before}{}{gap}{}", &text[f..end], &text[start..])
+        }
+    }
+}
+
+/// Where a line starting `Fatal Python error` begins, if any.
+fn fatal_error(text: &str) -> Option<usize> {
+    text.match_indices("Fatal Python error").map(|(i, _)| i).find(|&i| i == 0 || text.as_bytes()[i - 1] == b'\n')
 }
 
 impl Adapter for PythonAdapter {
@@ -258,5 +277,13 @@ mod tests {
     fn last_keeps_the_end() {
         assert_eq!(last("abcdef", 10), "abcdef");
         assert_eq!(last("abcdef", 4), "…def");
+        let crash = format!("noise\nFatal Python error: boom\n{}", "y".repeat(20));
+        assert_eq!(
+            last(&crash, 30),
+            format!("…Fatal Python error: boom\n{}", "y".repeat(20)),
+            "no gap marker when head meets tail"
+        );
+        let crash = format!("Fatal Python error: boom\n{}", "y".repeat(100));
+        assert_eq!(last(&crash, 30), format!("Fatal Python error: boom\nyyyyy\n…\n{}", "y".repeat(29)));
     }
 }
