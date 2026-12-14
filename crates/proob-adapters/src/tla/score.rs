@@ -167,13 +167,13 @@ mod tests {
 
     #[test]
     fn fates_by_class() {
-        let violated = Class::InvariantViolated { invariant: "Inv".into(), trace: String::new() };
+        let violated = Class::InvariantViolated { invariant: "Inv".into(), trace: Vec::new() };
         assert_eq!(fate_of(&violated, Some(12), "Inv"), Fate::Killed);
         assert_eq!(fate_of(&violated, Some(12), "Other"), Fate::Unviable, "not the bound invariant");
-        assert_eq!(fate_of(&Class::TemporalViolated { trace: String::new() }, Some(13), "P"), Fate::Killed);
+        assert_eq!(fate_of(&Class::TemporalViolated { trace: Vec::new() }, Some(13), "P"), Fate::Killed);
         assert_eq!(fate_of(&Class::NoError, Some(0), "Inv"), Fate::Survived);
         assert_eq!(fate_of(&Class::NoError, Some(1), "Inv"), Fate::Unviable);
-        assert_eq!(fate_of(&Class::Deadlock { trace: String::new() }, Some(11), "Inv"), Fate::Unviable);
+        assert_eq!(fate_of(&Class::Deadlock { trace: Vec::new() }, Some(11), "Inv"), Fate::Unviable);
         assert_eq!(fate_of(&Class::ParseError { detail: String::new() }, Some(150), "Inv"), Fate::Unviable);
         assert_eq!(fate_of(&Class::OutOfMemory, Some(1), "Inv"), Fate::Timeout);
         let timed_out = SpawnError::TimedOut { program: "java".into(), after: Duration::from_secs(1) };
