@@ -144,3 +144,24 @@ pub fn outcome_of(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rust::parse_check_ref;
+
+    #[test]
+    fn an_error_case_is_errored_not_a_counterexample() {
+        let report = parse_junit(
+            r#"<testsuites><testsuite name="pkg::props"><testcase classname="pkg::props" name="m::t"><error message="test exited with signal 9">killed</error></testcase></testsuite></testsuites>"#,
+        )
+        .expect("parses");
+        let r = parse_check_ref("pkg::props m::t").expect("ref");
+        match outcome_of(&report, &r, Budget(256), Seed(1), WitnessPolicy::Full) {
+            CheckOutcome::Errored { reason } => {
+                assert!(reason.contains("signal 9") && reason.contains("m::t"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
