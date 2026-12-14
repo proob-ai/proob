@@ -8,6 +8,46 @@ version as a comment.
 
 ## Unreleased
 
+## v0.2.4 (2026-12-14)
+
+Fail-closed hardening: each case below used to end in a pass, and now ends
+in a non-zero exit that names the cause.
+
+### Changed
+
+- Python: a bound test that is not a Hypothesis `@given` test (a plain
+  `def test_x(): assert ...`, including a plain `@pytest.mark.parametrize`
+  test) is errored, not "no counterexample in 256 cases": it runs one fixed
+  example, not proob's budget. Bind a `@given` property test.
+- Python: a passing bound test must have run proob's example budget. proob's
+  pytest plugin records the examples Hypothesis actually ran for the bound
+  test; fewer than the budget without a counterexample is errored, naming
+  the budget, the count, and the test's own `@settings(max_examples=N)` when
+  that is what overrode the budget. A test whose whole search space is
+  smaller than the budget (`@given(st.booleans())`) passes when Hypothesis
+  has tried every input, and the record claims the count it ran, not the
+  budget.
+- `proob check --base <a> --head <b>` blocks (exit 1) when `<b>` deletes a
+  `proob/properties/*.toml` file that `<a>` has, and names each one in the
+  headline, under **Deleted properties**, and in the JSON (`deleted`), with
+  or without GitHub. The gate reads its properties from the head, so a
+  deleted property had no row and the gate printed `pass (0 affected of
+  0)`. No flag overrides it: retiring a property is a blocked change your
+  branch rules must let through. The changed-path list no longer applies
+  git's rename detection, so a property moved out of `proob/properties/`
+  counts as deleted.
+
+### Fixed
+
+- TLA+: TLC's "No error has been found." over zero distinct states (an
+  unsatisfiable `Init`, or a `CONSTRAINT` that excludes every state) is
+  errored, not "no violation": the property held over nothing. A spec
+  mutant that leaves no state counts as unviable in a score, never as a
+  survivor.
+- A JUnit `<error>` (a fixture, setup, teardown or collection error) is its
+  own status, so a bound test that could not run is errored instead of
+  recorded as a counterexample, in the Python and Rust adapters.
+
 ## v0.2.3 (2026-12-14)
 
 ### Added
