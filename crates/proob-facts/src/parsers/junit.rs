@@ -37,6 +37,13 @@ impl JUnitReport {
     pub fn case(&self, classname: &str, name: &str) -> Option<&TestCase> {
         self.cases.iter().find(|c| c.classname == classname && c.name == name)
     }
+
+    /// The cases for one test: the one named `name` and pytest's
+    /// parametrizations of it, `name[<id>]`.
+    pub fn cases_of(&self, classname: &str, name: &str) -> Vec<&TestCase> {
+        let ours = |n: &str| n == name || n.strip_prefix(name).is_some_and(|p| p.starts_with('[') && p.ends_with(']'));
+        self.cases.iter().filter(|c| c.classname == classname && ours(&c.name)).collect()
+    }
 }
 
 pub fn parse_junit(text: &str) -> Result<JUnitReport, ParseError> {
@@ -94,6 +101,24 @@ minimal failing input: x = 1</failure>
         }
         assert_eq!(r.case("pkg::other", "skipped").map(|c| &c.status), Some(&CaseStatus::Skipped));
         assert!(r.case("pkg::props", "missing").is_none());
+    }
+
+    #[test]
+    fn a_tests_cases_are_itself_and_its_parametrizations() {
+        let r = parse_junit(
+            r#"<testsuite name="pytest">
+  <testcase classname="tests.t" name="test_a[1-x]"/>
+  <testcase classname="tests.t" name="test_a[2]"/>
+  <testcase classname="tests.t" name="test_ab"/>
+  <testcase classname="tests.t" name="test_ab[1]"/>
+  <testcase classname="tests.u" name="test_a[3]"/>
+</testsuite>"#,
+        )
+        .expect("parses");
+        let names = |name| r.cases_of("tests.t", name).iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names("test_a"), ["test_a[1-x]", "test_a[2]"]);
+        assert_eq!(names("test_ab"), ["test_ab", "test_ab[1]"]);
+        assert!(names("test").is_empty());
     }
 
     #[test]

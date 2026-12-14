@@ -172,7 +172,10 @@ pub fn classname(file: &Checked) -> String {
     file.as_str().strip_suffix(".py").unwrap_or(file.as_str()).replace('/', ".")
 }
 
-/// The bound test's case in the report, mapped to an outcome.
+/// The bound test's cases in the report, mapped to one outcome: the test
+/// itself, or each of its parametrizations (`<function>[<id>]`). It passes
+/// only if every case passed; a failed case is a counterexample named by
+/// its parametrization, and a skipped one is an error.
 pub fn outcome_of(
     report: &JUnitReport,
     r: &CheckRef,
@@ -181,16 +184,35 @@ pub fn outcome_of(
     policy: WitnessPolicy,
     out: &Output,
 ) -> CheckOutcome {
-    match report.case(&classname(&r.file), r.function.as_str()).map(|c| &c.status) {
-        Some(CaseStatus::Passed) => CheckOutcome::NoCounterexample { budget, replay: seed },
-        Some(CaseStatus::Failed { message, body }) => CheckOutcome::Counterexample {
-            witness: Witness::new(policy, &hypothesis::witness_text(message, body)),
+    let cases = report.cases_of(&classname(&r.file), r.function.as_str());
+    let failed = cases.iter().find_map(|c| match &c.status {
+        CaseStatus::Failed { message, body } => Some((c, message, body)),
+        _ => None,
+    });
+    let skipped = cases.iter().find(|c| c.status == CaseStatus::Skipped);
+    match (cases.first(), failed, skipped) {
+        (None, _, _) => CheckOutcome::Errored { reason: not_found(report, r, out) },
+        (_, Some((case, message, body)), _) => CheckOutcome::Counterexample {
+            witness: Witness::new(policy, &named(case, r, hypothesis::witness_text(message, body))),
             replay: seed,
         },
-        Some(CaseStatus::Skipped) => {
-            CheckOutcome::Errored { reason: format!("bound test `{}` was skipped by pytest", r.node_id().as_str()) }
+        (_, None, Some(case)) => {
+            CheckOutcome::Errored { reason: format!("bound test `{}` was skipped by pytest", node_of(case, r)) }
         }
-        None => CheckOutcome::Errored { reason: not_found(report, r, out) },
+        (Some(_), None, None) => CheckOutcome::NoCounterexample { budget, replay: seed },
+    }
+}
+
+/// A case's node id: the bound one, with the parametrization if it has one.
+fn node_of(case: &TestCase, r: &CheckRef) -> String {
+    format!("{}{}", r.node_id().as_str(), &case.name[r.function.as_str().len()..])
+}
+
+/// The witness of a parametrization names it; the bound test's own is unchanged.
+fn named(case: &TestCase, r: &CheckRef, text: String) -> String {
+    match case.name == r.function.as_str() {
+        true => text,
+        false => format!("{}: {text}", node_of(case, r)),
     }
 }
 
