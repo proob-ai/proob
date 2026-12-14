@@ -14,10 +14,22 @@ use std::process::Command;
 // ---------------------------------------------------------------------------
 
 #[test]
-fn version_prints_the_workspace_version() {
+fn version_prints_the_workspace_version_and_commit() {
     let out = run(Command::new(env!("CARGO_BIN_EXE_proob")).arg("--version"));
     assert_eq!(out.code, 0);
-    assert_eq!(out.stdout.trim_end(), format!("proob {}", env!("CARGO_PKG_VERSION")));
+    let line = out.stdout.trim_end();
+    assert!(line.starts_with(&format!("proob {}", env!("CARGO_PKG_VERSION"))), "version was: {line}");
+    // Built from a git checkout, the line names its commit; elsewhere it is the bare version.
+    let head =
+        Command::new("git").args(["rev-parse", "--short=12", "HEAD"]).output().ok().filter(|o| o.status.success());
+    match head {
+        Some(h) => {
+            let commit = String::from_utf8_lossy(&h.stdout).trim().to_string();
+            let stem = format!("proob {} ({commit}", env!("CARGO_PKG_VERSION"));
+            assert!(line == format!("{stem})") || line == format!("{stem}-dirty)"), "version was: {line}");
+        }
+        None => assert_eq!(line, format!("proob {}", env!("CARGO_PKG_VERSION"))),
+    }
 }
 
 #[test]
