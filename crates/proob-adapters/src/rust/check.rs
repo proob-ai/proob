@@ -105,11 +105,11 @@ pub fn run(
         Ok(parsed) => outcome_of(&parsed, &r, budget, seed, adapter.witness()),
         Err(e) => CheckOutcome::Errored { reason: format!("nextest's JUnit report could not be read: {e}") },
     };
-    Ok(Check { outcome, tool_versions: tools.versions })
+    Ok(Check { outcome, tool_versions: tools.versions, unchecked: Vec::new() })
 }
 
 fn errored(reason: String, tool_versions: ToolVersions) -> Check {
-    Check { outcome: CheckOutcome::Errored { reason }, tool_versions }
+    Check { outcome: CheckOutcome::Errored { reason }, tool_versions, unchecked: Vec::new() }
 }
 
 /// The bound test's case in the report, mapped to an outcome.

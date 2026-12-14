@@ -59,6 +59,8 @@ pub struct Outcome {
     pub recorded: Option<PathBuf>,
     /// A score's parallel jobs and why (`Jobs::line`); not part of the record.
     pub jobs: Option<String>,
+    /// The checks the model lists that this check did not run; not part of the record.
+    pub unchecked: Vec<String>,
 }
 
 pub fn run(
@@ -90,21 +92,21 @@ pub fn perform(
     let (adapter, binding) = discovered.binding(property.id).ok_or_else(|| unbound(property, discovered))?;
     check_kind(property, adapter.language(), binding)?;
     let h = property_hashes(ws, config, discovered, property)?;
-    let (outcome, replay, tool_versions, kind, jobs) = match what {
+    let (outcome, replay, tool_versions, kind, jobs, unchecked) = match what {
         What::Check => {
             let budget = Budget(opts.budget.unwrap_or(Budget::DEFAULT.0));
             let seed = Seed(opts.seed.unwrap_or_else(seed_from_clock));
             let check = adapter.check(&ws.root, binding, budget, seed).map_err(crate::cli::adapters::adapter_error)?;
             let (outcome, replay) = check_record(check.outcome);
-            (outcome, replay, check.tool_versions, evidence_kind(binding.kind), None)
+            (outcome, replay, check.tool_versions, evidence_kind(binding.kind), None, check.unchecked)
         }
         What::Score => match proob_adapters::mutation::room(&ws.root) {
-            Err(reason) => (OutcomeRecord::Errored { reason }, None, Vec::new(), EvidenceKind::Score, None),
+            Err(reason) => (OutcomeRecord::Errored { reason }, None, Vec::new(), EvidenceKind::Score, None, Vec::new()),
             Ok(()) => {
                 let scope: Vec<PathBuf> = h.scope_files.iter().map(PathBuf::from).collect();
                 let score = adapter.score(&ws.root, binding, &scope).map_err(crate::cli::adapters::adapter_error)?;
                 let jobs = score.jobs.map(|j| j.line());
-                (score_record(score.outcome), None, score.tool_versions, EvidenceKind::Score, jobs)
+                (score_record(score.outcome), None, score.tool_versions, EvidenceKind::Score, jobs, Vec::new())
             }
         },
     };
@@ -131,6 +133,7 @@ pub fn perform(
         scope_files: h.scope_files.len(),
         recorded,
         jobs,
+        unchecked,
     })
 }
 
@@ -318,6 +321,9 @@ fn print(out: &Outcome, json: bool) -> Result<(), CliError> {
         if let Some(jobs) = &out.jobs {
             eprintln!("jobs      {jobs}");
         }
+        if let Some(line) = unchecked_text(&out.unchecked) {
+            eprintln!("outcome   {line}");
+        }
     } else {
         print!("{}", text(out));
     }
@@ -361,6 +367,11 @@ fn scored_text(killed: u32, survived: u32, timeout: u32, unviable: u32, unsample
     }
 }
 
+/// Names the checks this run left out, so a clean outcome is not read as the whole model's.
+fn unchecked_text(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("not checked here: {}", names.join(", ")))
+}
+
 fn short(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
 }
@@ -374,7 +385,7 @@ pub fn text(out: &Outcome) -> String {
         "proob run {}: local run, unverified (not evidence; only an Action run on the default branch produces evidence)\n\
          property  {} ({})\n\
          check     {} (token at {})\n\
-         outcome   {}\n\
+         outcome   {}{}\n\
          {jobs}\
          tools     {}\n\
          hashes    content {}… binding {}… scope {}… over {} file{}\n\
@@ -385,6 +396,7 @@ pub fn text(out: &Outcome) -> String {
         out.check_ref,
         out.token,
         outcome_text(&r.outcome, r.replay.as_ref()),
+        unchecked_text(&out.unchecked).map_or(String::new(), |t| format!("; {t}")),
         if tools.is_empty() { "none recorded".to_string() } else { tools.join(", ") },
         short(&r.content_hash),
         short(&r.binding_hash),
@@ -397,6 +409,36 @@ pub fn text(out: &Outcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tla_outcome_names_the_checks_it_left_out() {
+        let record = RunResultRecord {
+            schema_version: 1,
+            id: "p".to_string(),
+            kind: EvidenceKind::Model,
+            algo: Algo::Sha256,
+            content_hash: String::new(),
+            binding_hash: String::new(),
+            scope_hash: String::new(),
+            outcome: OutcomeRecord::NoViolation,
+            replay: None,
+            tool_versions: BTreeMap::new(),
+            head_sha: None,
+        };
+        let out = |unchecked: &[&str]| Outcome {
+            record: record.clone(),
+            property_path: "p.md".to_string(),
+            title: "t".to_string(),
+            check_ref: "tla:Spec.tla#Safety".to_string(),
+            token: "t".to_string(),
+            scope_files: 1,
+            recorded: None,
+            jobs: None,
+            unchecked: unchecked.iter().map(|n| n.to_string()).collect(),
+        };
+        assert!(text(&out(&["TypeOK", "Live"])).contains("outcome   no violation; not checked here: TypeOK, Live\n"));
+        assert!(text(&out(&[])).contains("outcome   no violation\n"));
+    }
 
     #[test]
     fn a_sampled_score_says_it_is_a_sample() {

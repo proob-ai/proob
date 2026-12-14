@@ -230,7 +230,7 @@ pub fn run(adapter: &VerusAdapter, repo: &Path, binding: &Binding) -> Result<Che
             CheckOutcome::Errored { reason: format!("cargo verus verify did not report a verdict ({text})") }
         }
     };
-    Ok(Check { outcome, tool_versions: tc.versions })
+    Ok(Check { outcome, tool_versions: tc.versions, unchecked: Vec::new() })
 }
 
 /// The crate verified; now the item, so the result names it.
@@ -266,5 +266,5 @@ fn attribute(
 }
 
 fn errored(reason: String, tool_versions: ToolVersions) -> Check {
-    Check { outcome: CheckOutcome::Errored { reason }, tool_versions }
+    Check { outcome: CheckOutcome::Errored { reason }, tool_versions, unchecked: Vec::new() }
 }
