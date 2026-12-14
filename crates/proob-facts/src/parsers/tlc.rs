@@ -8,16 +8,21 @@
 //! error trace (`State <n>: <action>` blocks), `***Parse Error***` or
 //! `Semantic errors:` before `Error: Parsing or semantic analysis failed.`
 //!
-//! Classification fails closed: `NoError` needs the completion line and no
-//! `Error:` line at all; a violation needs exactly one recognised error and
+//! Classification fails closed: `NoError` needs the completion line, no
+//! `Error:` line at all, and at least one distinct state in TLC's
+//! `<N> states generated, <M> distinct states found` line (none is
+//! `NoStates`: the property held over nothing; no such line is `Unrecognised`); a violation needs exactly one recognised error and
 //! nothing else TLC calls an error; anything else is `Unrecognised`, never a
 //! pass and never a violation. The exit code is the adapter's to check.
 
 /// What one run says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Class {
-    /// TLC explored every reachable state and found no error.
+    /// TLC explored every reachable state, at least one, and found no error.
     NoError,
+    /// TLC completed without error over zero distinct states: `Init` (or a
+    /// `CONSTRAINT`) admits no state, so every property holds vacuously.
+    NoStates,
     /// A state violates the invariant `invariant`; `trace` is every state
     /// of the error trace, in order, one string each (render with `trace`).
     InvariantViolated {
@@ -60,6 +65,8 @@ const OOM: &str = "java.lang.OutOfMemoryError";
 const TRACE_INTROS: [&str; 2] =
     ["Error: The behavior up to this point is:", "Error: The following behavior constitutes a counter-example:"];
 const VERSION: &str = "TLC2 Version ";
+/// `<N> states generated, <M> distinct states found, <K> states left on queue.`
+const DISTINCT: (&str, &str) = (" states generated, ", " distinct states found");
 const DETAIL_LINES: usize = 6;
 
 /// The class of one run, from its stdout and stderr.
@@ -83,11 +90,24 @@ pub fn classify(stdout: &str, stderr: &str) -> Class {
         .collect();
     let completed = lines.iter().any(|l| l.trim_end() == NO_ERROR);
     match (completed, errors.as_slice()) {
-        (true, []) => Class::NoError,
+        (true, []) => match distinct_found(&lines) {
+            Some(0) => Class::NoStates,
+            Some(_) => Class::NoError,
+            None => unrecognised("a completion line but no count of distinct states", &lines),
+        },
         (false, [(at, line)]) => violation(&lines, *at, line),
         (_, []) => unrecognised("no completion line and no error", &lines),
         _ => unrecognised(&errors.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("; "), &lines),
     }
+}
+
+/// `M` of TLC's last `<N> states generated, <M> distinct states found` line.
+pub fn distinct_found(lines: &[&str]) -> Option<u64> {
+    lines.iter().rev().find_map(|l| {
+        let (generated, rest) = l.split_once(DISTINCT.0)?;
+        generated.trim().parse::<u64>().ok()?;
+        rest.split_once(DISTINCT.1)?.0.trim().parse().ok()
+    })
 }
 
 /// The class of the one `Error:` line at `at`.
@@ -260,6 +280,15 @@ mod tests {
         assert!(detail.contains("line 34, column 18"), "{detail}");
         let Class::SemanticError { detail } = captured("semantic_error") else { panic!() };
         assert!(detail.contains("Unknown operator: `cnt'."), "{detail}");
+    }
+
+    #[test]
+    fn a_complete_run_over_no_state_is_no_states() {
+        assert_eq!(captured("no_states"), Class::NoStates);
+        assert_eq!(distinct_found(&read("no_states.stdout.txt").lines().collect::<Vec<_>>()), Some(0));
+        assert_eq!(distinct_found(&read("no_error.stdout.txt").lines().collect::<Vec<_>>()), Some(10));
+        let no_count = format!("{NO_ERROR}\n");
+        assert!(matches!(classify(&no_count, ""), Class::Unrecognised { .. }), "no count of states fails closed");
     }
 
     #[test]

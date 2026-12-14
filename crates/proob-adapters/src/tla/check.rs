@@ -107,6 +107,9 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
     match class {
         Class::NoError if code == Some(0) => CheckOutcome::NoViolation,
         Class::NoError => errored(format!("unrecognised TLC output: no error found but exit {}", exit_text(code))),
+        Class::NoStates => errored(format!(
+            "TLC explored 0 reachable states (0 distinct states found), so `{name}` held vacuously: `Init` or a CONSTRAINT admits no state; fix the spec or the cfg's constants"
+        )),
         Class::InvariantViolated { .. } | Class::TemporalViolated { .. } if code == Some(0) => {
             errored("unrecognised TLC output: a violation but exit code 0".to_string())
         }

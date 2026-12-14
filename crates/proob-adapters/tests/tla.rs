@@ -199,6 +199,7 @@ fn each_row_of_the_outcome_table() {
     assert!(reason(&judged("parse_error", "MutualExclusion")).starts_with("TLC could not parse the spec"));
     assert!(reason(&judged("semantic_error", "MutualExclusion")).contains("Unknown operator"));
     assert!(reason(&judged("unrecognised", "MutualExclusion")).starts_with("unrecognised TLC output"));
+    assert!(reason(&judged("no_states", "MutualExclusion")).contains("TLC explored 0 reachable states"));
     let (stdout, _, _) = captured("no_error");
     assert!(
         reason(&outcome(classify(&stdout, ""), Some(1), "MutualExclusion")).contains("exit code 1"),
@@ -320,6 +321,32 @@ fn tlc_finds_no_violation_of_the_holding_invariant_and_a_trace_for_the_others() 
         matches!(&temporal.outcome, CheckOutcome::Violation { trace } if trace.starts_with("Temporal property SomeoneEnters"))
     );
     assert_eq!(listing(&fixture()), before, "nothing is written into the repository");
+}
+
+/// `Init == FALSE /\ ...`: TLC exits 0 with no error over no state at all.
+#[test]
+fn an_init_that_admits_no_state_is_errored_not_a_pass() {
+    if !tlc_here() {
+        return;
+    }
+    let copy = tempfile::tempdir().expect("tempdir");
+    for entry in std::fs::read_dir(fixture()).expect("dir") {
+        let path = entry.expect("entry").path();
+        std::fs::copy(&path, copy.path().join(path.file_name().expect("name"))).expect("copy");
+    }
+    let spec = copy.path().join("Mutex.tla");
+    let text = std::fs::read_to_string(&spec).expect("read");
+    assert!(text.contains("Init == "), "the fixture defines Init");
+    std::fs::write(&spec, text.replacen("Init == ", "Init == FALSE /\\ ", 1)).expect("write");
+    let adapter = TlaAdapter::at(".");
+    let b = adapter
+        .discover(copy.path())
+        .expect("discovery succeeds")
+        .into_iter()
+        .find(|b| b.id == id(MUTUAL_EXCLUSION))
+        .expect("bound");
+    let out = adapter.check(copy.path(), &b, Budget::DEFAULT, Seed(0)).expect("runs");
+    assert!(reason(&out.outcome).contains("0 reachable states"), "{:?}", out.outcome);
 }
 
 #[test]

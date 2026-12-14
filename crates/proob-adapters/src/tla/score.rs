@@ -53,7 +53,9 @@ pub fn fate_of(class: &Class, code: Option<i32>, name: &str) -> Fate {
         Class::TemporalViolated { .. } if code != Some(0) => Fate::Killed,
         Class::NoError if code == Some(0) => Fate::Survived,
         Class::OutOfMemory => Fate::Timeout,
+        // A mutant that leaves no reachable state is checked against nothing: no verdict.
         Class::NoError
+        | Class::NoStates
         | Class::InvariantViolated { .. }
         | Class::TemporalViolated { .. }
         | Class::Deadlock { .. }
@@ -173,6 +175,11 @@ mod tests {
         assert_eq!(fate_of(&Class::TemporalViolated { trace: Vec::new() }, Some(13), "P"), Fate::Killed);
         assert_eq!(fate_of(&Class::NoError, Some(0), "Inv"), Fate::Survived);
         assert_eq!(fate_of(&Class::NoError, Some(1), "Inv"), Fate::Unviable);
+        assert_eq!(
+            fate_of(&Class::NoStates, Some(0), "Inv"),
+            Fate::Unviable,
+            "no state is no verdict, never a survivor"
+        );
         assert_eq!(fate_of(&Class::Deadlock { trace: Vec::new() }, Some(11), "Inv"), Fate::Unviable);
         assert_eq!(fate_of(&Class::ParseError { detail: String::new() }, Some(150), "Inv"), Fate::Unviable);
         assert_eq!(fate_of(&Class::OutOfMemory, Some(1), "Inv"), Fate::Timeout);

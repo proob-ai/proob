@@ -24,3 +24,4 @@ with a cfg of `SPECIFICATION Spec`, `CONSTANT Procs = {p1, p2}`, and one line:
 | `parse_error` | `INVARIANT MutualExclusion` | `CountBelowTwo == count < ` |
 | `semantic_error` | `INVARIANT MutualExclusion` | `CountBelowTwo == cnt < 2` |
 | `unrecognised` | `INVARIANT MutualExclusion` | as is, rerun within the same second into the same `-metadir` |
+| `no_states` | `INVARIANT MutualExclusion` | `Init == FALSE /\ ...` (captured 2026-12-14: exit 0, no error, 0 distinct states) |
