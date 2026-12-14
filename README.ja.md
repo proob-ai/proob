@@ -1,10 +1,10 @@
-<!-- translated from README.md sha256:c96e9c0e0a3b185910d75fb5a798fb48cbabc5733091bc7b769a0dde56fd5f13 -->
+<!-- translated from README.md sha256:c3cc8bbe152e4e0d996dc5604e670facb24eeec6f9c4e6fcb6015e7ff2a9a547 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · **日本語**
+[English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [proob.ai](https://proob.ai)
 
 **平易な言葉で書いたコードの保証。AI エージェントが提案し、チームが承認し、すべてのプルリクエストで機械が検査します。**
 

@@ -3,7 +3,7 @@
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [proob.ai](https://proob.ai)
 
 **Plain-English guarantees for your code: an AI agent proposes them, your team approves them, and machines check them on every pull request.**
 
