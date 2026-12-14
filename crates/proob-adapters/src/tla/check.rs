@@ -7,7 +7,7 @@ use crate::argv::Command;
 use crate::tla::tools::{Resolution, Tools, resolve};
 use crate::tla::{CheckRef, TlaAdapter, cfg, discover::cfg_of, parse_check_ref};
 use crate::{AdapterError, Binding, Check, CheckOutcome, ToolVersions, WITNESS_CAP, cap, exit_text};
-use proob_facts::parsers::tlc::{Class, classify, version};
+use proob_facts::parsers::tlc::{Class, classify, trace, version};
 use proob_spawn::{Output, SpawnError};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -95,8 +95,11 @@ pub fn judge(out: &Output, name: &str) -> CheckOutcome {
 /// The outcome table, row by row.
 pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
     let errored = |reason: String| CheckOutcome::Errored { reason: cap(&reason, REASON_CAP) };
-    let violation =
-        |what: String, trace: String| CheckOutcome::Violation { trace: cap(&format!("{what}\n{trace}"), WITNESS_CAP) };
+    // Each trace gets the room its cap leaves after the text before it, so the cap never cuts the trace.
+    let violation = |what: String, states: Vec<String>| {
+        let trace = trace(&states, WITNESS_CAP.saturating_sub(what.len() + 1));
+        CheckOutcome::Violation { trace: cap(&format!("{what}\n{trace}"), WITNESS_CAP) }
+    };
     match class {
         Class::NoError if code == Some(0) => CheckOutcome::NoViolation,
         Class::NoError => errored(format!("unrecognised TLC output: no error found but exit {}", exit_text(code))),
@@ -110,10 +113,12 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
             errored(format!("TLC reported invariant `{invariant}` violated, but only `{name}` was checked"))
         }
         Class::TemporalViolated { trace } => violation(format!("Temporal property {name} is violated."), trace),
-        Class::Deadlock { trace } => errored(format!(
-            "deadlock reached: a reachable state has no next state, so TLC stopped before checking `{name}` everywhere; fix the spec, or add `CHECK_DEADLOCK FALSE` to the cfg if stopping is intended. {}",
-            trace.replace('\n', " ")
-        )),
+        Class::Deadlock { trace: states } => {
+            let why = format!(
+                "deadlock reached: a reachable state has no next state, so TLC stopped before checking `{name}` everywhere; fix the spec, or add `CHECK_DEADLOCK FALSE` to the cfg if stopping is intended. "
+            );
+            errored(format!("{why}{}", trace(&states, REASON_CAP.saturating_sub(why.len())).replace('\n', " ")))
+        }
         Class::ParseError { detail } => errored(format!("TLC could not parse the spec: {detail}")),
         Class::SemanticError { detail } => errored(format!("TLC rejected the spec (semantic error): {detail}")),
         Class::OutOfMemory => errored("TLC ran out of Java heap; shrink the model's constants".to_string()),
