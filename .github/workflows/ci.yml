@@ -350,6 +350,11 @@ jobs:
           key: bench-replay-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('bench/corpus/*/entry.toml', 'tools/python-tools.txt', 'rust-toolchain.toml') }}
           restore-keys: bench-replay-${{ runner.os }}-
       - name: Replay the corpus
+        # ubuntu-26.04's libmysqlclient-dev reports pkg-config version 24.2.13,
+        # which rust_decimal's mysqlclient-sys rejects; skip pkg-config so it
+        # takes the MYSQLCLIENT_VERSION that replay.py sets.
+        env:
+          MYSQLCLIENT_NO_PKG_CONFIG: "1"
         run: cargo xtask bench replay
 
   plugin-validate:
