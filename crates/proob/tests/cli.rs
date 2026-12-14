@@ -585,6 +585,50 @@ fn check_lists_new_code_without_a_property_and_still_exits_zero() {
     assert_golden("check-uncovered.md", &text.stdout);
 }
 
+/// A head that deletes a property file (and its binding token) has no row for
+/// it, so before v0.2.4 the gate passed "0 affected of 0". It blocks now,
+/// naming the file, with GitHub's facts and without them.
+#[test]
+fn check_blocks_a_head_that_deletes_a_property() {
+    let (repo, fixture) = adopted();
+    let path = property_path(PROP_A);
+    repo.remove(&path);
+    repo.write("tests/prop_a.rs", "#[test] fn a() {}\n");
+    repo.commit("drop property A", NOW - DAY);
+    let json =
+        run(with_fixture(&repo, &fixture).args(["check", "--base", "main", "--head", "feature", "--json"])).json();
+    assert_eq!(json["exit"], 1, "{json}");
+    assert_eq!(json["deleted"], json!([path]));
+    let headline = json["headline"].as_str().expect("headline");
+    assert!(headline.starts_with("proob gate: block") && headline.contains(&path), "{headline}");
+    let text = run(with_fixture(&repo, &fixture).args(["check", "--base", "main", "--head", "feature"]));
+    assert_eq!(text.code, 1, "{}", text.stdout);
+    assert!(
+        text.stdout.contains("**Deleted properties**") && text.stdout.contains(&format!("- `{path}`")),
+        "{}",
+        text.stdout
+    );
+    // Offline (no GitHub remote, no token, no adapter): the deletion is a git fact and still blocks.
+    let bare = TempRepo::new();
+    bare.write("proob/config.toml", CONFIG_TOML);
+    bare.write(&path, &property_toml(PROP_A, "A", &["src/lib.rs"], "test"));
+    bare.commit("adopt proob", NOW - 2 * DAY);
+    bare.branch("feature");
+    bare.remove(&path);
+    bare.commit("drop property A", NOW - DAY);
+    let offline = run(bare.proob().args(["check", "--base", "main", "--head", "feature"]));
+    assert_eq!(offline.code, 1, "{}\n{}", offline.stdout, offline.stderr);
+    assert!(offline.stdout.contains("proob gate: block") && offline.stdout.contains(&path), "{}", offline.stdout);
+    // A property moved out of the loader's reach (renamed) is a deletion too.
+    repo.checkout("main");
+    repo.branch("rename");
+    repo.git(&["mv", &path, &format!("{path}.bak")]);
+    repo.commit("hide property A", NOW - DAY);
+    let renamed = run(with_fixture(&repo, &fixture).args(["check", "--base", "main", "--head", "rename"]));
+    assert_eq!(renamed.code, 1, "{}", renamed.stdout);
+    assert!(renamed.stdout.contains(&format!("- `{path}`")), "{}", renamed.stdout);
+}
+
 #[test]
 fn check_caps_the_uncovered_line_at_ten_paths() {
     let (repo, fixture) = adopted();

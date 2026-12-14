@@ -170,6 +170,8 @@ On your default branch, we recommend you:
 
 `/proob:guard` reports which of these are in place.
 
+The gate reads its properties from the change's head, so a change that deletes a property file the base declares has no row for it. `proob check` names each such file under **Deleted properties** and blocks (exit 1), with or without GitHub. No flag overrides it: to retire a property, merge its deletion past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change), and let the review of that change be the record.
+
 ## proob on itself
 
 proob on itself, rendered live from this repository's review records and default-branch runs:
