@@ -8,6 +8,14 @@ version as a comment.
 
 ## Unreleased
 
+### Changed
+
+- A TLA+ check runs the model's cfg with only the bound invariant or
+  property, and `proob run` now says which of the cfg's other `INVARIANT` and
+  `PROPERTY` names it did not check, after the outcome: `no violation; not
+  checked here: TypeOK, Live` (on stderr with `--json`). The evidence record
+  and the PR comment are unchanged.
+
 ### Fixed
 
 - A Python check or score whose runner crashed (`Fatal Python error:
