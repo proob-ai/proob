@@ -3,11 +3,9 @@
 //! version-probes tools and never installs one; `/proob:setup` installs, with
 //! the user's approval, from what this reports.
 use crate::cli::error::CliError;
-use proob_adapters::tla::tools::{JAR_ENV, PIN as TLA_PIN};
 use proob_adapters::{Readiness, adapter_for, language_name, mutation};
-use proob_facts::config::{Config, Language};
+use proob_facts::config::Config;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -50,10 +48,6 @@ pub fn run(repo: &Path, config: &Config) -> Result<Doctor, CliError> {
                 || Readiness::Missing { reason: "this proob has no adapter for it".into(), versions: Vec::new() },
                 |ad| ad.readiness(repo),
             );
-            let readiness = match a.language {
-                Language::Tla => pinned_tlc(readiness, jar_digest()),
-                _ => readiness,
-            };
             Ok(row(language_name(a.language), &a.root, readiness))
         })
         .collect::<Result<Vec<_>, CliError>>()?;
@@ -71,27 +65,6 @@ fn row(language: &'static str, root: &str, readiness: Readiness) -> Row {
         Readiness::Missing { reason, versions } => (false, versions, Some(reason)),
     };
     Row { language, root: root.to_string(), ready, versions: versions.into_iter().collect(), reason }
-}
-
-/// The SHA-256 of the jar `PROOB_TLA2TOOLS` names, when it can be read.
-fn jar_digest() -> Option<String> {
-    let bytes = std::fs::read(std::env::var_os(JAR_ENV)?).ok()?;
-    Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Pure: a TLC that resolves is ready only as the pinned release, the one the
-/// adapter's parser is tested against.
-pub fn pinned_tlc(readiness: Readiness, digest: Option<String>) -> Readiness {
-    match (readiness, digest) {
-        (Readiness::Ready(versions), Some(d)) if d != TLA_PIN.sha256 => Readiness::Missing {
-            reason: format!(
-                "the jar {JAR_ENV} names is not TLA+ {} (its sha256 is {d}, the pin's is {}): proob's TLC parser is tested against that release; download {} and point {JAR_ENV} at it",
-                TLA_PIN.version, TLA_PIN.sha256, TLA_PIN.url
-            ),
-            versions,
-        },
-        (r, _) => r,
-    }
 }
 
 pub fn text(d: &Doctor) -> String {
@@ -128,20 +101,6 @@ pub fn text(d: &Doctor) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_tlc_other_than_the_pin_is_not_ready_and_says_which() {
-        let ready = || Readiness::Ready(vec![("java".into(), "25".into())]);
-        assert_eq!(pinned_tlc(ready(), Some(TLA_PIN.sha256.clone())), ready());
-        assert_eq!(pinned_tlc(ready(), None), ready());
-        let Readiness::Missing { reason, versions } = pinned_tlc(ready(), Some("ab".repeat(32))) else {
-            panic!("ready")
-        };
-        assert!(reason.contains(&TLA_PIN.url) && reason.contains(&"ab".repeat(32)), "{reason}");
-        assert_eq!(versions, vec![("java".to_string(), "25".to_string())]);
-        let missing = Readiness::Missing { reason: "x".into(), versions: Vec::new() };
-        assert_eq!(pinned_tlc(missing.clone(), Some("ab".repeat(32))), missing);
-    }
 
     #[test]
     fn the_text_names_each_adapter_and_counts_what_is_not_ready() {
