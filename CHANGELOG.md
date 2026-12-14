@@ -8,6 +8,13 @@ version as a comment.
 
 ## Unreleased
 
+### Added
+
+- `proob --version` names the commit the binary was built from, as
+  `proob <version> (<commit>)`, with `-dirty` when tracked files had
+  uncommitted changes. A build from a crates.io package or a source tarball
+  prints `proob <version>` as before.
+
 ### Changed
 
 - A TLA+ check runs the model's cfg with only the bound invariant or
