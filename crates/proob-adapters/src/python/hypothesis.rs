@@ -20,6 +20,11 @@ pub const NO_BYTECODE_ENV: &str = "PYTHONDONTWRITEBYTECODE";
 /// replays a run (the analogue of `PROPTEST_DISABLE_FAILURE_PERSISTENCE`); no
 /// deadline, so wall-clock noise never fails a test; `print_blob`, so the
 /// failure text carries the reproduction decorator.
+///
+/// It also records, for every test it runs, what Hypothesis actually did
+/// ([`RECORDS_FILE`] beside the module, one line per [`Ran`]): a test's own
+/// `@settings` overrides the profile, and a plain test never runs Hypothesis
+/// at all, so the budget alone does not say how many examples ran.
 pub fn plugin_text(budget: Budget) -> String {
     format!(
         "\"\"\"Written by proob for one run; never read from the repository.\"\"\"\n\
@@ -32,9 +37,120 @@ pub fn plugin_text(budget: Budget) -> String {
          \x20   deadline=None,\n\
          \x20   derandomize=False,\n\
          \x20   print_blob=True,\n\
-         )\n",
+         )\n\
+         {RECORDER}",
         budget.0
     )
+}
+
+/// The file, beside the plugin module, its recorder appends to.
+pub const RECORDS_FILE: &str = "examples.tsv";
+
+/// The recorder: a pytest hook innermost around each test call (`trylast`,
+/// so inside Hypothesis's own, whose statistics callback it chains to). Per
+/// Hypothesis run it writes the valid examples of the reuse and generate
+/// phases and why the engine stopped; a test with no run writes `-`. A
+/// statistics format it cannot read is recorded as `-` too, so it errs
+/// closed.
+const RECORDER: &str = r#"
+import os as _os
+
+import pytest as _pytest
+from hypothesis import Phase as _Phase
+from hypothesis.statistics import collector as _collector
+
+try:
+    from hypothesis import is_hypothesis_test as _is_given
+except ImportError:  # older Hypothesis
+    from hypothesis.internal.detection import is_hypothesis_test as _is_given
+
+_RECORDS = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "examples.tsv")
+_EXHAUSTED = "nothing left to do"
+
+
+def _clean(text):
+    return " ".join(str(text).split())
+
+
+def _valid(stats):
+    try:
+        return str(sum(
+            1
+            for phase in ("reuse", "generate")
+            for case in stats.get(phase + "-phase", {}).get("test-cases", [])
+            if case["status"] == "valid"
+        ))
+    except Exception:
+        return "-"
+
+
+@_pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_call(item):
+    obj = getattr(item, "obj", None)
+    given = obj is not None and _is_given(obj)
+    own = getattr(obj, "_hypothesis_internal_use_settings", None) if given else None
+    current = own if own is not None else settings.default
+    runs = []
+    outer = _collector.value
+
+    def note(stats):
+        runs.append(stats)
+        if outer is not None:
+            outer(stats)
+
+    with _collector.with_value(note):
+        yield
+    limit = str(current.max_examples) if given else "-"
+    generates = _Phase.generate in current.phases
+    lines = [
+        "\t".join([
+            _clean(item.name),
+            "1" if given else "0",
+            limit,
+            _valid(stats),
+            "1" if generates and stats.get("stopped-because") == _EXHAUSTED else "0",
+            _clean(stats.get("stopped-because", "")),
+        ])
+        for stats in runs
+    ] or ["\t".join([_clean(item.name), "1" if given else "0", limit, "-", "0", ""])]
+    with open(_RECORDS, "a", encoding="utf-8") as f:
+        f.write("".join(line + "\n" for line in lines))
+"#;
+
+/// One line of [`RECORDS_FILE`]: one Hypothesis run inside a test call, or
+/// the test call alone when Hypothesis never ran in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    /// pytest's item name: the function, with its parametrization.
+    pub name: String,
+    /// The test is a Hypothesis `@given` test.
+    pub given: bool,
+    /// The `max_examples` in force for the test (its own `@settings`, else proob's profile).
+    pub max_examples: Option<u32>,
+    /// Valid examples the run tried; `None` when Hypothesis never ran or its statistics were unreadable.
+    pub valid: Option<u32>,
+    /// The engine stopped because the search space was used up, not at a limit.
+    pub exhausted: bool,
+    /// Hypothesis's own words for why it stopped.
+    pub stopped: String,
+}
+
+/// The recorder's lines; a line it did not write (too few fields) is skipped.
+pub fn parse_records(text: &str) -> Vec<Ran> {
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.splitn(6, '\t').collect();
+            let [name, given, max, valid, exhausted, stopped] = f.as_slice() else { return None };
+            Some(Ran {
+                name: (*name).to_string(),
+                given: *given == "1",
+                max_examples: max.parse().ok(),
+                valid: valid.parse().ok(),
+                exhausted: *exhausted == "1",
+                stopped: (*stopped).to_string(),
+            })
+        })
+        .collect()
 }
 
 /// The lines Hypothesis puts in front of the shrunk input, by version
@@ -137,10 +253,39 @@ mod tests {
     }
 
     #[test]
+    fn records_read_back_and_a_torn_line_is_skipped() {
+        let text = "test_a[1]\t1\t1\t1\t0\tsettings.max_examples=1\ntest_b\t0\t-\t-\t0\t\ntest_c\t1\n";
+        assert_eq!(
+            parse_records(text),
+            vec![
+                Ran {
+                    name: "test_a[1]".into(),
+                    given: true,
+                    max_examples: Some(1),
+                    valid: Some(1),
+                    exhausted: false,
+                    stopped: "settings.max_examples=1".into()
+                },
+                Ran {
+                    name: "test_b".into(),
+                    given: false,
+                    max_examples: None,
+                    valid: None,
+                    exhausted: false,
+                    stopped: String::new()
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn plugin_carries_the_budget_and_the_profile_name() {
         let text = plugin_text(Budget(40));
         assert!(
-            text.contains("max_examples=40,") && text.contains("\"proob\",") && text.contains("database=None"),
+            text.contains("max_examples=40,")
+                && text.contains("\"proob\",")
+                && text.contains("database=None")
+                && text.contains(RECORDS_FILE),
             "{text}"
         );
     }

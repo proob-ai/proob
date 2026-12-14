@@ -9,7 +9,8 @@
 //! the node id follows `--`, where pytest reads it as a path.
 use crate::argv::{Checked, Command};
 use crate::python::hypothesis::{
-    self, NO_BYTECODE_ENV, PLUGIN_FILE, PLUGIN_MODULE, PROFILE, PROFILE_OPTION, SEED_OPTION, STORAGE_DIR_ENV,
+    self, NO_BYTECODE_ENV, PLUGIN_FILE, PLUGIN_MODULE, PROFILE, PROFILE_OPTION, RECORDS_FILE, Ran, SEED_OPTION,
+    STORAGE_DIR_ENV, parse_records,
 };
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
@@ -135,8 +136,10 @@ pub fn run(
         Ok(text) => text,
         Err(_) => return Ok(errored(no_report(&out), tools.versions)),
     };
+    // No file: the recorder saw no test call, and every passing case errs below.
+    let records = std::fs::read_to_string(plan.plugin.with_file_name(RECORDS_FILE)).unwrap_or_default();
     let outcome = match parse_junit(&report) {
-        Ok(parsed) => outcome_of(&parsed, &r, budget, seed, adapter.witness(), &out),
+        Ok(parsed) => outcome_of(&parsed, &r, budget, seed, adapter.witness(), &out, &parse_records(&records)),
         Err(e) => CheckOutcome::Errored { reason: format!("pytest's JUnit report could not be read: {e}") },
     };
     Ok(Check { outcome, tool_versions: tools.versions, unchecked: Vec::new() })
@@ -174,8 +177,9 @@ pub fn classname(file: &Checked) -> String {
 
 /// The bound test's cases in the report, mapped to one outcome: the test
 /// itself, or each of its parametrizations (`<function>[<id>]`). It passes
-/// only if every case passed; a failed case is a counterexample named by
-/// its parametrization, and a skipped one is an error.
+/// only if every case passed and ran the budget (see [`examples_run`]); a
+/// failed case is a counterexample named by its parametrization, and an
+/// errored (setup, teardown) or skipped one is an error.
 pub fn outcome_of(
     report: &JUnitReport,
     r: &CheckRef,
@@ -183,24 +187,86 @@ pub fn outcome_of(
     seed: Seed,
     policy: WitnessPolicy,
     out: &Output,
+    records: &[Ran],
 ) -> CheckOutcome {
     let cases = report.cases_of(&classname(&r.file), r.function.as_str());
     let failed = cases.iter().find_map(|c| match &c.status {
         CaseStatus::Failed { message, body } => Some((c, message, body)),
         _ => None,
     });
+    let errored = cases.iter().find_map(|c| match &c.status {
+        CaseStatus::Errored { message, body } => Some((c, message, body)),
+        _ => None,
+    });
     let skipped = cases.iter().find(|c| c.status == CaseStatus::Skipped);
-    match (cases.first(), failed, skipped) {
-        (None, _, _) => CheckOutcome::Errored { reason: not_found(report, r, out) },
-        (_, Some((case, message, body)), _) => CheckOutcome::Counterexample {
+    match (cases.first(), failed, errored, skipped) {
+        (None, ..) => CheckOutcome::Errored { reason: not_found(report, r, out) },
+        (_, Some((case, message, body)), ..) => CheckOutcome::Counterexample {
             witness: Witness::new(policy, &named(case, r, hypothesis::witness_text(message, body))),
             replay: seed,
         },
-        (_, None, Some(case)) => {
+        (_, None, Some((case, message, body)), _) => CheckOutcome::Errored {
+            reason: format!(
+                "bound test `{}` could not run (a fixture, setup or teardown error, not a counterexample): {}",
+                node_of(case, r),
+                last(&hypothesis::witness_text(message, body), TAIL)
+            ),
+        },
+        (_, None, None, Some(case)) => {
             CheckOutcome::Errored { reason: format!("bound test `{}` was skipped by pytest", node_of(case, r)) }
         }
-        (Some(_), None, None) => CheckOutcome::NoCounterexample { budget, replay: seed },
+        (Some(_), None, None, None) => cases
+            .iter()
+            .map(|c| examples_run(&node_of(c, r), records.iter().filter(|x| x.name == c.name), budget))
+            .try_fold(budget, |least, ran| ran.map(|n| least.min(n)))
+            .map_or_else(
+                |reason| CheckOutcome::Errored { reason },
+                |budget| CheckOutcome::NoCounterexample { budget, replay: seed },
+            ),
     }
+}
+
+/// The examples a passing case can claim, from what the plugin recorded of
+/// it: the budget when every Hypothesis run in it reached the budget, fewer
+/// when a run used up its whole search space first (`@given(st.booleans())`
+/// has two inputs), and an error otherwise: a test that is not a `@given`
+/// test, or one whose own `@settings` or an early stop ran fewer examples.
+pub fn examples_run<'a>(node: &str, runs: impl Iterator<Item = &'a Ran>, budget: Budget) -> Result<Budget, String> {
+    let runs: Vec<&Ran> = runs.collect();
+    let ran = |x: &Ran| match x.valid {
+        Some(n) if n >= budget.0 => Ok(budget),
+        Some(n) if x.exhausted && n > 0 => Ok(Budget(n)),
+        Some(n) => Err(short(node, n, x, budget)),
+        None if x.given => Err(format!(
+            "bound test `{node}` is a Hypothesis test, but proob could not read how many examples it ran, so it cannot claim proob's budget of {}",
+            budget.0
+        )),
+        None => Err(format!(
+            "bound test `{node}` is not a Hypothesis @given test: it runs its one fixed example, not proob's budget of {} generated examples; bind a @given property test",
+            budget.0
+        )),
+    };
+    match runs.as_slice() {
+        [] => Err(format!(
+            "proob recorded no test call for `{node}`, so it cannot tell how many examples ran (proob's budget is {})",
+            budget.0
+        )),
+        runs => runs.iter().map(|x| ran(x)).try_fold(budget, |least, n| n.map(|n| least.min(n))),
+    }
+}
+
+/// A run that stopped below the budget without a counterexample.
+fn short(node: &str, n: u32, x: &Ran, budget: Budget) -> String {
+    let cause = match x.max_examples {
+        Some(m) if m < budget.0 => format!(
+            "the test's own @settings sets max_examples={m}, which overrides proob's budget; remove it so the budget applies"
+        ),
+        _ => format!("Hypothesis stopped early: {}", x.stopped),
+    };
+    format!(
+        "bound test `{node}` ran {n} of proob's budget of {} examples without a counterexample, so it proves nothing at that budget: {cause}",
+        budget.0
+    )
 }
 
 /// A case's node id: the bound one, with the parametrization if it has one.
@@ -234,7 +300,9 @@ fn not_found(report: &JUnitReport, r: &CheckRef, out: &Output) -> String {
 /// `error` child; the reason is the last `E ` line of the traceback.
 fn collection_error(case: &TestCase) -> Option<(String, String)> {
     match &case.status {
-        CaseStatus::Failed { message, body } if case.classname.is_empty() || message == "collection failure" => {
+        CaseStatus::Failed { message, body } | CaseStatus::Errored { message, body }
+            if case.classname.is_empty() || message == "collection failure" =>
+        {
             let reason = body
                 .lines()
                 .rev()
@@ -319,12 +387,66 @@ mod tests {
         assert!(env.iter().any(|(k, v)| k == STORAGE_DIR_ENV && v == tmp.join(STORAGE_DIR).as_os_str()));
     }
 
+    fn ran(line: &str) -> Ran {
+        parse_records(line).pop().expect("one record")
+    }
+
+    #[test]
+    fn a_passing_case_claims_only_the_examples_it_ran() {
+        let budget = Budget(256);
+        let full = ran("test_x\t1\t256\t256\t0\tsettings.max_examples=256");
+        assert_eq!(examples_run("t.py::test_x", [&full].into_iter(), budget), Ok(budget));
+
+        let capped = ran("test_x\t1\t1\t1\t0\tsettings.max_examples=1");
+        let why = examples_run("t.py::test_x", [&capped].into_iter(), budget).expect_err("one example is not 256");
+        assert!(
+            why.contains("ran 1 of proob's budget of 256")
+                && why.contains("max_examples=1")
+                && why.contains("t.py::test_x"),
+            "{why}"
+        );
+
+        let plain = ran("test_x\t0\t-\t-\t0\t");
+        let why = examples_run("t.py::test_x", [&plain].into_iter(), budget).expect_err("not a property test");
+        assert!(why.contains("not a Hypothesis @given test") && why.contains("256"), "{why}");
+
+        let used_up = ran("test_x\t1\t256\t4\t1\tnothing left to do");
+        assert_eq!(examples_run("t.py::test_x", [&used_up].into_iter(), budget), Ok(Budget(4)), "all four inputs ran");
+
+        let starved =
+            ran("test_x\t1\t256\t3\t0\tsettings.max_examples=256, but < 1% of test cases satisfied assumptions");
+        let why = examples_run("t.py::test_x", [&starved].into_iter(), budget).expect_err("stopped early");
+        assert!(why.contains("ran 3 of") && why.contains("satisfied assumptions"), "{why}");
+
+        assert!(examples_run("t.py::test_x", std::iter::empty(), budget).is_err(), "nothing recorded errs closed");
+        assert!(
+            examples_run("t.py::test_x", [&ran("test_x\t1\t256\t-\t0\t")].into_iter(), budget).is_err(),
+            "unreadable statistics err closed"
+        );
+    }
+
+    #[test]
+    fn a_setup_error_is_errored_not_a_counterexample() {
+        let report = proob_facts::parsers::junit::parse_junit(
+            r#"<testsuite><testcase classname="tests.test_x" name="test_x"><error message="failed on setup with &quot;ConnectionError: refused&quot;">E   ConnectionError: refused</error></testcase></testsuite>"#,
+        )
+        .expect("parses");
+        let r = crate::python::parse_check_ref("tests/test_x.py::test_x").expect("ref");
+        let out = Output { code: Some(1), stdout: Vec::new(), stderr: Vec::new() };
+        match outcome_of(&report, &r, Budget(256), Seed(1), WitnessPolicy::Full, &out, &[]) {
+            CheckOutcome::Errored { reason } => {
+                assert!(reason.contains("could not run") && reason.contains("ConnectionError"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_collection_error_is_named() {
         let case = TestCase {
             classname: String::new(),
             name: "tests.test_broken".into(),
-            status: CaseStatus::Failed {
+            status: CaseStatus::Errored {
                 message: "collection failure".into(),
                 body: "ImportError while importing\nE   ModuleNotFoundError: No module named 'x'\n".into(),
             },

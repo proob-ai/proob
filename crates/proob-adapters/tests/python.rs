@@ -466,7 +466,7 @@ fn a_parametrized_test_passes_only_if_every_parametrization_passes() {
     let root = copy.path().canonicalize().expect("canonical");
     edit(&root, "tests/test_unrelated.py", |t| {
         format!(
-            "{t}\n\nimport pytest\n\n\n# proob:{C}\n@pytest.mark.parametrize(\"n\", [0, 1, 2])\ndef test_parametrized(n):\n    assert n < 3\n"
+            "{t}\n\nimport pytest\nfrom hypothesis import given, strategies as st\n\n\n# proob:{C}\n@pytest.mark.parametrize(\"n\", [0, 1, 2])\n@given(st.integers())\ndef test_parametrized(n, x):\n    assert n < 3\n"
         )
     });
     let b = binding(&root, C);
@@ -482,6 +482,70 @@ fn a_parametrized_test_passes_only_if_every_parametrization_passes() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// Binds `body` (a test function, decorators included, named `test_bound`)
+/// under token C in a copy of the fixture, after `prelude`, and checks it at `budget`.
+fn check_bound(prelude: &str, body: &str, budget: Budget) -> CheckOutcome {
+    let copy = copy_fixture();
+    let root = copy.path().canonicalize().expect("canonical");
+    edit(&root, "tests/test_unrelated.py", |t| {
+        format!(
+            "{t}\n\nimport pytest\nfrom hypothesis import given, settings, strategies as st\n\n{prelude}\n\n# proob:{C}\n{body}"
+        )
+    });
+    let b = binding(&root, C);
+    adapter().check(&root, &b, budget, Seed(1)).expect("check runs").outcome
+}
+
+fn errored(outcome: CheckOutcome) -> String {
+    match outcome {
+        CheckOutcome::Errored { reason } => reason,
+        other => panic!("not errored: {other:?}"),
+    }
+}
+
+/// A test's own `@settings(max_examples=1)` overrides proob's profile; the
+/// bug below needs an odd total, which one example rarely draws.
+#[test]
+fn a_test_that_caps_its_own_examples_is_errored_naming_the_override() {
+    let why = errored(check_bound(
+        "",
+        "@settings(max_examples=1)\n@given(st.integers(0, 10**6))\ndef test_bound(total):\n    assert (total // 2) * 2 == total or total % 2 == 1\n",
+        Budget(256),
+    ));
+    assert!(
+        why.contains("ran 1 of proob's budget of 256") && why.contains("max_examples=1") && why.contains("test_bound"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_plain_example_test_is_errored_not_a_pass() {
+    let why = errored(check_bound("", "def test_bound():\n    assert 1 + 1 == 2\n", Budget(256)));
+    assert!(why.contains("not a Hypothesis @given test") && why.contains("256"), "{why}");
+}
+
+/// Two booleans have four inputs; Hypothesis tries them all and stops,
+/// which is a complete search, so the check passes and claims four.
+#[test]
+fn a_used_up_search_space_passes_with_the_examples_it_ran() {
+    let out = check_bound(
+        "",
+        "@given(st.booleans(), st.booleans())\ndef test_bound(a, b):\n    assert (a and b) == (b and a)\n",
+        Budget(256),
+    );
+    assert_eq!(out, CheckOutcome::NoCounterexample { budget: Budget(4), replay: Seed(1) });
+}
+
+#[test]
+fn a_fixture_that_raises_is_errored_not_a_counterexample() {
+    let why = errored(check_bound(
+        "@pytest.fixture\ndef db():\n    raise ConnectionError(\"database refused the connection\")\n",
+        "@given(st.integers())\ndef test_bound(db, x):\n    assert True\n",
+        Budget(8),
+    ));
+    assert!(why.contains("could not run") && why.contains("database refused the connection"), "{why}");
 }
 
 #[test]

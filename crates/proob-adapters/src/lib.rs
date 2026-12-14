@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 /// The number of generated cases a property-based test runs: the adapter's
 /// budget, never the test's own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Budget(pub u32);
 
 impl Budget {
