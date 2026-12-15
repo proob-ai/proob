@@ -36,6 +36,9 @@ in a non-zero exit that names the cause.
   branch rules must let through. The changed-path list no longer applies
   git's rename detection, so a property moved out of `proob/properties/`
   counts as deleted.
+- `/proob:declare` no longer asks the reviewer to delete a superseded
+  property in the same pull request: the reviewer approves the new one, and
+  the old file is retired by a separate change the gate blocks.
 
 ### Fixed
 
