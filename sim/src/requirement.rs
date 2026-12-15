@@ -3,8 +3,9 @@
 //! says so without blocking; a property for it on the same branch empties the
 //! list. A second branch changes what an approved property covers, and the
 //! gate's real jobs render it `Broken`; a superseding property, with the old
-//! file deleted in the same pull request, leaves nothing `Broken` and the new
-//! property `Proposed` until a reviewer approves it.
+//! file deleted in the same pull request, leaves the new property `Proposed`,
+//! and the gate blocks the deletion: the old file is retired through the
+//! admin-merge path, never past a passing gate.
 
 use crate::github::ALICE;
 use crate::lifecycle::{A, INTRODUCED, PROPERTY, declare, merge_declaration, pre_proob};
@@ -33,7 +34,15 @@ pub const STEPS: [(Expect, Step); 4] = [
             .because("counterexample on this PR"),
         changed_requirement,
     ),
-    (Expect::status("a superseding property, the old file deleted (gate judge)", "Proposed", Unknown), superseded),
+    (
+        Expect::blocks(
+            "a superseding property, the old file deleted (gate judge)",
+            "deleted: proob/properties/01K8V5NQ4A0F3R7Y2M9D6P1XHA.toml",
+            Unknown,
+        )
+        .because("new property Proposed"),
+        superseded,
+    ),
 ];
 
 pub fn run_scenario(ctx: &crate::world::Ctx, log: &Log) -> Fallible<Vec<String>> {
@@ -118,7 +127,8 @@ fn changed_requirement(w: &mut World) -> Fallible<Observed> {
 
 /// The same PR: a new property says what sorting now promises, its rationale
 /// names the one it supersedes, the bound test moves to it, and A's file is
-/// deleted, as the reviewer is asked to approve.
+/// deleted. The gate blocks the deletion and names A's file; the new property
+/// stays `Proposed`. Retiring A is an admin merge, not a passing gate.
 fn superseded(w: &mut World) -> Fallible<Observed> {
     let parent = w.repo.rev("HEAD")?;
     let a2_path = format!("proob/properties/{A2}.toml");
@@ -145,8 +155,23 @@ fn superseded(w: &mut World) -> Fallible<Observed> {
     w.github.open_pr(2, &ALICE, &head, &parent, &[a2_path.as_str(), PROPERTY, "tests/props.rs"]);
     let (judge, _) = w.workflow_run(&Event::pull_request(2, &w.repo.rev("main")?, &head, NOW - DAY + 600), 302)?;
     let a2 = observe(&judge, A2)?;
+    let report = judge.json()?;
+    let deleted: Vec<&str> = report["deleted"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect();
+    let reason = format!("new property {}", a2.word);
     match observe(&judge, A) {
-        Err(_) => Ok(a2),
-        Ok(old) => Ok(Observed { word: format!("the superseded property is still listed as {}", old.word), ..a2 }),
+        Err(_) => Ok(Observed { word: format!("deleted: {}", deleted.join(", ")), reason, ..a2 }),
+        Ok(old) => {
+            Ok(Observed { word: format!("the superseded property is still listed as {}", old.word), reason, ..a2 })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_deletion_step_names_the_deleted_property_file() {
+        assert_eq!(STEPS[3].0.word, format!("deleted: {PROPERTY}"));
     }
 }

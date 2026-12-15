@@ -83,7 +83,7 @@ A walk-through on a real service, with every line the binary printed: [`examples
 Run `/proob:declare` on the branch where you build the feature. It works out what is needed from where you are:
 
 - On a feature branch, it reads the branch's changes. For new code that no property covers, it proposes properties and commits them on the same branch, so your reviewers approve the feature and its properties together.
-- If your change breaks an existing property because the requirement itself changed, it writes a replacement property and says which one it supersedes. The reviewer approves the new one and deletes the old. If the code is wrong instead, it says so and proposes nothing.
+- If your change breaks an existing property because the requirement itself changed, it writes a replacement property and says which one it supersedes. The reviewer approves the new one. Deleting the old file is a separate change the gate blocks; merge it the way your branch rules allow any other blocked change (see [Team use](#team-use)). If the code is wrong instead, it says so and proposes nothing.
 - Given text, an issue number, or a URL, as in `/proob:declare refunds never exceed the original charge`, it proposes properties for that requirement.
 
 You do not have to remember to run it. When a pull request adds code that no property covers, the proob gate check lists it under "New code without a property" and suggests `/proob:declare`; it never blocks. The session line says the same while you work. To leave paths out of that list, add globs to `uncovered_ignore` in `proob/config.toml`.

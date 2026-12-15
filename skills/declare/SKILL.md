@@ -21,7 +21,9 @@ text, an issue number (`#123`), or a URL.
 - Write only: new files under `proob/properties/`, the files `proob init`
   writes on a first run, and `proob/.cache/`. Never edit an existing property
   file, approved or not: to change one, propose a new file and say in the PR
-  body which property it supersedes and why; the reviewer deletes the old one.
+  body which property it supersedes and why. The reviewer approves the new
+  one; deleting the old file is a separate change the gate blocks, merged past
+  it the way the team's branch rules allow any other blocked change.
 - Never write `reviewed`, `waiver`, or `status` into a property file.
 - In your own sentences, never use "holds", "verified", "guaranteed",
   "proven", or say that anything is approved. Those words may appear only
@@ -174,8 +176,10 @@ change to its scope:
   issue, or the commit messages say so): write a superseding property file
   with a new ULID whose `statement` says what is now promised and whose
   `rationale` begins `Supersedes <old ULID>: ` and says why. Never edit the
-  old file. In the PR text, ask the reviewer to delete the old file when they
-  approve the new one.
+  old file, and never delete it in the same change. In the PR text, say the
+  old file is retired by a separate change the gate blocks, merged past it
+  the way the team's branch rules allow any other blocked change (an admin
+  merge, or a temporary rule change).
 - You cannot tell which: ask the user one question naming the property and
   the change, and wait.
 
@@ -332,7 +336,7 @@ unverified" when it is not `verified`); each proposal as `<ULID> —
 <statement> — <severity> — <scope>`, with its `kind` when it has one (and,
 with a kani adapter, the `kani_probe` line behind it; for a model, what makes
 the scope protocol-shaped), and for a superseding
-one `(supersedes <old ULID>: delete the old file when approving)`; in branch mode, each
+one `(supersedes <old ULID>: retire the old file in a separate change the gate blocks)`; in branch mode, each
 `Broken` property you judged a code bug, and the uncovered paths still
 without a property, with why; the PR URL, or the body and the commands, or
 on the current branch the commit and the PR-body section; the statements left

@@ -70,5 +70,5 @@ proob has no adapter for this repository's language, so each property above will
 
 ### Supersedes
 
-- `<new ULID>` replaces `<old ULID>`: <why>. Delete the old file in this pull request if you agree.
+- `<new ULID>` replaces `<old ULID>`: <why>. Approve the new property here. The gate blocks any change that deletes a property file, so retire the old file in a separate pull request, merged past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change).
 ~~~
