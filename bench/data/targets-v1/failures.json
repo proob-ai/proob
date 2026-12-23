@@ -72,9 +72,9 @@
  {
   "trial": "rich-1",
   "id": "01M63306BM037191PD0KVKAXBF",
-  "cls": "Real bug, present in the latest release",
+  "cls": "False alarm: the agent's test was wrong",
   "checked_against": "rich 15.0.0",
-  "note": "chop_cells('\\x1f', 1) returns []: text made only of zero-width characters is lost.",
+  "note": "chop_cells('\\x1f', 1) returns []. rich's own test test_chop_cells_zero_width (tests/test_cells.py:137-149 at v15.0.0) expects [] for text made only of escape characters, which are zero-width like \\x1f, so this is intended. Relabelled on 2026-12-23; was 'Real bug, present in the latest release'.",
   "realistic_input": true,
   "witness": "text='\\x1f', width=1; AssertionError: ('\\x1f', 1, [])",
   "replay": "proob --shadow run check 01M63306BM037191PD0KVKAXBF --json --seed 1793554484525209328"
@@ -82,9 +82,9 @@
  {
   "trial": "rich-2",
   "id": "01M6342YX9XVTDKS3CV1Z0FYB9",
-  "cls": "Real bug, present in the latest release",
+  "cls": "False alarm: the agent's test was wrong",
   "checked_against": "rich 15.0.0",
-  "note": "Same chop_cells('\\x1f', 1) loss. The group's second case, a 2-cell character at width 1, is a width the property cannot promise and is not credited.",
+  "note": "Same chop_cells('\\x1f', 1) result as rich-1. rich's own test test_chop_cells_zero_width (tests/test_cells.py:137-149 at v15.0.0) expects [] for text made only of escape characters, which are zero-width like \\x1f, so this is intended. The group's second case, a 2-cell character at width 1, is a width the property cannot promise and is not credited. Relabelled on 2026-12-23; was 'Real bug, present in the latest release'.",
   "realistic_input": true,
   "witness": "ExceptionGroup: Hypothesis found 2 distinct failures. (2 sub-exceptions)",
   "replay": "proob --shadow run check 01M6342YX9XVTDKS3CV1Z0FYB9 --json --seed 1793178538569345528"
@@ -92,9 +92,9 @@
  {
   "trial": "rich-3",
   "id": "01M6351G08XB49PV8XXDFHVW5Y",
-  "cls": "Real bug, present in the latest release",
+  "cls": "False alarm: the agent's test was wrong",
   "checked_against": "rich 15.0.0",
-  "note": "Same chop_cells('\\x1f', 1) loss.",
+  "note": "Same chop_cells('\\x1f', 1) result as rich-1. rich's own test test_chop_cells_zero_width (tests/test_cells.py:137-149 at v15.0.0) expects [] for text made only of escape characters, which are zero-width like \\x1f, so this is intended. Relabelled on 2026-12-23; was 'Real bug, present in the latest release'.",
   "realistic_input": true,
   "witness": "args=('\\x1f', 1); AssertionError: ('\\x1f', 1, [])",
   "replay": "proob --shadow run check 01M6351G08XB49PV8XXDFHVW5Y --json --seed 1793013559088494200"

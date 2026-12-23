@@ -1,4 +1,4 @@
-<!-- translated from README.md sha256:c3cc8bbe152e4e0d996dc5604e670facb24eeec6f9c4e6fcb6015e7ff2a9a547 -->
+<!-- translated from README.md sha256:66cc46bced63a8bd8a0f15eaa303f72838e1634f824a02b215eca50e944fca21 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
@@ -26,7 +26,7 @@ Claude Code で python-semver に対して実際に実行した様子です。�
 
 **15 件中 14 件を見つけました。** そのうち 10 件は AI モデルの学習データの終わりより後に修正されたもので、覚えていたはずがありません。その 10 件中 9 件を見つけました。
 
-attrs、rich、vaultwarden、python-semver、rust-url、tomlkit の現行リリースで実行すると、**コードにまだ残っていた 12 件のバグ**を見つけました。報告する失敗のおよそ 7 件に 6 件は実際のバグです（59 件中 50 件）。残りは、ライブラリが約束していないことを前提にしたチェックでした。
+attrs、rich、vaultwarden、python-semver、rust-url、tomlkit の現行リリースで実行すると、**コードにまだ残っていた 11 件のバグ**を見つけました。報告する失敗のおよそ 5 件に 4 件は実際のバグです（59 件中 47 件）。残りは、ライブラリが約束していないことを前提にしたチェックでした。
 
 一部はだますために作った 501 の模擬シナリオで、proob は**破られたプロパティを成り立つと報告したことが一度もありません**。
 

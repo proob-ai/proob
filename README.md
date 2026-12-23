@@ -25,7 +25,7 @@ We collected 15 bugs from popular Python and Rust libraries, among them more-ite
 
 **It found 14 of the 15.** Ten of those bugs were fixed after the AI model's training data ends, so it could not have remembered them. It found 9 of the 10.
 
-Run on the current releases of attrs, rich, vaultwarden, python-semver, rust-url, and tomlkit, it found **12 bugs that were still in the code**. About six of every seven failures it reports are real bugs (50 of 59). The rest were checks that assumed more than the library promises.
+Run on the current releases of attrs, rich, vaultwarden, python-semver, rust-url, and tomlkit, it found **11 bugs that were still in the code**. About four of every five failures it reports are real bugs (47 of 59). The rest were checks that assumed more than the library promises.
 
 In 501 simulated scenarios, some built to trick it, proob **never once reported a broken property as holding**.
 

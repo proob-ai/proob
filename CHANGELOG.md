@@ -8,6 +8,13 @@ version as a comment.
 
 ## Unreleased
 
+### Fixed
+
+- The published bug counts no longer include rich's `chop_cells("\x1f", 1)`
+  returning `[]`: rich's own tests expect it. The README now says 11 bugs
+  and 47 of 59 reported failures (was 12 and 50 of 59); the target
+  benchmark says 6 distinct bugs and 8 of 15 (was 7 and 11 of 15).
+
 ## v0.2.4 (2026-12-14)
 
 Fail-closed hardening: each case below used to end in a pass, and now ends
