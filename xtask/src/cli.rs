@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::plan::CI_ORDER;
+use crate::release::{Action, Version};
 
 /// One exec command, as ci.yml runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub enum Task {
     Fmt,
     Clippy,
     CommitLint(Lint),
+    Release(Action),
 }
 
 /// What `commit-lint` checks.
@@ -75,6 +77,10 @@ impl Task {
             Task::Fmt => "fmt",
             Task::Clippy => "clippy",
             Task::CommitLint(_) => "commit-lint",
+            Task::Release(Action::Prepare(_)) => "release prepare",
+            Task::Release(Action::Check) => "release check",
+            Task::Release(Action::Tag(_)) => "release tag",
+            Task::Release(Action::Gate(_)) => "release gate",
         }
     }
 
@@ -102,6 +108,9 @@ impl Task {
             Task::CommitLint(_) => {
                 "Conventional Commit subjects of [<base>..<head>] (default origin/master..HEAD) or --title <t>"
             }
+            Task::Release(_) => {
+                "every place the version is written agrees; also: release prepare|tag X.Y.Z (CONTRIBUTING.md)"
+            }
         }
     }
 }
@@ -116,6 +125,7 @@ pub fn parse(args: &[String]) -> Result<Command, ParseError> {
         "test" => parse_test(rest),
         "ci" => parse_ci(rest),
         "commit-lint" => parse_commit_lint(rest),
+        "release" => parse_release(rest),
         "sim" => Ok(Command::Run(Task::Sim(rest.to_vec()))),
         "bench" => match rest.split_first() {
             Some((sub, args)) if sub == "replay" => Ok(Command::Run(Task::BenchReplay(args.to_vec()))),
@@ -174,6 +184,19 @@ fn parse_commit_lint(rest: &[String]) -> Result<Command, ParseError> {
     Ok(Command::Run(Task::CommitLint(lint)))
 }
 
+fn parse_release(rest: &[String]) -> Result<Command, ParseError> {
+    let unexpected = |arg: &str| ParseError::Unexpected { command: "release", arg: arg.to_owned() };
+    let version = |text: &String| Version::parse(text).ok_or_else(|| unexpected(text));
+    let action = match rest {
+        [sub] if sub == "check" => Action::Check,
+        [sub, v] if sub == "prepare" => Action::Prepare(version(v)?),
+        [sub, v] if sub == "tag" => Action::Tag(version(v)?),
+        [sub, tag] if sub == "gate" => Action::Gate(tag.clone()),
+        _ => return Err(unexpected(&rest.join(" "))),
+    };
+    Ok(Command::Run(Task::Release(action)))
+}
+
 fn parse_ci(rest: &[String]) -> Result<Command, ParseError> {
     match rest {
         [] => Ok(Command::Ci { dry_run: false }),
@@ -203,6 +226,9 @@ impl fmt::Display for ParseError {
             }
             ParseError::Unexpected { command: "commit-lint", arg } => {
                 write!(f, "commit-lint: unexpected argument '{arg}' (takes <base>..<head> or --title <title>)")
+            }
+            ParseError::Unexpected { command: "release", arg } => {
+                write!(f, "release: unexpected '{arg}' (takes prepare X.Y.Z, check, tag X.Y.Z, or gate vX.Y.Z)")
             }
             ParseError::Unexpected { command: "ci", arg } => {
                 write!(f, "ci: unexpected argument '{arg}' (only --dry-run is accepted)")
@@ -329,6 +355,21 @@ mod tests {
             parse(&args(&["ci", "--dry-run", "x"])),
             Err(ParseError::Unexpected { command: "ci", arg: "--dry-run".into() })
         );
+    }
+
+    #[test]
+    fn release_takes_one_action_and_a_plain_version() {
+        let version = Version::parse("9.8.7").expect("a version");
+        let run = |action| Ok(Command::Run(Task::Release(action)));
+        assert_eq!(parse(&args(&["release", "check"])), run(Action::Check));
+        assert_eq!(parse(&args(&["release", "prepare", "9.8.7"])), run(Action::Prepare(version)));
+        assert_eq!(parse(&args(&["release", "tag", "9.8.7"])), run(Action::Tag(version)));
+        assert_eq!(parse(&args(&["release", "gate", "v9.8.7"])), run(Action::Gate("v9.8.7".into())));
+        for bad in
+            [&["release"][..], &["release", "tag"], &["release", "prepare", "v9.8.7"], &["release", "check", "x"]]
+        {
+            assert!(matches!(parse(&args(bad)), Err(ParseError::Unexpected { command: "release", .. })), "{bad:?}");
+        }
     }
 
     #[test]

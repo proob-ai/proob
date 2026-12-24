@@ -208,16 +208,36 @@ In short:
 
 ## Releases
 
-Maintainers release from `master`:
+Maintainers release `X.Y.Z` in three steps:
 
-1. Move the `## Unreleased` entries of `CHANGELOG.md` under the new version and
-   date, bump `version` in `Cargo.toml`'s `[workspace.package]`, and commit as
-   `release: vX.Y.Z`.
-2. Run the benchmark and add `bench/results/<version>.md` (bench/README.md,
-   "Reporting"); old results files are never edited.
-3. Land both through a pull request into `master`.
-4. Tag that commit `vX.Y.Z`; the tag starts `release.yml`, which builds and
-   publishes the binaries. Move the `v0` tag to the release.
+1. **Prepare.** On a branch, `cargo xtask release prepare X.Y.Z` writes the
+   version everywhere and moves the `## Unreleased` entries under it. Add
+   `bench/results/vX.Y.Z.md` (bench/README.md, "Reporting"; old results files
+   are never edited). Open a pull request titled `release: vX.Y.Z` and
+   squash-merge it, once you are ready to publish: from then on the plugin on
+   `master` asks for this version.
+2. **Tag.** With that commit checked out, `cargo xtask release tag X.Y.Z` waits
+   for its CI, refuses it if anything is missing, and pushes the tag. Don't tag
+   by hand: a version tag can never be moved or deleted, so a bad one uses up
+   its number.
+3. **Approve.** `release.yml` checks the commit again, builds, and installs and
+   runs the result on macOS, Linux, and Windows. Then, if the `release`
+   environment has required reviewers, one of them approves the run. It
+   publishes, tries the public download, and moves `v0`.
+
+If a run stops before publishing, nothing is public. When the cause was outside
+the commit (the network, or no macOS runner was free), re-run the failed jobs; if
+there is already a draft release, delete it and re-run all jobs. Otherwise fix it
+on `master` and release the next patch version.
+
+To undo a published release, never replace its files:
+
+1. Send users back to the last good release: `gh release edit vGOOD --latest`,
+   and `git push --force origin "vGOOD^{commit}:refs/tags/v0"`.
+2. Say what is wrong at the top of the bad release's notes
+   (`gh release edit vBAD --notes-file <file>`).
+3. Fix or revert on `master`, and release the next patch version. The plugin on
+   `master` asks for the bad version until you do.
 
 ## License
 

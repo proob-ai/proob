@@ -87,7 +87,9 @@ proob_fetch() {
 
   mkdir -p "$_tmp/x"
   case "$_archive" in
-    *.zip)    { unzip -q "$_tmp/$_archive" -d "$_tmp/x" || tar -xf "$_tmp/$_archive" -C "$_tmp/x"; } 2>/dev/null ;;
+    # Git for Windows has no unzip and its tar reads no zip; Windows' own tar does.
+    *.zip)    { unzip -q "$_tmp/$_archive" -d "$_tmp/x" ||
+                "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$_tmp/$_archive")" -C "$(cygpath -w "$_tmp/x")"; } 2>/dev/null ;;
     *.tar.xz) tar -xJf "$_tmp/$_archive" -C "$_tmp/x" 2>/dev/null ;;
   esac || { rm -rf "$_tmp"; proob_fail "cannot extract $_archive (tar with xz support is required)"; return 1; }
   _found=$(find "$_tmp/x" -type f -name "$_bin" 2>/dev/null | head -n 1)

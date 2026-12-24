@@ -5,13 +5,15 @@
 //!   commit Conventional Commit subjects (pure)
 //!   plan   what each task runs, as data (pure)
 //!   tools  where cargo-verus and claude are (reads PATH and the filesystem once)
-//!   run    the one effectful runner
+//!   run    the runner of planned steps
+//!   release  preparing, checking and gating a release (files, git, gh)
 //!   error  every way this can fail, and how it is reported
 
 mod cli;
 mod commit;
 mod error;
 mod plan;
+mod release;
 mod run;
 mod tools;
 

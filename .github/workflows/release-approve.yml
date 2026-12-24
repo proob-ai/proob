@@ -1,0 +1,87 @@
+# After the builds, before anything is public (dist's `publish-jobs`): try the
+# built files as a user would, wait for a person, then make the draft that
+# release.yml's `announce` job fills and publishes. No draft, no release.
+name: release approve
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+
+jobs:
+  files:
+    name: checksums and signed build records
+    runs-on: ubuntu-latest
+    permissions:
+      attestations: read
+      contents: read
+    steps:
+      - &download
+        name: Fetch the built files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: release/${{ fromJson(inputs.plan).announcement_tag }}
+          merge-multiple: true
+      - name: Every file has the checksum the release lists
+        run: cd "release/$TAG" && sha256sum --check --strict sha256.sum
+      - name: Every archive was built by release.yml from this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in "release/$TAG"/proob-*.tar.xz "release/$TAG"/proob-*.zip; do
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+            echo "verified $archive"
+          done
+
+  smoke:
+    name: install and run (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # One runner for each target of dist-workspace.toml.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install the Python adapter's pinned tools
+        run: python -m pip install -r tools/python-tools.txt
+      - *download
+      - name: Install with the plugin script and the installer, then run a check
+        shell: bash
+        run: tests/release/smoke.sh release "$TAG"
+
+  approve:
+    name: approve publishing
+    needs: [files, smoke]
+    runs-on: ubuntu-latest
+    # The switch for a person's approval is on GitHub, not here: with required
+    # reviewers on this environment the job waits for one; with none it goes on.
+    environment: release
+    permissions:
+      contents: write # the draft release
+    steps:
+      - name: Make the draft that `announce` fills and publishes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+        run: |
+          jq -r .announcement_github_body <<<"$PLAN" > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$(jq -r .announcement_title <<<"$PLAN")" --notes-file notes.md

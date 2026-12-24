@@ -35,6 +35,8 @@ pub enum Error {
     CiFailed(usize),
     /// This many subjects break the commit conventions.
     Lint(usize),
+    /// Why a version cannot be prepared, checked, or released.
+    Refused(Vec<String>),
 }
 
 impl Error {
@@ -94,6 +96,7 @@ impl fmt::Display for Error {
             Error::Path(why) => write!(f, "cannot build the child's PATH: {why}"),
             Error::CiFailed(n) => write!(f, "ci: {n} command(s) failed"),
             Error::Lint(n) => write!(f, "commit-lint: {n} subject(s) break the conventions in CONTRIBUTING.md"),
+            Error::Refused(problems) => write!(f, "release: refused\n  {}", problems.join("\n  ")),
         }
     }
 }

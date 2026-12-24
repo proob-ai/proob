@@ -23,6 +23,10 @@ cargo xtask sim lifecycle honesty      # proob end to end against a fixture GitH
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings` | lint |
 | `commit-lint [<base>..<head>]` | `git log` over the range (default `origin/master..HEAD`); every subject must follow CONTRIBUTING.md, "Commits": `type(scope)!: description` with an allowed type, at most 72 characters, imperative, no trailing period; no `fixup!`/`squash!`/`amend!` commits; no merge commits | lint (pull requests: `base.sha..head.sha`) |
 | `commit-lint --title <title>` | the same rules on one subject line | lint (the pull request title) |
+| `release check` | nothing but `git grep`: every place the version is written agrees with `Cargo.toml`, no file mentions the version without being listed in `src/release.rs`, and that version has its changelog section and `bench/results/` file | lint |
+| `release prepare X.Y.Z` | writes the version everywhere, `Cargo.lock` (`cargo update --workspace --offline`), and the dated changelog section; nothing else | |
+| `release tag X.Y.Z` | `release gate`, then pushes an annotated tag, which starts release.yml | |
+| `release gate vX.Y.Z` | refuses unless HEAD is that version's `release:` commit on master, `release check` passes, and ci.yml passed on it (waits up to 45 minutes; needs `gh`) | release-gate.yml |
 | `build` | `cargo build --locked --workspace` | test |
 | `test [-- args]` | `cargo nextest run --locked --workspace --no-fail-fast [args]` | test; kani (the Kani-gated tests, below) |
 | `verify` | `cargo verus verify --locked -p proob-core --fwd-verus-args-to roots -- --no-cheating --rlimit 10` | verify (the required check) |
