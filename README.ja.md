@@ -1,4 +1,4 @@
-<!-- translated from README.md sha256:66cc46bced63a8bd8a0f15eaa303f72838e1634f824a02b215eca50e944fca21 -->
+<!-- translated from README.md sha256:6647c40d8ce2440f724bc2119f364385341180dc5ff6cc17be8f4bf2a4405530 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
@@ -26,7 +26,7 @@ Claude Code で python-semver に対して実際に実行した様子です。�
 
 **15 件中 14 件を見つけました。** そのうち 10 件は AI モデルの学習データの終わりより後に修正されたもので、覚えていたはずがありません。その 10 件中 9 件を見つけました。
 
-attrs、rich、vaultwarden、python-semver、rust-url、tomlkit の現行リリースで実行すると、**コードにまだ残っていた 11 件のバグ**を見つけました。報告する失敗のおよそ 5 件に 4 件は実際のバグです（59 件中 47 件）。残りは、ライブラリが約束していないことを前提にしたチェックでした。
+2026 年 10 月 29 日の実行では、attrs、rich、vaultwarden、python-semver、rust-url、tomlkit の当時の最新版で**未修正のバグを 10 件**見つけました。その後 3 件が修正されています。python-semver 3.1.3 と vaultwarden 1.38.0 で 1 件ずつ、残る 1 件は tomlkit で、修正はマージ済みですが 2026 年 12 月 24 日時点では未リリースです。報告した失敗のおよそ 5 件に 4 件は実際のバグでした（59 件中 46 件）。それ以外のうち 11 件はライブラリが約束していないことを前提にしたチェックで、2 件はバグかどうか見方が分かれています。
 
 一部はだますために作った 501 の模擬シナリオで、proob は**破られたプロパティを成り立つと報告したことが一度もありません**。
 

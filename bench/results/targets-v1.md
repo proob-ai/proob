@@ -46,34 +46,40 @@ Every counterexample was classified against the library's documentation and its 
 
 | Class | Count |
 |---|---|
-| Real bug, present in the latest release | 8 |
+| Real bug, present in the latest release | 7 |
 | False alarm: the agent's test was wrong | 6 |
-| Disputed: behaviour by design that the docs do not state | 1 |
+| Disputed: the docs do not settle whether it is a bug | 2 |
 
-**6 false alarms among 15 counterexamples: 53% of reported failures were real bugs.** In complete trials only, it is 6 real bugs among 13 counterexamples. The 8 real-bug counterexamples come from 6 distinct bugs:
+**6 false alarms among 15 counterexamples: 47% of reported failures were real bugs.** In complete trials only, it is 5 real bugs among 13 counterexamples. The 7 real-bug counterexamples come from 5 distinct bugs:
 
 | Library | Bug | Trials | Input |
 |---|---|---|---|
 | attrs | `converters.to_bool(0.0)` returns `False`. The docstring says any value not listed raises `ValueError`, but `0.0 == 0` passes the membership test. | 2 of 4 runs | realistic |
 | attrs | `filters.exclude(...)` crashes `asdict` with `TypeError: unhashable type: 'dict'` on any class that has an unhashable default, even `exclude("name")`. | 1 of 3 | realistic |
-| attrs | `VersionInfo(26, 1, 0, "final") == (26,)` is true, but the two hash differently. | 1 of 3 | realistic, low severity |
 | rich | `ratio_distribute(80, [1, 1, 1], [10, 10, 50])` returns `[27, 27, 50]`, which sums to 104, not 80. The docstring says the parts are "guaranteed to sum to total". `table.py` sizes columns with this function. | 2 of 3 | realistic |
 | rich | `set_cell_size("‍", 1)` returns text whose `cell_len` is 0, not 1. | 1 of 3 | extreme (a lone zero-width joiner) |
 | vaultwarden | `obscure_email` uses `String::truncate(2)`, which counts bytes. A local part whose first two characters are not both ASCII panics, e.g. `já…@example.com`. This happens in the two-factor login path. | 1 partial | realistic |
 
-The false alarms are two statements, each written by all three rich trials. The first is that escaped markup renders back exactly as the original text. Rich's `Text` strips control codes (`\r`, `\x08`) on purpose, and `escape()` only concerns markup. The second is that folding text never loses characters. `chop_cells("\x1f", 1)` returns `[]`, and rich's own test [`test_chop_cells_zero_width`](https://github.com/Textualize/rich/blob/v15.0.0/tests/test_cells.py#L137-L149) expects `[]` for text made only of zero-width escape characters. The disputed case is attrs' `evolve(inst)` with no changes. It reruns every converter through `__init__`, so a converter that isn't idempotent changes the value. The docstring calls the result "a copy".
+The false alarms are two statements, each written by all three rich trials. The first is that escaped markup renders back exactly as the original text. Rich's `Text` strips control codes (`\r`, `\x08`) on purpose, and `escape()` only concerns markup. The second is that folding text never loses characters. `chop_cells("\x1f", 1)` returns `[]`, and rich's own test [`test_chop_cells_zero_width`](https://github.com/Textualize/rich/blob/v15.0.0/tests/test_cells.py#L137-L149) expects `[]` for text made only of zero-width escape characters.
+
+Both disputed cases are in attrs:
+
+- **`evolve(inst)` with no changes** reruns every converter through `__init__`, so a converter that isn't idempotent changes the value. The docstring calls the result "a copy".
+- **`VersionInfo(26, 1, 0, "final") == (26,)`** is true, but the two hash differently. attrs' [hashing docs](https://github.com/python-attrs/attrs/blob/26.1.0/docs/hashing.md) say that equal objects must have the same hash. But the [class docstring](https://github.com/python-attrs/attrs/blob/26.1.0/src/attr/_version_info.py#L12-L31) shows comparison with shorter tuples as a feature. No hash could match them all: the object equals both `(26,)` and `(26, 1)`, and those two tuples hash differently.
 
 Two Hypothesis groups each held a second, uncredited case whose input broke the function's own precondition. In rich-2 it was a 2-cell character at width 1; in rich-3, all-zero ratios. Each group is counted once, under its other case: the `chop_cells` false alarm in rich-2, the `ratio_distribute` bug in rich-3.
 
-**Correction, 2026-12-23.** This report first counted `chop_cells("\x1f", 1)` returning `[]` as a real bug in rich. Rechecked against rich's own tests at v15.0.0, it is intended behaviour, so its three counterexamples are now false alarms. No other label was changed or rechecked.
+**Correction, 2026-12-23.** This report first counted `chop_cells("\x1f", 1)` returning `[]` as a real bug in rich. Rechecked against rich's own tests at v15.0.0, it is intended behaviour, so its three counterexamples are now false alarms. No other label was changed or rechecked that day.
 
-| | Before | Now |
-|---|---|---|
-| Real bugs among 15 counterexamples | 11 (73%) | 8 (53%) |
-| False alarms | 3 | 6 |
-| Disputed | 1 | 1 |
-| Real bugs, complete trials only | 9 of 13 | 6 of 13 |
-| Distinct bugs | 7 (3 in rich) | 6 (2 in rich) |
+**Correction, 2026-12-24.** This report also counted the `VersionInfo` hash as a real bug in attrs. It is now disputed, for the reasons above. The other labels marked as real bugs, here and in [v0.0.1](v0.0.1.md), were rechecked against each library's own tests, docs and upstream history, and none changed. For this report, the eight inputs were rerun by hand, with vaultwarden's function run on its own; the original tests were not replayed. The failures not labelled real were not rechecked.
+
+| | First published | 2026-12-23 | 2026-12-24 |
+|---|---|---|---|
+| Real bugs among 15 counterexamples | 11 (73%) | 8 (53%) | 7 (47%) |
+| False alarms | 3 | 6 | 6 |
+| Disputed | 1 | 1 | 2 |
+| Real bugs, complete trials only | 9 of 13 | 6 of 13 | 5 of 13 |
+| Distinct bugs | 7 (3 in rich) | 6 (2 in rich) | 5 (2 in attrs) |
 
 The "80%" published before was the share that were not false alarms (12 of 15) and included the disputed case; the real-bug share was 73%.
 

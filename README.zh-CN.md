@@ -1,4 +1,4 @@
-<!-- translated from README.md sha256:66cc46bced63a8bd8a0f15eaa303f72838e1634f824a02b215eca50e944fca21 -->
+<!-- translated from README.md sha256:6647c40d8ce2440f724bc2119f364385341180dc5ff6cc17be8f4bf2a4405530 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
@@ -26,7 +26,7 @@
 
 **它找到了 15 个中的 14 个。** 其中 10 个缺陷是在 AI 模型的训练数据截止之后才修复的，所以它不可能记得它们。这 10 个中它找到了 9 个。
 
-在 attrs、rich、vaultwarden、python-semver、rust-url 和 tomlkit 的当前版本上运行时，它找到了 **11 个仍然存在于代码中的缺陷**。它报告的失败中，大约每五个有四个是真实缺陷（59 个中的 47 个）。其余的是对库作出了超出其承诺的假设的检查。
+2026 年 10 月 29 日，它还在 attrs、rich、vaultwarden、python-semver、rust-url 和 tomlkit 当时的最新版本中找到了 **10 个尚未修复的缺陷**。其中 3 个后来已修复：python-semver 3.1.3 和 vaultwarden 1.38.0 各修复一个，tomlkit 的一个修复已合并，但截至 2026 年 12 月 24 日尚未发布。它报告的失败中，大约每五个有四个是真实缺陷（59 个中的 46 个）。其余的里面，11 个是检查假设了库并未承诺的行为，另外 2 个是否算缺陷尚有争议。
 
 在 501 个模拟场景中（其中一些专门用来欺骗它），proob **从未把一条已被破坏的性质报告为成立**。
 

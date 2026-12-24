@@ -10,10 +10,12 @@ version as a comment.
 
 ### Fixed
 
-- The published bug counts no longer include rich's `chop_cells("\x1f", 1)`
-  returning `[]`: rich's own tests expect it. The README now says 11 bugs
-  and 47 of 59 reported failures (was 12 and 50 of 59); the target
-  benchmark says 6 distinct bugs and 8 of 15 (was 7 and 11 of 15).
+- The published bug counts no longer include two results that are not clear bugs:
+  rich's `chop_cells("\x1f", 1)` returning `[]`, which rich's own tests expect,
+  and the hash of attrs' `VersionInfo`, which is now marked disputed. The README
+  now says 10 bugs and 46 of 59 reported failures (was 12 and 50 of 59); the
+  target benchmark says 5 distinct bugs and 7 of 15 (was 7 and 11 of 15). The
+  README also gives the date of the run and says which bugs were fixed since.
 
 ## v0.2.4 (2026-12-14)
 
