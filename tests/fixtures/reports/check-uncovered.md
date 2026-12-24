@@ -6,6 +6,8 @@ No property is affected by this change; the headline counts every property.
 
 New code without a property: src/refunds/limits.rs, src/refunds/service.rs · run /proob:declare on this branch to propose some
 
+- note: 1 property not re-checked, because this change touches none of its files: "A". The run after the merge runs every check.
+
 - approvals verified via GitHub reviews: yes
 - default branch requires review: yes
 - proob gate required: yes

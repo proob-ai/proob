@@ -39,6 +39,13 @@ version as a comment.
   README also gives the date of the run and says which bugs were fixed since.
 - Windows: the plugin script and the GitHub Action install proob from Git Bash.
   Both stopped with "cannot extract", because Git for Windows has no `unzip`.
+- The README and the guide no longer say that every rule is re-checked on every
+  change. A pull request re-checks the properties whose scope or check files it
+  changes; one broken from outside them, for example in a helper, passes the
+  gate and is reported by the run after the merge. `proob check` and the gate
+  now say which approved properties they did not re-check, at most ten by name,
+  as a note in the summary and in `--json`. The note changes no verdict or exit
+  code, nor which checks run.
 
 ## v0.2.4 (2026-12-14)
 

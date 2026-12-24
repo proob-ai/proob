@@ -215,6 +215,7 @@ For a proof, strength is measured by mutation under proof: proob changes the cod
 
 ## Limits
 
+- A pull request re-checks a property only when it changes one of that property's files: the files its `scope` matches, or the files its check is made of (its binding set; for Verus, the whole verified crate). It misses a break from anywhere else, such as a helper the scoped code calls or, for a test, an upgraded dependency: the gate passes and names the properties it did not re-check. The run right after the merge runs every check on your default branch, and so does the nightly run. That run warns about a failure but stays green; the property then reads `Broken`, and it blocks only a later pull request that changes its files without fixing it. To have a helper re-checked before the merge, include it in the property's `scope`.
 - This repository has one maintainer, so its own properties can read `Checked (self-signed)` at best; its test-backed ones, `Checked (tested, self-signed)`.
 - The evals that test the skills need an API key, and their scores vary between runs, so they are not a required check.
 - GitHub disables scheduled workflows on a public repository after 60 days without activity. When the nightly run stops, scores go stale: `Holds` drops to `Checked (strength pending)`, and `Checked (tested)` to `Checked (tested, strength pending)`.
