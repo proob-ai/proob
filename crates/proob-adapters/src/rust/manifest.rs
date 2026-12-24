@@ -197,15 +197,11 @@ fn lib_root(pkg: &Package) -> Option<CrateRoot> {
 }
 
 fn bin_roots(pkg: &Package) -> Result<Vec<CrateRoot>, AdapterError> {
-    let mut inferred: Vec<(String, PathBuf)> = Vec::new();
-    if auto(pkg, "autobins") {
-        let main = pkg.dir.join("src/main.rs");
-        if main.is_file() {
-            inferred.push((pkg.name.clone(), main));
-        }
-        inferred.extend(auto_targets(&pkg.dir.join("src/bin"))?);
-    }
-    let declared = declared_targets(pkg, "bin", "src/bin");
+    let main = pkg.dir.join("src/main.rs");
+    let mut found: Vec<(String, PathBuf)> = main.is_file().then(|| (pkg.name.clone(), main)).into_iter().collect();
+    found.extend(auto_targets(&pkg.dir.join("src/bin"))?);
+    let declared = declared_targets(pkg, "bin", "src/bin", &found);
+    let inferred = if auto(pkg, "autobins") { found } else { Vec::new() };
     Ok(overriding(declared, inferred)
         .into_iter()
         .filter(|(_, f)| f.is_file())
@@ -214,8 +210,9 @@ fn bin_roots(pkg: &Package) -> Result<Vec<CrateRoot>, AdapterError> {
 }
 
 fn test_roots(pkg: &Package) -> Result<Vec<CrateRoot>, AdapterError> {
-    let inferred = if auto(pkg, "autotests") { auto_targets(&pkg.dir.join("tests"))? } else { Vec::new() };
-    let declared = declared_targets(pkg, "test", "tests");
+    let found = auto_targets(&pkg.dir.join("tests"))?;
+    let declared = declared_targets(pkg, "test", "tests", &found);
+    let inferred = if auto(pkg, "autotests") { found } else { Vec::new() };
     Ok(overriding(declared, inferred)
         .into_iter()
         .filter(|(_, f)| f.is_file())
@@ -223,8 +220,10 @@ fn test_roots(pkg: &Package) -> Result<Vec<CrateRoot>, AdapterError> {
         .collect())
 }
 
-/// The `[[<table>]]` targets, a missing `path` defaulting to `<dir>/<name>.rs`.
-fn declared_targets(pkg: &Package, table: &str, dir: &str) -> Vec<(String, PathBuf)> {
+/// The `[[<table>]]` targets, a missing `path` defaulting to the usual file of
+/// that name which was `found` (cargo looks there also with `autotests = false`),
+/// else `<dir>/<name>.rs`.
+fn declared_targets(pkg: &Package, table: &str, dir: &str, found: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
     pkg.manifest
         .get(table)
         .and_then(|b| b.as_array())
@@ -232,18 +231,21 @@ fn declared_targets(pkg: &Package, table: &str, dir: &str) -> Vec<(String, PathB
         .flatten()
         .filter_map(|entry| {
             let name = target_name(entry)?;
-            let file = pkg.dir.join(target_path(entry, pkg.dir.join(format!("{dir}/{name}.rs"))));
+            let same_name = found.iter().find(|(n, _)| *n == name).map(|(_, file)| file.clone());
+            let default = same_name.unwrap_or_else(|| pkg.dir.join(format!("{dir}/{name}.rs")));
+            let file = pkg.dir.join(target_path(entry, default));
             Some((name, file))
         })
         .collect()
 }
 
-/// The declared targets, then the inferred ones no declared target names by
-/// path: as in cargo, `[[test]] name = "tests" path = "tests/integration/main.rs"`
+/// The declared targets, then the inferred ones no declared target has the name
+/// or the path of. Cargo builds one target of a name, the declared one, so a
+/// test in the file it replaces never runs. By path: `[[test]] name = "tests" path = "tests/integration/main.rs"`
 /// replaces the inferred `integration`, so its binary is `tests`.
 fn overriding(declared: Vec<(String, PathBuf)>, inferred: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
     let kept: Vec<(String, PathBuf)> =
-        inferred.into_iter().filter(|(_, file)| !declared.iter().any(|(_, d)| d == file)).collect();
+        inferred.into_iter().filter(|(name, file)| !declared.iter().any(|(n, d)| n == name || d == file)).collect();
     declared.into_iter().chain(kept).collect()
 }
 
@@ -288,6 +290,27 @@ mod tests {
             overriding(declared, inferred),
             vec![("tests".to_string(), p("tests/integration/main.rs")), ("other".to_string(), p("tests/other.rs"))]
         );
+    }
+
+    #[test]
+    fn a_declared_target_replaces_the_inferred_one_of_its_name() {
+        let p = |s: &str| PathBuf::from(s);
+        let declared = vec![("props".to_string(), p("tests/quick/props.rs"))];
+        let inferred = vec![("props".to_string(), p("tests/props.rs"))];
+        assert_eq!(overriding(declared.clone(), inferred), declared);
+    }
+
+    #[test]
+    fn a_declared_target_without_a_path_keeps_the_inferred_file() {
+        let manifest = "[package]\nname = \"x\"\n[[test]]\nname = \"props\"\n[[bin]]\nname = \"x\"\n";
+        let pkg =
+            Package { name: "x".into(), dir: "/r".into(), rel: "".into(), manifest: manifest.parse().expect("toml") };
+        let file = |f: &str| PathBuf::from("/r").join(f);
+        let inferred = [("props".to_string(), file("tests/props/main.rs"))];
+        assert_eq!(declared_targets(&pkg, "test", "tests", &inferred), inferred);
+        let main = [("x".to_string(), file("src/main.rs"))];
+        assert_eq!(declared_targets(&pkg, "bin", "src/bin", &main), main);
+        assert_eq!(declared_targets(&pkg, "test", "tests", &[]), [("props".to_string(), file("tests/props.rs"))]);
     }
 
     #[test]

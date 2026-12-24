@@ -12,7 +12,9 @@ use crate::error::GitError;
 use proob_core::types::{Oid, Secs};
 use proob_facts::hex;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{Seek as _, Write as _};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// What the facts layer asks of a repository.
@@ -68,28 +70,30 @@ impl Git {
     /// Runs git and returns stdout on success.
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         let out = self.run_any(args)?;
-        if out.success() {
-            Ok(out.stdout)
-        } else {
-            Err(GitError::Failed {
-                command: command_line(args),
-                code: out.code,
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            })
-        }
+        if out.success() { Ok(out.stdout) } else { Err(failed(args, &out)) }
     }
 
     /// Runs git and returns whatever happened.
     fn run_any(&self, args: &[&str]) -> Result<proob_spawn::Output, GitError> {
-        self.run_env(args, &[])
+        self.run_env(args, &[], None)
     }
 
-    fn run_env(&self, args: &[&str], extra: &[(&str, &str)]) -> Result<proob_spawn::Output, GitError> {
+    fn run_env(
+        &self,
+        args: &[&str],
+        extra: &[(&str, &str)],
+        input: Option<File>,
+    ) -> Result<proob_spawn::Output, GitError> {
         let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
         let fixed = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")];
         let env: Vec<(OsString, OsString)> =
             fixed.iter().chain(extra).map(|(k, v)| (OsString::from(k), OsString::from(v))).collect();
-        proob_spawn::run(&self.program, &argv, Some(&self.root), &env, self.timeout).map_err(GitError::Spawn)
+        let root = Some(self.root.as_path());
+        match input {
+            None => proob_spawn::run(&self.program, &argv, root, &env, self.timeout),
+            Some(file) => proob_spawn::run_with_input(&self.program, &argv, root, &env, self.timeout, file),
+        }
+        .map_err(GitError::Spawn)
     }
 
     /// Any git command, run in this directory with `env` added; stdout on
@@ -97,16 +101,8 @@ impl Git {
     /// commit with plumbing; the caller plans every argument. Not part of
     /// `Repo`: fixtures never write.
     pub fn exec(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
-        let out = self.run_env(args, env)?;
-        if out.success() {
-            Ok(out.stdout)
-        } else {
-            Err(GitError::Failed {
-                command: command_line(args),
-                code: out.code,
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            })
-        }
+        let out = self.run_env(args, env, None)?;
+        if out.success() { Ok(out.stdout) } else { Err(failed(args, &out)) }
     }
 
     /// `git fetch <remote> <ref>`: brings a base branch into a checkout that
@@ -122,13 +118,94 @@ impl Git {
         Ok(String::from_utf8_lossy(&out).split_whitespace().skip(1).map(str::to_string).collect())
     }
 
+    /// The commit `changed_paths` compares `head` with.
+    pub fn merge_base(&self, base: &str, head: &str) -> Result<String, GitError> {
+        let args = ["merge-base", checked_rev(base)?, checked_rev(head)?];
+        let sha = String::from_utf8_lossy(&self.run(&args)?).trim().to_string();
+        parse_oid(&sha).ok_or_else(|| unparsable(&args, &sha))?;
+        Ok(sha)
+    }
+
+    /// Writes the files of `rev` into the empty directory `dir`, as git stores
+    /// them: raw blobs, so no attribute, filter, hook or index of this checkout
+    /// has a say in what is written. A submodule and a name that is not UTF-8
+    /// are left out, and so are the links that find nothing in the tree: their
+    /// paths are returned.
+    pub fn export(&self, rev: &str, dir: &Path) -> Result<Vec<String>, GitError> {
+        let args = ["ls-tree", "-r", "-l", "-z", "--full-tree", checked_rev(rev)?];
+        let listed = nul_separated(&self.run(&args)?);
+        let mut links = Vec::new();
+        let mut entries = Vec::new();
+        for line in listed.iter().filter(|l| !l.starts_with("160000 ")) {
+            entries.push(parse_tree_entry(line).ok_or_else(|| unparsable(&args, line))?);
+        }
+        let mut rest = entries.as_slice();
+        while !rest.is_empty() {
+            let held = rest.iter().scan(0, |sum, e| Some(std::mem::replace(sum, *sum + e.size)));
+            let fits = held.take_while(|before| *before < EXPORT_BATCH).count();
+            let (batch, later) = rest.split_at(fits);
+            for (entry, blob) in batch.iter().zip(self.blobs(batch)?) {
+                if entry.link { links.push((entry, blob)) } else { write_new(&dir.join(entry.path), &blob)? }
+            }
+            rest = later;
+        }
+        // Last, so that no file is written through one.
+        place_links(dir, &links)
+    }
+
+    /// The files of `rev`, root-relative.
+    pub fn files_at(&self, rev: &str) -> Result<Vec<String>, GitError> {
+        Ok(nul_separated(&self.run(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", checked_rev(rev)?])?))
+    }
+
+    /// Whether `path` is a symbolic link in `rev`.
+    pub fn is_link(&self, rev: &str, path: &str) -> Result<bool, GitError> {
+        Ok(self.run(&["ls-tree", "--full-tree", checked_rev(rev)?, "--", path])?.starts_with(b"120000 "))
+    }
+
+    /// The files of `rev` that hold `text`, in upper or lower case.
+    pub fn files_with(&self, rev: &str, text: &str) -> Result<Vec<String>, GitError> {
+        let args = ["grep", "-l", "-z", "-a", "-i", "-F", "--full-name", "-e", text, checked_rev(rev)?];
+        let out = self.run_any(&args)?;
+        // Exit code 1 is git's "no match".
+        if !out.success() && out.code != Some(1) {
+            return Err(failed(&args, &out));
+        }
+        let prefix = format!("{rev}:");
+        Ok(nul_separated(&out.stdout).iter().map(|l| l.strip_prefix(&prefix).unwrap_or(l).to_string()).collect())
+    }
+
+    /// The contents of `entries`, in order, from one `git cat-file --batch`.
+    fn blobs(&self, entries: &[TreeEntry<'_>]) -> Result<Vec<Vec<u8>>, GitError> {
+        let args = ["cat-file", "--batch"];
+        let io =
+            |e: std::io::Error| GitError::Read { path: PathBuf::from("git cat-file --batch"), message: e.to_string() };
+        let mut input = tempfile::tempfile().map_err(io)?;
+        entries.iter().try_for_each(|e| writeln!(input, "{}", e.oid)).map_err(io)?;
+        input.rewind().map_err(io)?;
+        let out = self.run_env(&args, &[], Some(input))?;
+        if !out.success() {
+            return Err(failed(&args, &out));
+        }
+        // Per blob: `<oid> blob <size>`, a newline, the content, a newline.
+        let mut rest = out.stdout.as_slice();
+        entries
+            .iter()
+            .map(|e| {
+                let header = format!("{} blob {}\n", e.oid, e.size);
+                let blob = rest.strip_prefix(header.as_bytes()).and_then(|r| r.split_at_checked(e.size));
+                let (blob, after) = blob.ok_or_else(|| unparsable(&args, &format!("no blob {}", e.oid)))?;
+                rest = after.strip_prefix(b"\n").unwrap_or(after);
+                Ok(blob.to_vec())
+            })
+            .collect()
+    }
+
     /// Paths the working tree changes against `base`'s merge base with
     /// `HEAD`: committed, staged, unstaged, and untracked (not ignored), sorted.
     /// Not part of `Repo`: only the informational uncovered list reads it.
     pub fn worktree_changed_paths(&self, base: &str) -> Result<Vec<String>, GitError> {
-        let mb_args = ["merge-base", checked_rev(base)?, "HEAD"];
-        let mb = String::from_utf8_lossy(&self.run(&mb_args)?).trim().to_string();
-        parse_oid(&mb).ok_or_else(|| unparsable(&mb_args, &mb))?;
+        let mb = self.merge_base(base, "HEAD")?;
         let mut paths = nul_separated(&self.run(&["diff", "--name-only", "-z", &mb])?);
         paths.extend(nul_separated(&self.run(&["ls-files", "-z", "--others", "--exclude-standard"])?));
         paths.sort();
@@ -149,6 +226,72 @@ impl Git {
 
 fn command_line(args: &[&str]) -> String {
     std::iter::once("git").chain(args.iter().copied()).collect::<Vec<_>>().join(" ")
+}
+
+fn failed(args: &[&str], out: &proob_spawn::Output) -> GitError {
+    GitError::Failed {
+        command: command_line(args),
+        code: out.code,
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// How many bytes of blobs `export` holds in memory at a time (a larger blob goes alone).
+const EXPORT_BATCH: usize = 64 << 20;
+
+/// One file of `git ls-tree -r -l`.
+struct TreeEntry<'a> {
+    link: bool,
+    oid: &'a str,
+    size: usize,
+    path: &'a str,
+}
+
+/// `<mode> blob <oid> <padded size>\t<path>`; `None` for anything else, and for
+/// a path that would lead out of the directory it is written to.
+fn parse_tree_entry(line: &str) -> Option<TreeEntry<'_>> {
+    let (meta, path) = line.split_once('\t')?;
+    let [mode, "blob", oid, size] = meta.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+    let plain = Path::new(path).components().all(|c| matches!(c, Component::Normal(_)));
+    plain.then_some(TreeEntry { link: mode == "120000", oid, size: size.parse().ok()?, path })
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), GitError> {
+    let parent = path.parent().unwrap_or(path);
+    std::fs::create_dir_all(parent)
+        .and_then(|()| std::fs::write(path, bytes))
+        .map_err(|e| GitError::Read { path: path.to_path_buf(), message: e.to_string() })
+}
+
+/// Writes the links of an exported tree, then removes and returns those that
+/// find nothing in it: what a link finds elsewhere on the machine is not part
+/// of the commit. Resolved on disk, since a link may lead through another one.
+#[cfg(unix)]
+fn place_links(dir: &Path, links: &[(&TreeEntry<'_>, Vec<u8>)]) -> Result<Vec<String>, GitError> {
+    use std::os::unix::ffi::OsStrExt;
+    let io = |path: &Path, e: std::io::Error| GitError::Read { path: path.to_path_buf(), message: e.to_string() };
+    for (entry, target) in links {
+        let at = dir.join(entry.path);
+        std::fs::create_dir_all(at.parent().unwrap_or(dir)).map_err(|e| io(&at, e))?;
+        // One that cannot be made finds nothing, so it is left out below.
+        let _ = std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), &at);
+    }
+    let root = dir.canonicalize().map_err(|e| io(dir, e))?;
+    let inside = |path: &str| dir.join(path).canonicalize().is_ok_and(|found| found.starts_with(&root));
+    let left_out: Vec<String> = links.iter().map(|(e, _)| e.path.to_string()).filter(|p| !inside(p)).collect();
+    for path in &left_out {
+        match std::fs::remove_file(dir.join(path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dir.join(path), e)),
+            _ => {}
+        }
+    }
+    Ok(left_out)
+}
+
+/// As git without core.symlinks: files that hold the target.
+#[cfg(not(unix))]
+fn place_links(dir: &Path, links: &[(&TreeEntry<'_>, Vec<u8>)]) -> Result<Vec<String>, GitError> {
+    links.iter().try_for_each(|(entry, target)| write_new(&dir.join(entry.path), target)).map(|()| Vec::new())
 }
 
 fn unparsable(args: &[&str], output: &str) -> GitError {

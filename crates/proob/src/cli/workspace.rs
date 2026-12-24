@@ -69,6 +69,18 @@ impl Workspace {
         }
     }
 
+    /// Refuses a symbolic link where proob keeps its files. A pull request is
+    /// read as the paths git says it changes, and what changes behind a link
+    /// has another path.
+    fn refuse_link(&self, path: &str) -> Result<(), CliError> {
+        match std::fs::symlink_metadata(self.root.join(path)) {
+            Ok(m) if m.file_type().is_symlink() => Err(CliError::Usage(format!(
+                "{path} is a symbolic link, and proob would not see a change behind it; put the real files at {path}"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// Every `proob/properties/*.toml`, by name; a file that does not parse
     /// is an error naming it.
     pub fn load_properties(&self) -> Result<Vec<LoadedProperty>, CliError> {
@@ -77,6 +89,8 @@ impl Workspace {
 
     /// Root-relative paths of the property files, sorted.
     pub fn property_paths(&self) -> Result<Vec<String>, CliError> {
+        self.refuse_link(PROOB_DIR)?;
+        self.refuse_link(PROPERTIES_DIR)?;
         let dir = self.root.join(PROPERTIES_DIR);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -89,7 +103,11 @@ impl Workspace {
             .filter(|n| n.ends_with(".toml") && !n.starts_with('.'))
             .collect();
         names.sort();
-        Ok(names.into_iter().map(|n| format!("{PROPERTIES_DIR}/{n}")).collect())
+        names
+            .into_iter()
+            .map(|n| format!("{PROPERTIES_DIR}/{n}"))
+            .map(|path| self.refuse_link(&path).map(|()| path))
+            .collect()
     }
 
     fn load_property(&self, path: &str) -> Result<LoadedProperty, CliError> {
@@ -99,8 +117,14 @@ impl Workspace {
         Ok(LoadedProperty { path: path.to_string(), text, file, id })
     }
 
+    /// The text of `proob/config.toml`; `None` when there is none.
+    pub fn config_text(&self) -> Result<Option<String>, CliError> {
+        self.refuse_link(CONFIG)?;
+        self.read_optional(CONFIG)
+    }
+
     pub fn load_config(&self) -> Result<ConfigSource, CliError> {
-        match self.read_optional(CONFIG)? {
+        match self.config_text()? {
             Some(text) => parse_config_text(&text, CONFIG).map(ConfigSource::File),
             None => Ok(ConfigSource::Missing),
         }

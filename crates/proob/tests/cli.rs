@@ -601,7 +601,7 @@ fn check_blocks_a_head_that_deletes_a_property() {
     let text = run(with_fixture(&repo, &fixture).args(["check", "--base", "main", "--head", "feature"]));
     assert_eq!(text.code, 1, "{}", text.stdout);
     assert!(
-        text.stdout.contains("**Deleted properties**") && text.stdout.contains(&format!("- `{path}`")),
+        text.stdout.contains("**Deleted properties or config**") && text.stdout.contains(&format!("- `{path}`")),
         "{}",
         text.stdout
     );

@@ -9,8 +9,6 @@ use crate::python::{PythonAdapter, check_ref};
 use crate::rust::discover::hash_of;
 use crate::{AdapterError, Binding, Location, TokenProblem};
 use proob_core::types::Kind;
-use proob_facts::ulid;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const SKIPPED_DIRS: [&str; 4] = ["__pycache__", "mutants", "node_modules", "target"];
@@ -30,7 +28,7 @@ pub fn skip_dir(path: &Path) -> bool {
     name.starts_with('.') || SKIPPED_DIRS.contains(&name) || path.join(VENV_MARKER).is_file()
 }
 
-pub fn discover(adapter: &PythonAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn bindings(adapter: &PythonAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
     let root = adapter.root_in(repo);
     let mut bindings: Vec<Binding> = Vec::new();
     for rel in python_files(&root)? {
@@ -47,7 +45,6 @@ pub fn discover(adapter: &PythonAdapter, repo: &Path) -> Result<Vec<Binding>, Ad
             }
         }
     }
-    check_distinct(&bindings)?;
     bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
     Ok(bindings)
 }
@@ -66,20 +63,6 @@ fn binding(
     files.dedup();
     let binding_hash = hash_of(repo, &files)?;
     Ok(Binding { id, kind: Kind::Test, check_ref: check_ref(rel, function), files, binding_hash, token })
-}
-
-fn check_distinct(bindings: &[Binding]) -> Result<(), AdapterError> {
-    let mut seen: BTreeMap<u128, &Location> = BTreeMap::new();
-    for b in bindings {
-        if let Some(first) = seen.insert(b.id, &b.token) {
-            return Err(AdapterError::Duplicate {
-                id: ulid::encode(b.id),
-                first: first.clone(),
-                second: b.token.clone(),
-            });
-        }
-    }
-    Ok(())
 }
 
 fn read(path: &Path) -> Result<String, AdapterError> {

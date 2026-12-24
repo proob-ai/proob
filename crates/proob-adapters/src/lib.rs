@@ -34,7 +34,8 @@ pub mod verus;
 use proob_core::types::Kind;
 pub use proob_facts::config::Language;
 use proob_facts::config::{Adapter as AdapterConfig, Config, Witness as WitnessName};
-use proob_facts::ulid::UlidError;
+use proob_facts::ulid::{self, UlidError};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -425,8 +426,15 @@ pub struct Uncovered {
 
 pub trait Adapter {
     fn language(&self) -> Language;
-    /// Every bound check under the adapter's root, with its binding set.
-    fn discover(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError>;
+    /// Every check under the adapter's root that carries a token, with its
+    /// binding set, sorted by place; two for one property are both here.
+    fn bindings(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError>;
+    /// `bindings`, refusing a second check for one property.
+    fn discover(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+        let bindings = self.bindings(repo)?;
+        check_distinct(&bindings)?;
+        Ok(bindings)
+    }
     /// The kind's primary check for one binding, under the adapter's seed and budget.
     fn check(&self, repo: &Path, binding: &Binding, budget: Budget, seed: Seed) -> Result<Check, AdapterError>;
     /// The kind's strength measure: only the bound check, against mutants in `scope_files`.
@@ -437,6 +445,20 @@ pub trait Adapter {
     }
     /// The tools `check` and `score` need, located and version-probed; nothing is installed.
     fn readiness(&self, repo: &Path) -> Readiness;
+}
+
+fn check_distinct(bindings: &[Binding]) -> Result<(), AdapterError> {
+    let mut seen: BTreeMap<u128, &Location> = BTreeMap::new();
+    for b in bindings {
+        if let Some(first) = seen.insert(b.id, &b.token) {
+            return Err(AdapterError::Duplicate {
+                id: ulid::encode(b.id),
+                first: first.clone(),
+                second: b.token.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

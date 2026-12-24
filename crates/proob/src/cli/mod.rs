@@ -21,19 +21,20 @@ pub mod workspace;
 
 use crate::cli::backend::{Backend, Bindings, with_backend};
 use crate::cli::error::CliError;
-use crate::cli::pipeline::{CheckInputs, Inputs};
+use crate::cli::pipeline::{CheckInputs, Inputs, property_at};
 use crate::cli::report::{Derived, Mode, Report, Row, RowVerdict};
 use crate::cli::workspace::{ConfigSource, LoadedProperty, Workspace, parse_config_text};
 use clap::{Args, Parser, Subcommand};
-use proob_core::types::{Decl, PropertyId, Status};
-use proob_effects::git::Repo;
+use proob_core::types::{Decl, PropertyId, ProposedWhy, Status};
+use proob_effects::gather::{GlobSet, glob_set};
+use proob_effects::git::{Git, Repo};
 use proob_facts::config::Config;
 use proob_facts::date::SECS_PER_DAY;
-use proob_facts::paths::{CONFIG, PROPERTIES_DIR};
+use proob_facts::paths::{CONFIG, PROOB_DIR, PROPERTIES_DIR};
 use proob_facts::results::{RunResultRecord, parse_results};
 use proob_facts::ulid;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -423,9 +424,13 @@ fn load_results(path: &std::path::Path) -> Result<BTreeMap<PropertyId, RunResult
 }
 
 /// The base ref's `proob/config.toml`, the candidate that governs a check;
-/// `None` is bootstrap.
-fn base_config(repo: &dyn Repo, base: &str) -> Result<Option<Config>, CliError> {
-    repo.file_at(base, CONFIG)
+/// `None` is bootstrap. A symbolic link there holds no config, so the defaults
+/// govern the change that replaces it.
+fn base_config(git: &Git, base: &str) -> Result<Option<Config>, CliError> {
+    if git.is_link(base, CONFIG).map_err(CliError::failed)? {
+        return Ok(Some(Config::defaults()));
+    }
+    git.file_at(base, CONFIG)
         .map_err(CliError::failed)?
         .map(|bytes| parse_config_text(&String::from_utf8_lossy(&bytes), &format!("{base}:{CONFIG}")))
         .transpose()
@@ -456,7 +461,7 @@ fn check_report(
     pr: Option<u64>,
 ) -> Result<Report, CliError> {
     let head_config = loaded.config.candidate();
-    let git = proob_effects::git::Git::open(&loaded.ws.root);
+    let git = Git::open(&loaded.ws.root);
     require_checked_out(&git, head)?;
     let base_config = base_config(&git, base)?;
     // The base config governs everything about the check, its call budget included.
@@ -486,14 +491,28 @@ fn check_report(
         // The head's config names the languages and the ignore list: like the
         // bindings, they are facts about the tree, and the list decides nothing.
         let changed = git.changed_paths(base, head).map_err(CliError::failed)?;
-        let deleted = match report.mode {
-            Mode::Check { .. } => deleted_properties(&git, base, &changed, &loaded.properties)?,
-            Mode::Status | Mode::Bootstrap { .. } => Vec::new(),
+        let (deleted, unbound, base_notes) = match report.mode {
+            Mode::Check { .. } => {
+                let fork = git.merge_base(base, head).map_err(CliError::failed)?;
+                let (unbound, notes) = unbound_properties(&git, base, &fork, &changed, loaded, backend)?;
+                let emptied = emptied_scopes(&git, &fork, &changed, &loaded.properties, &report.rows)?;
+                let unbound: BTreeSet<String> = unbound.into_iter().chain(emptied).collect();
+                let deleted = deleted_declarations(&git, base, &fork, &changed, &loaded.properties)?;
+                (deleted, unbound.into_iter().collect(), notes)
+            }
+            Mode::Status | Mode::Bootstrap { .. } => (Vec::new(), Vec::new(), Vec::new()),
         };
         let uncovered =
             uncovered::for_tree(&loaded.ws.root, changed, &loaded.properties, backend.bindings, &head_config)?;
-        let notes = report.notes.iter().cloned().chain(skipped_note(&report.rows, backend.bindings)).collect();
-        Ok(Report { uncovered: Some(uncovered), deleted, notes, ..report })
+        let notes = report
+            .notes
+            .iter()
+            .cloned()
+            .chain(skipped_note(&report.rows, backend.bindings))
+            .chain(base_notes)
+            .chain(base_link_notes(&git, base)?)
+            .collect();
+        Ok(Report { uncovered: Some(uncovered), deleted, unbound, notes, ..report })
     })?
 }
 
@@ -525,11 +544,14 @@ fn skipped_note(rows: &[Row], bindings: Option<&Bindings>) -> Option<String> {
     })
 }
 
-/// The property files `base` has that the head (the loaded tree) does not:
-/// a changed path of the loader's shape, `proob/properties/<name>.toml`.
-fn deleted_properties(
+/// What `base` declares that the head (the loaded tree) does not: the config,
+/// and each property file (a changed path of the loader's shape,
+/// `proob/properties/<name>.toml`) that is gone, or has another `id` than at
+/// `fork`, where this change left the base: the id is what ties a check to it.
+fn deleted_declarations(
     repo: &dyn Repo,
     base: &str,
+    fork: &str,
     changed: &[String],
     head: &[LoadedProperty],
 ) -> Result<Vec<String>, CliError> {
@@ -539,12 +561,195 @@ fn deleted_properties(
             .is_some_and(|n| n.ends_with(".toml") && !n.starts_with('.') && !n.contains('/'))
     };
     let mut deleted = Vec::new();
-    for p in changed.iter().filter(|p| shape(p) && !head.iter().any(|h| &h.path == *p)) {
-        if repo.file_at(base, p).map_err(CliError::failed)?.is_some() {
+    for p in changed.iter().filter(|p| shape(p) || *p == CONFIG) {
+        let gone = match repo.file_at(base, p).map_err(CliError::failed)? {
+            None => false,
+            Some(_) if p == CONFIG => repo.read_file(p).map_err(CliError::failed)?.is_none(),
+            // An approval belongs to the file, so the old id in a new file
+            // would be a property nobody approved: same file, same id.
+            Some(_) => match head.iter().find(|h| h.path == *p) {
+                None => true,
+                Some(h) => property_at(repo, fork, p)?.is_some_and(|before| before.id != h.file.id),
+            },
+        };
+        if gone {
             deleted.push(p.clone());
         }
     }
     Ok(deleted)
+}
+
+/// The property files whose scope this change emptied, so that their check has
+/// nothing to run for. Two rules, since neither sees every case:
+///
+/// - The change affects the property, and its scope finds no file to read. An
+///   approved one reads `Broken` and needs no help here. One that awaits
+///   re-approval, whoever edited it, reads `Re-approve`, which only warns.
+/// - The change edited the file, and the scope matched a file where the change
+///   left the base (`fork`) and matches none now. That needs no code change,
+///   so the property need not be affected.
+fn emptied_scopes(
+    git: &Git,
+    fork: &str,
+    changed: &[String],
+    properties: &[LoadedProperty],
+    rows: &[Row],
+) -> Result<Vec<String>, CliError> {
+    let awaits = |v: &RowVerdict| {
+        matches!(v, RowVerdict::Derived(Derived { status: Status::ScopeEmpty { decl: Decl::Proposed(why) }, .. })
+            if *why != ProposedWhy::NeverReviewed)
+    };
+    let matches = |scope: &GlobSet, files: &[String]| files.iter().any(|f| scope.is_match(f));
+    let globs = |scope: &[String]| glob_set(&scope.iter().map(|g| g.as_bytes().to_vec()).collect::<Vec<_>>());
+    let files = git.ls_files().map_err(CliError::failed)?;
+    let mut emptied: Vec<String> =
+        rows.iter().filter(|r| r.affected == Some(true) && awaits(&r.verdict)).map(|r| r.path.clone()).collect();
+    for p in properties.iter().filter(|p| changed.contains(&p.path)) {
+        if matches(&globs(&p.file.scope).map_err(CliError::failed)?, &files) {
+            continue;
+        }
+        let before = property_at(git, fork, &p.path)?.and_then(|before| globs(&before.scope).ok());
+        if let Some(before) = before
+            && matches(&before, &git.files_at(fork).map_err(CliError::failed)?)
+        {
+            emptied.push(p.path.clone());
+        }
+    }
+    Ok(emptied)
+}
+
+/// What a commit says about a property's check.
+enum Seen {
+    Bound,
+    /// The scan could not see everything, and these files hold the label.
+    Labelled(Vec<String>),
+    Absent,
+}
+
+/// The checks of `rev` under its own config; `None` when it has none.
+fn scan_at(git: &Git, rev: &str) -> Result<Option<adapters::Scan>, CliError> {
+    if git.is_link(rev, CONFIG).map_err(CliError::failed)? {
+        let why = format!("{CONFIG} is a symbolic link there");
+        return Ok(Some(adapters::Scan { bound: Err(why), left_out: Vec::new() }));
+    }
+    base_config(git, rev)?.map(|config| adapters::bound_at(git, rev, &config)).transpose()
+}
+
+fn seen(git: &Git, rev: &str, scan: &adapters::Scan, id: PropertyId) -> Result<Seen, CliError> {
+    match &scan.bound {
+        Ok(bound) if bound.contains(&id) => return Ok(Seen::Bound),
+        Ok(_) if scan.left_out.is_empty() => return Ok(Seen::Absent),
+        _ => {}
+    }
+    let files = git.files_with(rev, &format!("proob:{}", ulid::encode(id))).map_err(CliError::failed)?;
+    Ok(if files.is_empty() { Seen::Absent } else { Seen::Labelled(files) })
+}
+
+/// The property files whose property had a check where this change left the
+/// base branch (`fork`) and still has it there (`base`), but has none on the
+/// head, whatever took it away: the token, its file, or the adapter. A check
+/// that moved is still bound.
+///
+/// Where the scan of the fork could not see everything, the label in the
+/// commit's text stands for the check. It may never have been one. A scan that
+/// failed counts it anyway, since the next change finds the base repaired. A
+/// link that leads out may stay for good, so there the label counts only when
+/// the change touches it or such a link; otherwise a note names it.
+fn unbound_properties(
+    git: &Git,
+    base: &str,
+    fork: &str,
+    changed: &[String],
+    loaded: &Loaded,
+    backend: &Backend<'_>,
+) -> Result<(Vec<String>, Vec<String>), CliError> {
+    if backend::fixture_has_bindings() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let bound = |p: &LoadedProperty| backend.bindings.is_some_and(|b| b.by_id.contains_key(&p.id));
+    let mut lost = Vec::new();
+    for p in loaded.properties.iter().filter(|p| !bound(p)) {
+        if git.file_at(fork, &p.path).map_err(CliError::failed)?.is_some() {
+            lost.push(p);
+        }
+    }
+    if lost.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let Some(scan) = scan_at(git, fork)? else { return Ok((Vec::new(), Vec::new())) };
+    // On GitHub's merge commit the two are one; a local branch may be behind.
+    let moved = git.head(base).map_err(CliError::failed)? != git.head(fork).map_err(CliError::failed)?;
+    let mut now = None;
+    let mut removed = Vec::new();
+    let mut notes = Vec::new();
+    if let Err(e) = &scan.bound {
+        notes.push(format!("the base could not be scanned for checks, so only a check's label can show that this change removes it: {e}"));
+    }
+    for p in lost {
+        let before = seen(git, fork, &scan, p.id)?;
+        if matches!(before, Seen::Absent) {
+            continue;
+        }
+        if moved && now.is_none() {
+            now = scan_at(git, base)?;
+        }
+        if let Some(now) = &now
+            && matches!(seen(git, base, now, p.id)?, Seen::Absent)
+        {
+            continue;
+        }
+        let Seen::Labelled(files) = before else {
+            removed.push(p.path.clone());
+            continue;
+        };
+        let counts = scan.bound.is_err() || files.iter().chain(&scan.left_out).any(|f| changed.contains(f));
+        notes.push(label_note(p, &files, &scan, counts));
+        if counts {
+            removed.push(p.path.clone());
+        }
+    }
+    Ok((removed, notes))
+}
+
+/// Why a label on the base does, or does not, count as a removed check.
+fn label_note(p: &LoadedProperty, files: &[String], scan: &adapters::Scan, counts: bool) -> String {
+    let (why, way_out) = match &scan.bound {
+        Err(_) => ("the base could not be scanned".to_string(), ""),
+        Ok(_) => (
+            format!("the base has links that lead out of the repository ({})", uncovered::listing(&scan.left_out)),
+            ", or leave the files with the label and those links as they are",
+        ),
+    };
+    let label = format!(
+        "\"{}\" has no check, and the base has its label `proob:{}` in {}. Because {why}, ",
+        p.file.title,
+        p.file.id,
+        uncovered::listing(files)
+    );
+    if counts {
+        format!(
+            "{label}that counts as a check this change removes. Put the label on the check that replaces it. \
+             If it never was a check, bind one to the rule{way_out}; failing that, merge past the gate."
+        )
+    } else {
+        format!(
+            "{label}proob cannot tell whether that was a check. This change touches neither, so it is not counted as removed."
+        )
+    }
+}
+
+/// Links on the base in place of proob's own files, and what they keep the
+/// gate from seeing. The head can no longer have them.
+fn base_link_notes(git: &Git, base: &str) -> Result<Vec<String>, CliError> {
+    let unseen = "a rule that this change deletes cannot be named; compare the rules yourself";
+    let links = [(PROOB_DIR, unseen), (PROPERTIES_DIR, unseen), (CONFIG, "the built-in defaults govern this change")];
+    let mut notes = Vec::new();
+    for (path, effect) in links {
+        if git.is_link(base, path).map_err(CliError::failed)? {
+            notes.push(format!("{path} is a symbolic link on the base, so {effect}"));
+        }
+    }
+    Ok(notes)
 }
 
 /// The working tree is what `check` judges, so it must be at `--head`.

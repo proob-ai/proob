@@ -108,7 +108,7 @@ jobs:
         # this pull request affects is Broken (a check that left no result
         # counts) or unverified (GitHub was unreachable or rate-limited, or
         # the call budget ran out: re-run the job), or when it deletes a
-        # property.
+        # property, a property's check, or proob/config.toml.
         uses: @@ACTION_PIN@@ @@ACTION_PIN_COMMENT@@
         with:
           mode: check

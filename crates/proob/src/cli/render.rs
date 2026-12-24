@@ -5,6 +5,7 @@
 use crate::cli::report::*;
 use crate::cli::vocab::*;
 use proob_core::types::{Kind, Outcome, ReApproveWhy};
+use proob_facts::paths::CONFIG;
 use std::fmt::Write as _;
 
 const LEGEND: &str = "Legend: Holds (approved, proved, shown able to fail) · Checked (tested, strength pending, or self-signed) · \
@@ -71,11 +72,22 @@ fn gate_word(r: &Report) -> &'static str {
     }
 }
 
-fn deleted_words(deleted: &[String]) -> Option<String> {
-    let names: Vec<String> = deleted.iter().map(|p| format!("`{p}`")).collect();
+/// "<verb> 2 properties (`a`, `b`)", when there are any.
+fn property_words(verb: &str, paths: &[&String]) -> Option<String> {
+    let names: Vec<String> = paths.iter().map(|p| format!("`{p}`")).collect();
     (!names.is_empty()).then(|| {
-        format!("deletes {} propert{} ({})", names.len(), if names.len() == 1 { "y" } else { "ies" }, names.join(", "))
+        format!("{verb} {} propert{} ({})", names.len(), if names.len() == 1 { "y" } else { "ies" }, names.join(", "))
     })
+}
+
+/// What the change takes away from the gate, each a reason it blocks.
+fn removed_words(r: &Report) -> impl Iterator<Item = String> {
+    let (config, properties): (Vec<&String>, Vec<&String>) = r.deleted.iter().partition(|p| *p == CONFIG);
+    let config = (!config.is_empty()).then(|| format!("deletes `{CONFIG}`"));
+    let unbound: Vec<&String> = r.unbound.iter().collect();
+    [property_words("deletes", &properties), config, property_words("removes the check of", &unbound)]
+        .into_iter()
+        .flatten()
 }
 
 /// Why the gate cannot pass when properties the change affects have no verdict.
@@ -100,8 +112,8 @@ pub fn summary_line(r: &Report) -> String {
     if let Some(a) = amendments_words(&r.amendments) {
         let _ = write!(line, "; {a}");
     }
-    if let Some(d) = deleted_words(&r.deleted) {
-        let _ = write!(line, "; {d}");
+    for removed in removed_words(r) {
+        let _ = write!(line, "; {removed}");
     }
     if let Some(u) = unverified_words(r) {
         let _ = write!(line, "; {u}");
@@ -228,9 +240,19 @@ pub fn markdown(r: &Report) -> String {
     if !r.deleted.is_empty() {
         let _ = writeln!(
             out,
-            "**Deleted properties** (declared at the base, gone at the head; each blocks: a gate that reads the head cannot check them):\n"
+            "**Deleted properties or config** (declared at the base, gone at the head; each blocks: a gate that reads the head cannot check them):\n"
         );
         for p in &r.deleted {
+            let _ = writeln!(out, "- `{p}`");
+        }
+        out.push('\n');
+    }
+    if !r.unbound.is_empty() {
+        let _ = writeln!(
+            out,
+            "**Removed checks** (checked at the base, not at the head; each blocks; put the property's `proob:<id>` token on the check that replaces it, and keep a file in its `scope`):\n"
+        );
+        for p in &r.unbound {
             let _ = writeln!(out, "- `{p}`");
         }
         out.push('\n');

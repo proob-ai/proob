@@ -13,7 +13,7 @@
 //! with the headline, an `::error::` per blocking row naming the property
 //! file, outputs for later steps, and exit 1 exactly when an affected
 //! property is Broken or unverified (GitHub's facts were out of reach), or
-//! the head deletes a property (0 for a bootstrap pull request). Evidence mode
+//! the head deletes a property, its check, or the config (0 for a bootstrap pull request). Evidence mode
 //! repackages this run's records as evidence records carrying the run's
 //! provenance, writes them under `proob/.cache/evidence/` for the workflow to
 //! upload, renders the status of the default branch, and exits 0, noting any
@@ -26,7 +26,7 @@ use crate::cli::render::{markdown, summary_line};
 use crate::cli::report::{Mode as ReportMode, Report, Row};
 use crate::cli::vocab;
 use crate::cli::workspace::Workspace;
-use crate::cli::{Common, Exit, check_report, load, status_report};
+use crate::cli::{Common, Exit, base_config, check_report, load, status_report};
 use proob_core::types::PropertyId;
 use proob_effects::git::{Git, Repo};
 use proob_facts::evidence::{EvidenceRecord, OutcomeRecord, RECORDS_FILE};
@@ -161,11 +161,11 @@ fn judge_check(
         Results::Missing => return Err(unjudged("the execute job left no results under proob/.cache/results")),
         Results::Rejected { reason } => return Err(unjudged(&reason)),
     };
-    if !has_declaration(ws) {
+    let base = resolve_base(git, pr)?;
+    if !has_declaration(ws) && base_config(git, &base)?.is_none() {
         return nothing(common, env, Mode::Check);
     }
     let loaded = load(common)?;
-    let base = resolve_base(git, pr)?;
     let records = by_id(own.records)?;
     let mut report = check_report(common, &loaded, &base, &env.sha, Some(&records), Some(pr.number))?;
     report.notes.extend(own.notes);

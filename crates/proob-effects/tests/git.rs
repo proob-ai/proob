@@ -56,6 +56,58 @@ fn oid(text: &str) -> [u8; 32] {
     hex::decode_oid(text).expect("sha")
 }
 
+/// The files of an older commit land in the directory; this repository's index
+/// and working tree stay as they are, and none of its hooks runs.
+#[test]
+fn export_writes_a_commits_files_and_touches_nothing_else() {
+    let (dir, [a, _, c]) = repository();
+    let root = dir.path();
+    let hook = root.join(".git/hooks/post-index-change");
+    write(root, ".git/hooks/post-index-change", "#!/bin/sh\ntouch hook-ran\n");
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    let out = tempfile::tempdir().expect("tempdir");
+    let repo = Git::open(root);
+    repo.export(&a, out.path()).expect("export");
+    let text = std::fs::read_to_string(out.path().join(P)).expect("the property at A");
+    assert_eq!(text, "id = \"01J9Z3W1V8Q4K7N2M5R8T1X4C6\"\n");
+    assert!(!out.path().join(LIB).exists(), "added after A");
+    assert!(!root.join("hook-ran").exists());
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    assert_eq!(repo.merge_base(&a, &c).expect("merge base"), a);
+    assert!(matches!(repo.export("--all", out.path()), Err(GitError::UnsafeRevision { .. })));
+}
+
+/// Neither the exported commit's attributes nor this checkout's change a byte,
+/// and a link comes along only when what it finds is in the tree.
+#[test]
+fn export_writes_raw_blobs_and_only_the_links_that_stay_inside() {
+    let (dir, _) = repository();
+    let root = dir.path();
+    let link = |target: &str, at: &str| std::os::unix::fs::symlink(target, root.join(at)).expect("symlink");
+    std::fs::create_dir_all(root.join("a/b")).expect("mkdir");
+    link("../../src", "a/b/inside");
+    link("../../../src", "a/b/outside");
+    link("/etc", "absolute");
+    link("nowhere", "dangling");
+    // `up` is the root itself, so this one leads out although its parts never do.
+    link("..", "a/up");
+    link("../up/../x", "a/b/through");
+    write(root, "empty", "");
+    write(root, ".gitattributes", "*.rs text eol=crlf\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "links"]);
+    write(root, ".gitattributes", "*.rs working-tree-encoding=UTF-16LE\n");
+    let out = tempfile::tempdir().expect("tempdir");
+    let left_out = Git::open(root).export("HEAD", out.path()).expect("export");
+    let read = |p: &str| std::fs::read_to_string(out.path().join(p)).expect(p);
+    assert_eq!(read(LIB), "pub fn f() {}\n");
+    assert_eq!(read("a/b/inside/lib.rs"), "pub fn f() {}\n", "through the link");
+    assert_eq!(read("empty"), "");
+    let there = |p: &str| out.path().join(p).symlink_metadata().is_ok();
+    assert_eq!(left_out, ["a/b/outside", "a/b/through", "absolute", "dangling"]);
+    assert!(there("a/up") && left_out.iter().all(|p| !there(p)));
+}
+
 #[test]
 fn history_questions_are_answered_from_a_real_repository() {
     let (dir, [a, b, c]) = repository();

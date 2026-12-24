@@ -218,8 +218,8 @@ impl Adapter for VerusAdapter {
         }
     }
 
-    fn discover(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
-        discover::discover(self, repo)
+    fn bindings(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+        discover::bindings(self, repo)
     }
 
     fn check(&self, repo: &Path, binding: &Binding, _budget: Budget, _seed: Seed) -> Result<Check, AdapterError> {

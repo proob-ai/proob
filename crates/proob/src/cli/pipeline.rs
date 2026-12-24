@@ -24,14 +24,17 @@ use proob_effects::error::{ApiError, EvidenceError, FactsError, GatherError};
 use proob_effects::evidence::{EvidenceQuery, EvidenceSet, retrieve};
 use proob_effects::facts::introduction_if_merged;
 use proob_effects::gather::{
-    Context, PropertyRequest, clone_pairs, evidence_expectation, gather, governance_facts, resolve_scope,
+    Context, GlobSet, PropertyRequest, clone_pairs, evidence_expectation, gather, glob_set, governance_facts,
+    resolve_scope,
 };
+use proob_effects::git::Repo;
 use proob_facts::config::Config;
 use proob_facts::convert;
 use proob_facts::evidence::{EvidenceKind, OutcomeRecord};
 use proob_facts::github::PullRequest;
 use proob_facts::hex;
 use proob_facts::paths::CONFIG;
+use proob_facts::property::{PropertyFile, parse_property};
 use proob_facts::results::RunResultRecord;
 use std::collections::BTreeMap;
 
@@ -412,24 +415,42 @@ fn bytes(paths: &[String]) -> Vec<Vec<u8>> {
 /// resolved against the working tree exactly as `gather` resolves them.
 fn affected_set(
     inp: &Inputs<'_>,
+    base: &str,
     changed: &[String],
     waiver_max_days: u32,
 ) -> Result<BTreeMap<String, bool>, CliError> {
-    affected_paths(inp.backend.repo, inp.backend.bindings, inp.properties, changed, inp.ws.now, waiver_max_days)
+    affected_paths(inp.backend.repo, inp.backend.bindings, inp.properties, base, changed, inp.ws.now, waiver_max_days)
+}
+
+/// The property file as `rev` has it; `None` when it is not there or does not parse.
+pub fn property_at(repo: &dyn Repo, rev: &str, path: &str) -> Result<Option<PropertyFile>, CliError> {
+    let text = repo.file_at(rev, path).map_err(CliError::failed)?;
+    Ok(text.and_then(|t| parse_property(&String::from_utf8_lossy(&t)).ok()))
+}
+
+/// What the scope at `base` matches; `None` when it cannot be read there.
+fn scope_at(repo: &dyn Repo, base: &str, path: &str) -> Result<Option<GlobSet>, CliError> {
+    if repo.blob_at(base, path).map_err(CliError::failed)?.is_none() {
+        return Ok(Some(GlobSet::empty()));
+    }
+    Ok(property_at(repo, base, path)?.and_then(|f| glob_set(&bytes(&f.scope)).ok()))
 }
 
 /// The affected set as the verified `affected` decides it, for `check` and
 /// for the Action's execute job, which must run exactly the properties the
-/// judge will call affected.
+/// judge will call affected. A changed path that the scope matches counts even
+/// when the head no longer has it, and so does the scope the base declares:
+/// moving the code or narrowing the scope must not keep the check from running.
 pub fn affected_paths(
-    repo: &dyn proob_effects::git::Repo,
+    repo: &dyn Repo,
     bindings: Option<&Bindings>,
     properties: &[LoadedProperty],
+    base: &str,
     changed: &[String],
     now: u64,
     waiver_max_days: u32,
 ) -> Result<BTreeMap<String, bool>, CliError> {
-    let changed = bytes(changed);
+    let changed_bytes = bytes(changed);
     let binding_files: BTreeMap<PropertyId, Vec<Vec<u8>>> =
         bindings.map(|b| b.by_id.iter().map(|(id, set)| (*id, bytes(&set.files))).collect()).unwrap_or_default();
     properties
@@ -438,12 +459,23 @@ pub fn affected_paths(
             let property =
                 convert::property(&p.file, now, waiver_max_days).map_err(|e| CliError::invalid(&p.path, e))?;
             let scope = resolve_scope(repo, &property.scope).map_err(CliError::failed)?;
-            // A property's own file says what is covered; it is not covered itself.
-            let scope_files: Vec<Vec<u8>> =
-                scope.into_iter().map(|pd| pd.path).filter(|f| f != p.path.as_bytes()).collect();
+            let globs = glob_set(&property.scope).map_err(CliError::failed)?;
+            let before =
+                if changed.contains(&p.path) { scope_at(repo, base, &p.path)? } else { Some(GlobSet::empty()) };
+            let covered = |c: &String| globs.is_match(c) || before.as_ref().is_some_and(|b| b.is_match(c));
+            // A property's own file says what is covered; it is not covered
+            // itself. But when nobody can tell what it covered before, the
+            // edit that repairs it counts.
+            let scope_files: Vec<Vec<u8>> = scope
+                .into_iter()
+                .map(|pd| pd.path)
+                .chain(changed.iter().filter(|c| covered(c)).map(|c| c.as_bytes().to_vec()))
+                .filter(|f| f != p.path.as_bytes())
+                .chain(before.is_none().then(|| p.path.as_bytes().to_vec()))
+                .collect();
             let empty = Vec::new();
             let binding = binding_files.get(&p.id).unwrap_or(&empty);
-            Ok((p.path.clone(), affected(&changed, &scope_files, binding)))
+            Ok((p.path.clone(), affected(&changed_bytes, &scope_files, binding)))
         })
         .collect()
 }
@@ -499,7 +531,7 @@ fn if_merged_rows(
     let mut rows = Vec::with_capacity(governed.len());
     for path in governed {
         if ctx.repo.read_file(path).map_err(CliError::failed)?.is_none() {
-            notes.push(format!("{path}: deleted in this change (retirement needs no approval)"));
+            notes.push(format!("{path}: deleted in this change"));
             continue;
         }
         let allow = if path == CONFIG { chk.head_allow_self_signed } else { gate_allow };
@@ -589,6 +621,7 @@ fn blocked_report(
         calls_spent: inp.backend.budget.spent(),
         uncovered: None,
         deleted: Vec::new(),
+        unbound: Vec::new(),
     })
 }
 
@@ -622,7 +655,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         None => (Vec::new(), None),
     };
     let affected_by_path = match chk {
-        Some(_) => affected_set(inp, &changed, inp.candidate.waiver_max_days)?,
+        Some(c) => affected_set(inp, c.base, &changed, inp.candidate.waiver_max_days)?,
         None => BTreeMap::new(),
     };
     let results = chk.and_then(|c| c.results);
@@ -695,6 +728,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         calls_spent: inp.backend.budget.spent(),
         uncovered: None,
         deleted: Vec::new(),
+        unbound: Vec::new(),
     })
 }
 
@@ -724,5 +758,6 @@ pub fn bootstrap(inp: &Inputs<'_>, base: &str, head: &str) -> Report {
         calls_spent: 0,
         uncovered: None,
         deleted: Vec::new(),
+        unbound: Vec::new(),
     }
 }

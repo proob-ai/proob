@@ -2,7 +2,7 @@
 //! directories the Python adapter skips) is scanned for tokens, and each
 //! bound definition gets the binding set of the module doc.
 use crate::python::discover::files_with;
-use crate::rust::discover::{check_distinct, hash_of};
+use crate::rust::discover::hash_of;
 use crate::tla::scan::{Bound, imports, masked, tokens};
 use crate::tla::{TlaAdapter, check_ref};
 use crate::{AdapterError, Binding, Location, TokenProblem};
@@ -10,7 +10,7 @@ use proob_core::types::Kind;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub fn discover(adapter: &TlaAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn bindings(adapter: &TlaAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
     let root = adapter.root_in(repo);
     let mut bindings = Vec::new();
     for rel in files_with(&root, "tla")? {
@@ -36,7 +36,6 @@ pub fn discover(adapter: &TlaAdapter, repo: &Path) -> Result<Vec<Binding>, Adapt
             }
         }
     }
-    check_distinct(&bindings)?;
     bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
     Ok(bindings)
 }

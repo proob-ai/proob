@@ -11,7 +11,7 @@ use crate::verus::{VerusAdapter, check_ref};
 use crate::{AdapterError, Binding, Location, Uncovered, slashed};
 use proob_core::types::Kind;
 use proob_facts::ulid;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use toml::Table;
 
@@ -34,7 +34,7 @@ pub fn verified_packages(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Pack
         .collect())
 }
 
-pub fn discover(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn bindings(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
     let root = adapter.root_in(repo);
     let root_manifest = read_manifest(&root.join("Cargo.toml"))?;
     let toolchain = toolchain_file(adapter, repo);
@@ -64,7 +64,6 @@ pub fn discover(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, Ada
             }
         }
     }
-    check_distinct(&bindings)?;
     bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
     Ok(bindings)
 }
@@ -103,20 +102,6 @@ fn token_lines(text: &str) -> impl Iterator<Item = (usize, u128)> + '_ {
         }
         ulid::decode(rest.trim_start().strip_prefix("proob:")?.trim_end()).ok().map(|id| (i + 1, id))
     })
-}
-
-fn check_distinct(bindings: &[Binding]) -> Result<(), AdapterError> {
-    let mut seen: BTreeMap<u128, &Location> = BTreeMap::new();
-    for b in bindings {
-        if let Some(first) = seen.insert(b.id, &b.token) {
-            return Err(AdapterError::Duplicate {
-                id: ulid::encode(b.id),
-                first: first.clone(),
-                second: b.token.clone(),
-            });
-        }
-    }
-    Ok(())
 }
 
 fn read(path: &Path) -> Result<String, AdapterError> {

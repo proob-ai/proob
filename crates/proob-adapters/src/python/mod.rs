@@ -257,8 +257,8 @@ impl Adapter for PythonAdapter {
         }
     }
 
-    fn discover(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
-        discover::discover(self, repo)
+    fn bindings(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+        discover::bindings(self, repo)
     }
 
     fn check(&self, repo: &Path, binding: &Binding, budget: Budget, seed: Seed) -> Result<Check, AdapterError> {
