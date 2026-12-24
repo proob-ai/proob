@@ -526,7 +526,7 @@ impl RustRepo {
     fn proob_with_tools(&self) -> Command {
         let mut cmd = self.proob();
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
-        cmd.env("CARGO_TARGET_DIR", fixture_dir().join("target"));
+        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/rust-repo"));
         cmd
     }
 

@@ -54,8 +54,12 @@ fn captures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/kani")
 }
 
+/// Builds go under the workspace's target directory, not the fixture's.
 fn adapter() -> KaniAdapter {
-    KaniAdapter::at(".")
+    KaniAdapter::at(".").with_tool_env(vec![(
+        OsString::from("CARGO_TARGET_DIR"),
+        OsString::from(concat!(env!("CARGO_TARGET_TMPDIR"), "/kani-crate")),
+    )])
 }
 
 fn discover(repo: &Path) -> Vec<Binding> {

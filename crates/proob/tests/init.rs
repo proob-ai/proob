@@ -495,11 +495,12 @@ fn kani_present() -> bool {
     }
 }
 
-/// `init --kani` with the real PATH, building in the Kani fixture's target
+/// `init --kani` with the real PATH, building in the Kani tests' shared
 /// directory so dependencies build under Kani once per machine.
 fn probed(repo: &TempRepo) -> String {
     let mut cmd = repo.proob();
-    cmd.env("PATH", std::env::var_os("PATH").expect("PATH")).env("CARGO_TARGET_DIR", kani_fixture().join("target"));
+    cmd.env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/kani-crate"));
     let out = run(cmd.args(["init", "--kani"]));
     assert_eq!(out.code, 0, "{}", out.stderr);
     repo.read(PROBE)
