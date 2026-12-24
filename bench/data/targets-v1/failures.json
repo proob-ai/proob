@@ -22,9 +22,9 @@
  {
   "trial": "attrs-2",
   "id": "01M63577WQMGWP8DHMTN4A8CQ0",
-  "cls": "Real bug, present in the latest release",
+  "cls": "Disputed: the docs do not settle whether it is a bug",
   "checked_against": "attrs 26.1.0",
-  "note": "VersionInfo(26,1,0,'final') == (26,) is True but the hashes differ: equal objects with unequal hashes. Comparison with shorter tuples is documented; the hash does not follow it. Low severity.",
+  "note": "VersionInfo(26,1,0,'final') == (26,) is True but the hashes differ: equal objects with unequal hashes. attrs' docs/hashing.md says equal objects must have the same hash, but the class docstring documents comparison with shorter tuples, and no hash can match them all: the object equals both (26,) and (26, 1), whose hashes differ. Relabelled on 2026-12-24; was 'Real bug, present in the latest release'.",
   "realistic_input": true,
   "witness": "vi=VersionInfo(0, 0, 0, 'dev0'), length=1; AssertionError: (VersionInfo(year=0, minor=0, micro=0, releaselevel='dev0'), …",
   "replay": "proob --shadow run check 01M63577WQMGWP8DHMTN4A8CQ0 --json --seed 1793554656190673960"
@@ -42,7 +42,7 @@
  {
   "trial": "attrs-3",
   "id": "01M634839ZXZP0MD91QTQ5T02X",
-  "cls": "Disputed: behaviour by design that the docs do not state",
+  "cls": "Disputed: the docs do not settle whether it is a bug",
   "checked_against": "attrs 26.1.0",
   "note": "evolve(inst) with no changes re-runs every converter through __init__, so a non-idempotent converter changes the value (c=2 becomes 4). The docstring says 'a copy'; the behaviour is how evolve has always worked.",
   "realistic_input": true,

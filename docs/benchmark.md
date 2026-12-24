@@ -26,8 +26,8 @@ On well-known codebases ([target benchmark](../bench/results/targets-v1.md)): `/
 | Measure | Result |
 |---|---|
 | Properties proposed that got a working test | 35 of 35, in 7 complete trials |
-| Real bugs found, still present in the latest releases | 6 distinct: 3 in attrs, 2 in rich, 1 in vaultwarden's two-factor login path |
-| Reported failures that were real bugs | 8 of 15; 6 false alarms, 1 disputed ([corrected 2026-12-23](../bench/results/targets-v1.md#failures)) |
+| Real bugs found in the releases current at the run | 5 distinct: 2 in attrs, 2 in rich, 1 in vaultwarden's two-factor login path (fixed since, in 1.38.0) |
+| Reported failures that were real bugs | 7 of 15; 6 false alarms, 2 disputed ([corrected 2026-12-24](../bench/results/targets-v1.md#failures)) |
 | Repository changed by a trial | never: byte-identical, `.git` included |
 | Cost | median $1.10 per trial |
 
