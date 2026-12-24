@@ -16,8 +16,8 @@
 //! | # | Condition | Verdict |
 //! |---|---|---|
 //! | 1 | decl `Proposed(NeverReviewed)` | `Proposed` |
-//! | 2 | decl `Proposed(Amended)` | `ReApprove(StatementAmended)` |
-//! | 3 | decl `Proposed(ReviewerAccessRevoked)` | `ReApprove(ReviewerAccessRevoked)` |
+//! | 2 | decl `Proposed(Amended)`, unless row 9 or 10 applies | `ReApprove(StatementAmended)` |
+//! | 3 | decl `Proposed(ReviewerAccessRevoked)`, unless row 9 or 10 applies | `ReApprove(ReviewerAccessRevoked)` |
 //! | 4 | decl `Waived`, window expired or issue closed | `Broken(WaiverExpired)` |
 //! | 5 | `ScopeEmpty`, decl `Approved` or `Waived` | `Broken(ScopeEmpty)` |
 //! | 6 | decl `Waived{Team, Active, open}`, binding approval `Unreviewed(ReviewerAccessRevoked)` | `ReApprove(ReviewerAccessRevoked)` |
@@ -44,7 +44,9 @@
 //! Rows 9 to 25 apply to a signed statement: decl `Approved{sig}`, or decl
 //! `Waived{SelfSigned, Active, open}`, which is read as `Approved{SelfSigned}`
 //! without drift (a self-signed waiver has no second signature, so it shields
-//! nothing and cannot carry a model's drift).
+//! nothing and cannot carry a model's drift). Rows 9 and 10 also apply to a
+//! statement waiting for re-approval (rows 2 and 3), never to one nobody has
+//! approved (row 1).
 //!
 //! Choices the plan left open, fixed here:
 //!
@@ -52,6 +54,10 @@
 //!   negative or errored run: the waiver exists because the property fails,
 //!   and a PR touching the scope reproduces that failure; blocking it would
 //!   make waivers useless. An expired or closed waiver is `Broken` first (4).
+//! - This PR's own negative or errored run outranks a pending re-approval of
+//!   the statement (2, 3): the rule was agreed once, and otherwise one edited
+//!   word, or a waiver added beside the break, would hide the failure. A
+//!   waiver excuses a failure once it is approved, so it merges first.
 //! - A default-branch negative (21) ranks below the re-approval rows because
 //!   that evidence is about the approved check; an amended check or a drifted
 //!   spec supersedes it. It ranks below row 20 because this PR's positive run
@@ -131,12 +137,14 @@ pub open spec fn self_signed_decl(d: Decl) -> bool {
     }
 }
 
-/// Rows 1 to 3.
-pub open spec fn spec_verdict_proposed(why: ProposedWhy) -> Verdict {
-    match why {
-        ProposedWhy::NeverReviewed => Verdict::Proposed,
-        ProposedWhy::Amended => Verdict::ReApprove(ReApproveWhy::StatementAmended),
-        ProposedWhy::ReviewerAccessRevoked => Verdict::ReApprove(ReApproveWhy::ReviewerAccessRevoked),
+/// Rows 1 to 3, with rows 9 and 10 above 2 and 3. `broken` is what this PR's
+/// own run broke, if anything.
+pub open spec fn spec_verdict_proposed(why: ProposedWhy, broken: Option<BrokenWhy>) -> Verdict {
+    match (why, broken) {
+        (ProposedWhy::NeverReviewed, _) => Verdict::Proposed,
+        (_, Some(broken)) => Verdict::Broken(broken),
+        (ProposedWhy::Amended, None) => Verdict::ReApprove(ReApproveWhy::StatementAmended),
+        (ProposedWhy::ReviewerAccessRevoked, None) => Verdict::ReApprove(ReApproveWhy::ReviewerAccessRevoked),
     }
 }
 
@@ -152,6 +160,12 @@ pub open spec fn spec_this_pr(kind: Kind, b: Binding) -> Option<BrokenWhy> {
         },
         _ => None,
     }
+}
+
+/// This PR's own run broke the property (rows 9 and 10); no run can speak for
+/// an empty scope.
+pub open spec fn this_pr_broke(s: Status) -> bool {
+    s matches Status::Scoped { kind, binding, .. } && spec_this_pr(kind, binding) is Some
 }
 
 /// Row 11: a model's scope commits since its approval, when non-zero.
@@ -307,7 +321,7 @@ pub open spec fn spec_verdict_waived(until: Secs, b: Binding) -> Verdict {
 /// A `Scoped` status.
 pub open spec fn spec_verdict_scoped(kind: Kind, decl: Decl, b: Binding, g: Governance) -> Verdict {
     match decl {
-        Decl::Proposed(why) => spec_verdict_proposed(why),
+        Decl::Proposed(why) => spec_verdict_proposed(why, spec_this_pr(kind, b)),
         Decl::Waived { sig, window, .. } => if waiver_lapsed(decl) {
             Verdict::Broken(BrokenWhy::WaiverExpired)
         } else {
@@ -323,7 +337,7 @@ pub open spec fn spec_verdict_scoped(kind: Kind, decl: Decl, b: Binding, g: Gove
 /// A `ScopeEmpty` status: rows 1 to 5.
 pub open spec fn spec_verdict_scope_empty(decl: Decl) -> Verdict {
     match decl {
-        Decl::Proposed(why) => spec_verdict_proposed(why),
+        Decl::Proposed(why) => spec_verdict_proposed(why, None),
         Decl::Waived { .. } => if waiver_lapsed(decl) {
             Verdict::Broken(BrokenWhy::WaiverExpired)
         } else {
@@ -356,14 +370,15 @@ fn waiver_lapsed_exec(d: Decl) -> (r: bool)
     }
 }
 
-fn verdict_proposed(why: ProposedWhy) -> (v: Verdict)
+fn verdict_proposed(why: ProposedWhy, broken: Option<BrokenWhy>) -> (v: Verdict)
     ensures
-        v == spec_verdict_proposed(why),
+        v == spec_verdict_proposed(why, broken),
 {
-    match why {
-        ProposedWhy::NeverReviewed => Verdict::Proposed,
-        ProposedWhy::Amended => Verdict::ReApprove(ReApproveWhy::StatementAmended),
-        ProposedWhy::ReviewerAccessRevoked => Verdict::ReApprove(ReApproveWhy::ReviewerAccessRevoked),
+    match (why, broken) {
+        (ProposedWhy::NeverReviewed, _) => Verdict::Proposed,
+        (_, Some(broken)) => Verdict::Broken(broken),
+        (ProposedWhy::Amended, None) => Verdict::ReApprove(ReApproveWhy::StatementAmended),
+        (ProposedWhy::ReviewerAccessRevoked, None) => Verdict::ReApprove(ReApproveWhy::ReviewerAccessRevoked),
     }
 }
 
@@ -536,7 +551,7 @@ fn verdict_scoped(kind: Kind, decl: Decl, b: Binding, g: &Governance) -> (v: Ver
         v == spec_verdict_scoped(kind, decl, b, *g),
 {
     match decl {
-        Decl::Proposed(why) => verdict_proposed(why),
+        Decl::Proposed(why) => verdict_proposed(why, this_pr(kind, b)),
         Decl::Waived { sig, window, .. } => {
             if waiver_lapsed_exec(decl) {
                 return Verdict::Broken(BrokenWhy::WaiverExpired);
@@ -558,7 +573,7 @@ fn verdict_scope_empty(decl: Decl) -> (v: Verdict)
         v == spec_verdict_scope_empty(decl),
 {
     match decl {
-        Decl::Proposed(why) => verdict_proposed(why),
+        Decl::Proposed(why) => verdict_proposed(why, None),
         Decl::Waived { .. } => {
             if waiver_lapsed_exec(decl) {
                 Verdict::Broken(BrokenWhy::WaiverExpired)
@@ -580,7 +595,10 @@ pub fn verdict(s: &Status, g: &Governance) -> (v: Verdict)
         v is Holds ==> holds_requirements(*s, *g),
         v is Waived ==> waived_requirements(*s),
         verdict_wf(v),
-        // This PR's own run (rows 9 and 10), and what the words mean.
+        // This PR's own run (rows 9 and 10), and what the words mean. It also
+        // outranks a pending re-approval of the statement.
+        (this_pr_broke(*s) && (decl_of(*s) == Decl::Proposed(ProposedWhy::Amended) || decl_of(*s) == Decl::Proposed(ProposedWhy::ReviewerAccessRevoked)))
+            ==> (v == Verdict::Broken(BrokenWhy::Negative(Source::ThisPr)) || v == Verdict::Broken(BrokenWhy::RunnerErrored)),
         (*s matches Status::Scoped { kind, decl: Decl::Approved { .. }, binding: Binding::Bound { provisional: Provisional::Provisional(o), .. }, .. }
             && negative(kind, o)) ==> v == Verdict::Broken(BrokenWhy::Negative(Source::ThisPr)),
         (*s matches Status::Scoped { decl: Decl::Approved { .. }, binding: Binding::Bound { provisional: Provisional::Provisional(PrimaryOutcome::Errored), .. }, .. })
@@ -599,8 +617,8 @@ pub fn verdict(s: &Status, g: &Governance) -> (v: Verdict)
         v == Verdict::Broken(BrokenWhy::WaiverExpired) ==> waiver_lapsed(decl_of(*s)),
         // The statement axis (rows 1 to 3).
         v is Proposed <==> decl_of(*s) == Decl::Proposed(ProposedWhy::NeverReviewed),
-        v == Verdict::ReApprove(ReApproveWhy::StatementAmended) <==> decl_of(*s) == Decl::Proposed(ProposedWhy::Amended),
-        decl_of(*s) == Decl::Proposed(ProposedWhy::ReviewerAccessRevoked) ==> v == Verdict::ReApprove(ReApproveWhy::ReviewerAccessRevoked),
+        v == Verdict::ReApprove(ReApproveWhy::StatementAmended) <==> decl_of(*s) == Decl::Proposed(ProposedWhy::Amended) && !this_pr_broke(*s),
+        decl_of(*s) == Decl::Proposed(ProposedWhy::ReviewerAccessRevoked) && !this_pr_broke(*s) ==> v == Verdict::ReApprove(ReApproveWhy::ReviewerAccessRevoked),
         // A drifted model (row 11), once this PR's run has not broken it.
         model_drift_unbroken(*s) matches Some(n) ==> v == Verdict::ReApprove(ReApproveWhy::SpecDrifted(n)),
         v matches Verdict::ReApprove(ReApproveWhy::SpecDrifted(n)) ==> (*s matches Status::Scoped { kind: Kind::Model, decl: Decl::Approved { drift, .. }, .. }

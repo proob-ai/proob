@@ -174,6 +174,21 @@ proptest! {
         }
     }
 
+    /// Editing a rule, or losing its approver, does not hide this PR's own
+    /// failing run; a rule nobody ever approved is still only a proposal.
+    #[test]
+    fn this_prs_failure_outranks_a_pending_re_approval(kind in kind(), g in governance()) {
+        let run = |why, o| with_binding(with_decl(holds_ready(kind), Decl::Proposed(why)), |b| set_provisional(b, Provisional::Provisional(o)));
+        for why in [ProposedWhy::Amended, ProposedWhy::ReviewerAccessRevoked] {
+            prop_assert_eq!(verdict(&run(why, negative_for(kind)), &g), Verdict::Broken(BrokenWhy::Negative(Source::ThisPr)));
+            prop_assert_eq!(verdict(&run(why, PrimaryOutcome::Errored), &g), Verdict::Broken(BrokenWhy::RunnerErrored));
+            prop_assert!(matches!(verdict(&run(why, positive_for(kind)), &g), Verdict::ReApprove(_)));
+        }
+        for o in [negative_for(kind), PrimaryOutcome::Errored] {
+            prop_assert_eq!(verdict(&run(ProposedWhy::NeverReviewed, o), &g), Verdict::Proposed);
+        }
+    }
+
     #[test]
     fn an_active_team_waiver_shields_this_prs_negative(kind in kind()) {
         let g = approved_governance();

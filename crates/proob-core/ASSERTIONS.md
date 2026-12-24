@@ -140,7 +140,9 @@ canonical form and answer `ScopeHash::DuplicatePath`; `derive` requires
 
 `verdict.rs` documents, as a table, which word wins when several apply; the
 `ensures` on `verdict` carry the rows that matter for honesty (this PR's own
-negative or errored run is `Broken`; a lapsed waiver and an empty scope are
+negative or errored run is `Broken`, also while an edited statement or a lost
+approver waits for re-approval, but not for a statement never approved or
+under an approved waiver in force; a lapsed waiver and an empty scope are
 `Broken`; a self-signed statement is never `Holds` nor `Proposed`; `Holds` and
 `Checked` promise team-approved or self-signed governance, never unreviewed).
 Rows 24 and 25 of that table read: 24, primary `Fresh(positive)`, kind `Proof`

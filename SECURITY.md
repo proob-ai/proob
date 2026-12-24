@@ -44,6 +44,8 @@ including:
 - anything that lets a gate that could not judge look like a pass: a job that
   failed, was cancelled or was skipped, a check that left no result, a pass
   earned against another base branch;
+- anything that lets a pull request hide the failure of a check it ran, such as
+  an edit to the property or a waiver nobody has approved yet;
 - anything that lets an agent approve its own work, or count as a second
   reviewer: self-signed content read as team-approved, an author counted as an
   eligible reviewer, a direct push treated as reviewed;

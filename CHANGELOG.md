@@ -140,6 +140,18 @@ request uses the new file from its next push or branch update on.
 - **As a precaution, the gate reads the base from GitHub's merge commit.** It
   used the base commit the event names. We have not seen that commit lag behind
   the default branch, but if it did, the gate would compare with an old tree.
+- **A failing check was hidden by an edit to its property.** When a pull request
+  broke the code and also changed one word of the property, or added a waiver to
+  it, the property read `Re-approve`, which only warns. The same happened to a
+  property already waiting for re-approval. The failure now wins: the property
+  reads `Broken` and blocks. A waiver excuses a failure once it is approved and
+  merged, so merge it before the change that needs it; approval on the open pull
+  request alone does not put it in force. A waiver in force on the
+  base still excuses the failure, and a property never approved still does not
+  block. A pull request that edits an already waived property while its check
+  fails now blocks: merge the approved edit in a pull request of its own first. An
+  edit to the property file alone does not run the check, also when the
+  property's scope covers its own file.
 
 ## v0.2.4 (2026-12-14)
 
