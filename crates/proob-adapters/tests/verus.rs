@@ -3,7 +3,7 @@
 //! verifier outputs, and real runs through `cargo verus`. Real runs need the
 //! toolchain (`PROOB_VERUS_DIR`, `PATH`, or tools/get-verus.sh's cache); when
 //! none is found they say so and return, since the plain-cargo CI job has no
-//! Verus. Tests that edit files work on a copy; the copy shares the fixture's
+//! Verus. Tests that edit files work on a copy; every copy shares one
 //! build directory through `CARGO_TARGET_DIR`, so `vstd` is built once.
 use proob_adapters::argv::Checked;
 use proob_adapters::rust::RustAdapter;
@@ -52,10 +52,12 @@ fn captures() -> PathBuf {
     fixture().join("captures")
 }
 
-/// Every copy builds in the fixture's own target directory.
+/// Every copy builds in one directory under the workspace's target directory.
 fn adapter() -> VerusAdapter {
-    VerusAdapter::at(".")
-        .with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), fixture().join("target").into_os_string())])
+    VerusAdapter::at(".").with_tool_env(vec![(
+        OsString::from("CARGO_TARGET_DIR"),
+        OsString::from(concat!(env!("CARGO_TARGET_TMPDIR"), "/verus-crate")),
+    )])
 }
 
 fn discover(repo: &Path) -> Vec<Binding> {
@@ -448,7 +450,7 @@ fn a_second_check_of_an_unchanged_crate_still_reports_a_verdict() {
         return;
     }
     let copy = copy_fixture();
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
     let adapter = VerusAdapter::at(".")
         .with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), target.path().as_os_str().to_os_string())]);
     let b = adapter.discover(copy.path()).expect("discovery").into_iter().find(|b| b.id == id(A)).expect("bound");

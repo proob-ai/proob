@@ -24,8 +24,12 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust-repo").canonicalize().expect("fixture exists")
 }
 
+/// Builds go under the workspace's target directory, not the fixture's.
 fn adapter() -> RustAdapter {
-    RustAdapter::at(".")
+    RustAdapter::at(".").with_tool_env(vec![(
+        OsString::from("CARGO_TARGET_DIR"),
+        OsString::from(concat!(env!("CARGO_TARGET_TMPDIR"), "/rust-repo")),
+    )])
 }
 
 fn discover(repo: &Path) -> Vec<Binding> {
@@ -40,7 +44,8 @@ fn paths(list: &[&str]) -> Vec<PathBuf> {
     list.iter().map(PathBuf::from).collect()
 }
 
-/// A copy of the fixture without its build output.
+/// A copy of the fixture without its build output. Real runs use one too:
+/// nextest creates `target/nextest` in the workspace it runs.
 fn copy_fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     copy_tree(&fixture(), dir.path());
@@ -423,8 +428,9 @@ fn a_leading_dash_glob_never_reaches_spawn() {
 
 #[test]
 fn passing_property_yields_no_counterexample_with_the_adapters_seed_and_budget() {
+    let copy = copy_fixture();
     let started = Instant::now();
-    let out = adapter().check(&fixture(), &binding(&fixture(), A), Budget(37), Seed(11)).expect("check runs");
+    let out = adapter().check(copy.path(), &binding(copy.path(), A), Budget(37), Seed(11)).expect("check runs");
     assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(37), replay: Seed(11) });
     let names: Vec<&str> = out.tool_versions.iter().map(|(k, _)| k.as_str()).collect();
     assert!(names.contains(&"cargo") && names.contains(&"cargo-nextest"), "{names:?}");
@@ -434,24 +440,26 @@ fn passing_property_yields_no_counterexample_with_the_adapters_seed_and_budget()
 
 #[test]
 fn failing_property_yields_a_shrunk_counterexample_that_the_seed_reproduces() {
-    let b = binding(&fixture(), B);
-    let first = adapter().check(&fixture(), &b, Budget(256), Seed(5)).expect("check runs");
+    let copy = copy_fixture();
+    let b = binding(copy.path(), B);
+    let first = adapter().check(copy.path(), &b, Budget(256), Seed(5)).expect("check runs");
     let CheckOutcome::Counterexample { witness: Witness::Full(text), replay } = &first.outcome else {
         panic!("{:?}", first.outcome)
     };
     assert_eq!(*replay, Seed(5));
     assert!(text.contains("(lo, hi) = (0, 0)"), "shrunk to the smallest bounds: {text}");
     assert!(text.contains("clamp_to("), "carries the reason: {text}");
-    let again = adapter().check(&fixture(), &b, Budget(256), Seed(5)).expect("check runs");
+    let again = adapter().check(copy.path(), &b, Budget(256), Seed(5)).expect("check runs");
     assert_eq!(again.outcome, first.outcome, "the seed replays the same counterexample");
-    let other = adapter().check(&fixture(), &b, Budget(256), Seed(6)).expect("check runs");
+    let other = adapter().check(copy.path(), &b, Budget(256), Seed(6)).expect("check runs");
     assert!(matches!(other.outcome, CheckOutcome::Counterexample { replay: Seed(6), .. }));
 }
 
 #[test]
 fn a_seed_only_policy_withholds_the_witness() {
+    let copy = copy_fixture();
     let a = adapter().with_witness(proob_adapters::WitnessPolicy::SeedOnly);
-    let out = a.check(&fixture(), &binding(&fixture(), B), Budget(64), Seed(5)).expect("check runs");
+    let out = a.check(copy.path(), &binding(copy.path(), B), Budget(64), Seed(5)).expect("check runs");
     assert!(
         matches!(out.outcome, CheckOutcome::Counterexample { witness: Witness::SeedOnly, replay: Seed(5) }),
         "{:?}",
@@ -461,9 +469,10 @@ fn a_seed_only_policy_withholds_the_witness() {
 
 #[test]
 fn a_renamed_bound_test_is_errored_as_not_found() {
-    let mut b = binding(&fixture(), A);
+    let copy = copy_fixture();
+    let mut b = binding(copy.path(), A);
     b.check_ref = "rust-repo::props sorted_preserves_length_renamed".to_string();
-    let out = adapter().check(&fixture(), &b, Budget(8), Seed(1)).expect("check runs");
+    let out = adapter().check(copy.path(), &b, Budget(8), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::Errored { reason } => assert!(reason.contains("bound test not found"), "{reason}"),
         other => panic!("{other:?}"),
@@ -474,11 +483,12 @@ fn a_renamed_bound_test_is_errored_as_not_found() {
 /// (a cold build of the fixture copy, then five mutants of src/parity.rs).
 #[test]
 fn the_vacuous_test_passes_and_kills_nothing_even_though_an_unrelated_test_would() {
-    let d = binding(&fixture(), D);
-    let checked = adapter().check(&fixture(), &d, Budget(64), Seed(3)).expect("check runs");
+    let copy = copy_fixture();
+    let d = binding(copy.path(), D);
+    let checked = adapter().check(copy.path(), &d, Budget(64), Seed(3)).expect("check runs");
     assert_eq!(checked.outcome, CheckOutcome::NoCounterexample { budget: Budget(64), replay: Seed(3) });
     let started = Instant::now();
-    let scored = adapter().score(&fixture(), &d, &paths(&["src/parity.rs"])).expect("score runs");
+    let scored = adapter().score(copy.path(), &d, &paths(&["src/parity.rs"])).expect("score runs");
     eprintln!("score(vacuous) took {:?}", started.elapsed());
     match scored.outcome {
         ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled: 0 } => {
@@ -494,8 +504,9 @@ fn the_vacuous_test_passes_and_kills_nothing_even_though_an_unrelated_test_would
 /// A second mutation run: two of src/parity.rs's five mutants, by name.
 #[test]
 fn a_capped_score_runs_exactly_the_sample_and_reports_the_rest_unsampled() {
+    let copy = copy_fixture();
     let capped = adapter().with_limits(Limits { max_mutants: 2, jobs: Some(1) });
-    let scored = capped.score(&fixture(), &binding(&fixture(), D), &paths(&["src/parity.rs"])).expect("score runs");
+    let scored = capped.score(copy.path(), &binding(copy.path(), D), &paths(&["src/parity.rs"])).expect("score runs");
     match scored.outcome {
         ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => {
             assert_eq!(killed + survived + timeout + unviable, 2, "exactly the sample ran");

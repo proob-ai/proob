@@ -55,9 +55,9 @@ impl RustRepo {
         // Tool processes need the real PATH; the sandbox PATH holds only git.
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
         cmd.env("PROOB_FIXTURE_DIR", self.fixture.path());
-        // Share the fixture's build directory across copies, so each run
+        // Share one build directory across copies, so each run
         // compiles proptest at most once per machine.
-        cmd.env("CARGO_TARGET_DIR", fixture_dir().join("target"));
+        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/rust-repo"));
         cmd
     }
 }
@@ -203,9 +203,9 @@ impl VerusRepo {
         // under HOME; the sandbox PATH holds only git, so hand the real one over.
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
         cmd.env("PROOB_FIXTURE_DIR", self.fixture.path());
-        // Share the fixture's build directory across copies, so each run
+        // Share one build directory across copies, so each run
         // builds vstd under Verus at most once per machine.
-        cmd.env("CARGO_TARGET_DIR", verus_fixture_dir().join("target"));
+        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/verus-crate"));
         cmd
     }
 }
@@ -505,8 +505,8 @@ fn real_kani_records_under_a_team_approval_hold_and_a_counterexample_is_broken()
         // cargo-kani comes from the real PATH, its bundle from HOME or KANI_HOME.
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
         cmd.env("PROOB_FIXTURE_DIR", fixture.path());
-        // Share the fixture's build directory, so the copy builds under Kani once per machine.
-        cmd.env("CARGO_TARGET_DIR", kani_fixture_dir().join("target"));
+        // Share one build directory, so the copy builds under Kani once per machine.
+        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/kani-crate"));
         cmd
     };
 
