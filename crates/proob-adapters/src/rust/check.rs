@@ -3,10 +3,12 @@
 //! and a tool-specific nextest profile whose only setting is a JUnit report
 //! at a temporary path. The repository's own `.config/nextest.toml` stays in
 //! force underneath (it is a member of the binding set for that reason); the
-//! tool config only adds the profile.
+//! tool config only adds the profile. The build goes to the tree's own
+//! directory (`target::target_base`), never one another copy builds in.
 use crate::argv::{Checked, Command};
 use crate::rust::tools::{Need, Resolution, resolve};
 use crate::rust::{CheckRef, Features, RustAdapter, parse_check_ref, proptest};
+use crate::target::{build_in, target_base};
 use crate::{
     AdapterError, Binding, Budget, Check, CheckOutcome, Seed, ToolVersions, Witness, WitnessPolicy, cap, exit_text,
 };
@@ -40,11 +42,13 @@ pub fn config_text(junit: &Path) -> String {
     format!("# Written by proob for one `run check`; never read from the repository.\n{root}")
 }
 
-/// The argv for one check, given the temporary directory the config and the
-/// report live in. Pure apart from writing that config file.
+/// The argv for one check, given the directory to build in and the temporary
+/// one the config and the report live in. Pure apart from writing that config file.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     cargo: &Path,
     root: &Path,
+    target: &Path,
     r: &CheckRef,
     features: &Features,
     tmp: &Path,
@@ -57,7 +61,7 @@ pub fn plan(
         .map_err(|e| AdapterError::Io { path: config.clone(), message: e.to_string() })?;
     let tool_config = format!("proob:{}", config.display());
     let command = features
-        .apply(Command::new(cargo, TIMEOUT).arg("nextest").arg("run"))
+        .apply(build_in(Command::new(cargo, TIMEOUT).arg("nextest").arg("run"), target))
         .opt("--package", &r.package)
         .own("--tool-config-file", Path::new(&tool_config))
         .arg("--profile")
@@ -86,7 +90,8 @@ pub fn run(
         Resolution::Missing { reason, versions } => return Ok(errored(reason, versions)),
     };
     let tmp = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
-    let plan = plan(&tools.cargo, &root, &r, adapter.features(), tmp.path(), budget, seed)?;
+    let target = target_base(&root, adapter.tool_env())?;
+    let plan = plan(&tools.cargo, &root, &target, &r, adapter.features(), tmp.path(), budget, seed)?;
     let out = match plan.command.clone().envs(adapter.tool_env()).run() {
         Ok(out) => out,
         Err(e) => return Ok(errored(format!("nextest did not run: {e}"), tools.versions)),

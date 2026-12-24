@@ -18,14 +18,15 @@
 //! The run takes `--jobs` (`mutation::Limits::jobs_for` on the temporary
 //! directory, where cargo-mutants copies and builds the tree once per job),
 //! with a copy's size measured as `copy_bytes`: the tree as cargo-mutants
-//! copies it (no `target/`, `.git`, `mutants.out*`) plus the root's
-//! `target/debug`, the build a check of the same tree already left there.
-//! With no `target/debug` there is nothing to measure the build by, and
+//! copies it (no `target/`, `.git`, `mutants.out*`) plus the `debug` of the
+//! directory the tree's checks build in (`target::target_base`). With no
+//! check run yet there is nothing to measure the build by, and
 //! `mutation::BYTES_PER_JOB` stands in.
 use crate::argv::{Checked, Command};
 use crate::mutation::sample;
 use crate::rust::tools::{Need, Resolution, resolve};
 use crate::rust::{CheckRef, Features, RustAdapter, parse_check_ref, proptest};
+use crate::target::{per_copy_env, target_base};
 use crate::{AdapterError, Binding, Budget, Score, ScoreOutcome, Seed, ToolVersions, cap, exit_text};
 use proob_facts::parsers::cargo_mutants::{Baseline, MutantsOutcome, parse_list, parse_outcomes};
 use proob_spawn::Output;
@@ -196,7 +197,8 @@ pub fn run(
     let seed = Seed::for_scoring(binding.id);
     let chosen = selectors(&listed, adapter.limits().max_mutants, seed);
     let tmp = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
-    let jobs = adapter.limits().jobs_for(&std::env::temp_dir(), copy_bytes(&root));
+    let jobs =
+        adapter.limits().jobs_for(&std::env::temp_dir(), copy_bytes(&root, &target_base(&root, adapter.tool_env())?));
     let command = plan(
         &tools.cargo,
         &root,
@@ -209,7 +211,9 @@ pub fn run(
         seed,
         Budget::DEFAULT,
     )
-    .envs(adapter.tool_env());
+    .envs(adapter.tool_env())
+    // Last, so it wins: in one shared directory parallel jobs run each other's mutants.
+    .envs(&per_copy_env());
     let out = match command.run() {
         Ok(out) => out,
         Err(e) => return Ok(errored(format!("cargo-mutants did not run: {e}"), tools.versions)),
@@ -223,11 +227,11 @@ pub fn run(
 const NOT_COPIED: &[&str] = &["target", ".git", "mutants.out", "mutants.out.old"];
 
 /// The bytes one cargo-mutants job takes: the tree it copies plus the
-/// build it makes, read as the root's `target/debug`. `None` with no
-/// `target/debug` to measure by.
-// shortcut: the build is the existing `target/debug` (file lengths, symlinks not followed), which over-counts other test builds and misses a `CARGO_TARGET_DIR` elsewhere; ask cargo for the target dir if that misleads.
-pub fn copy_bytes(root: &Path) -> Option<u64> {
-    let build = root.join("target").join("debug");
+/// build it makes, read as the `debug` of `target`, where the tree's checks
+/// build. `None` with none to measure by.
+// shortcut: file lengths, symlinks not followed, every checked test counted; measure one job's build if that misleads.
+pub fn copy_bytes(root: &Path, target: &Path) -> Option<u64> {
+    let build = target.join("debug");
     build.is_dir().then(|| tree_bytes(root, NOT_COPIED).saturating_add(tree_bytes(&build, &[])))
 }
 

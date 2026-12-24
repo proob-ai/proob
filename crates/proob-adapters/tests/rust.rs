@@ -24,12 +24,9 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust-repo").canonicalize().expect("fixture exists")
 }
 
-/// Builds go under the workspace's target directory, not the fixture's.
+/// Builds go inside the copy checked, so they are deleted with it.
 fn adapter() -> RustAdapter {
-    RustAdapter::at(".").with_tool_env(vec![(
-        OsString::from("CARGO_TARGET_DIR"),
-        OsString::from(concat!(env!("CARGO_TARGET_TMPDIR"), "/rust-repo")),
-    )])
+    RustAdapter::at(".").with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), OsString::from("target"))])
 }
 
 fn discover(repo: &Path) -> Vec<Binding> {
@@ -47,7 +44,7 @@ fn paths(list: &[&str]) -> Vec<PathBuf> {
 /// A copy of the fixture without its build output. Real runs use one too:
 /// nextest creates `target/nextest` in the workspace it runs.
 fn copy_fixture() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
     copy_tree(&fixture(), dir.path());
     dir
 }
@@ -244,10 +241,20 @@ fn strs(args: &[OsString]) -> Vec<&str> {
 fn the_check_argv_selects_exactly_the_bound_test_and_sets_proptests_environment() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let r = parse_check_ref("rust-repo::props sorted_preserves_length").expect("check ref");
-    let plan = check::plan(Path::new("cargo"), &fixture(), &r, &Features::default(), tmp.path(), Budget(40), Seed(9))
-        .expect("plan");
+    let plan = check::plan(
+        Path::new("cargo"),
+        &fixture(),
+        Path::new("/t"),
+        &r,
+        &Features::default(),
+        tmp.path(),
+        Budget(40),
+        Seed(9),
+    )
+    .expect("plan");
     let args = strs(plan.command.args());
     assert_eq!(args[..2], ["nextest", "run"]);
+    assert!(args.windows(2).any(|w| w == ["--target-dir", "/t"]));
     assert!(args.windows(2).any(|w| w == ["--package", "rust-repo"]));
     assert!(args.windows(2).any(|w| w == ["--profile", "@tool:proob:check"]));
     assert!(
@@ -260,6 +267,7 @@ fn the_check_argv_selects_exactly_the_bound_test_and_sets_proptests_environment(
         .iter()
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .collect();
+    assert!(env.contains(&("CARGO_BUILD_BUILD_DIR".into(), "/t".into())), "{env:?}");
     assert!(env.contains(&("PROPTEST_RNG_SEED".into(), "9".into())));
     assert!(env.contains(&("PROPTEST_CASES".into(), "40".into())));
     assert!(env.contains(&("PROPTEST_DISABLE_FAILURE_PERSISTENCE".into(), "1".into())));
@@ -325,9 +333,10 @@ fn cargo_features_go_identically_on_every_cargo_invocation_each_name_after_its_f
     let features = Features { names, all: true, no_default: true };
     let flags = ["--all-features", "--no-default-features", "--features", "sqlite", "--features", "serde/std"]
         .map(String::from);
-    let check = check::plan(Path::new("cargo"), &fixture(), &r, &features, tmp.path(), Budget(40), Seed(9))
-        .expect("plan")
-        .command;
+    let check =
+        check::plan(Path::new("cargo"), &fixture(), Path::new("/t"), &r, &features, tmp.path(), Budget(40), Seed(9))
+            .expect("plan")
+            .command;
     let listing = score::list_plan(Path::new("cargo"), &fixture(), &r, &features, &files);
     let run = score::plan(
         Path::new("cargo"),
@@ -389,10 +398,10 @@ fn cargo_feature_options_are_read_from_config_and_refused_outside_rust() {
 }
 
 #[test]
-fn a_copy_is_measured_as_the_tree_less_what_cargo_mutants_skips_plus_target_debug() {
+fn a_copy_is_measured_as_the_tree_less_what_cargo_mutants_skips_plus_the_checks_build() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
-    assert_eq!(score::copy_bytes(root), None, "no build to measure by");
+    assert_eq!(score::copy_bytes(root, &root.join("target/proob-x")), None, "no build to measure by");
     let write = |rel: &str, n: usize| {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
@@ -403,8 +412,8 @@ fn a_copy_is_measured_as_the_tree_less_what_cargo_mutants_skips_plus_target_debu
     write(".git/objects/x", 5000);
     write("mutants.out/log", 7000);
     write("target/release/big", 9000);
-    write("target/debug/deps/libx.rlib", 1000);
-    assert_eq!(score::copy_bytes(root), Some(100 + 10 + 1000));
+    write("target/proob-x/debug/deps/libx.rlib", 1000);
+    assert_eq!(score::copy_bytes(root, &root.join("target/proob-x")), Some(100 + 10 + 1000));
 }
 
 #[test]

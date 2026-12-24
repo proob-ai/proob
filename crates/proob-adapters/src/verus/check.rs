@@ -7,8 +7,8 @@
 //!
 //! # The build directory
 //!
-//! Every run builds under `<target>/proob-verus` (`CARGO_TARGET_DIR` when
-//! set, else `<root>/target`): the adapter's own, so nothing another cargo
+//! Every run builds under `<target>/proob-verus` (`<target>` is the tree's
+//! own, `target::target_base`): the adapter's own, so nothing another cargo
 //! invocation cached can be replayed as a verdict. Cargo replays a cached
 //! build's diagnostics but never the verifier's stdout, and it fingerprints
 //! none of the arguments forwarded to Verus, so an unchanged crate would
@@ -26,6 +26,7 @@
 //! the directory it creates: cargo refuses to clean a build directory
 //! without one, and a refused clean is exactly the silent replay above.
 use crate::argv::{Checked, Command};
+use crate::target::{BUILD_DIR_VAR, build_in, target_base};
 use crate::verus::tools::{Resolution, Toolchain, resolve};
 use crate::verus::{CheckRef, VerusAdapter, parse_check_ref};
 use crate::{AdapterError, Binding, Check, CheckOutcome, ProofMeasure, ToolVersions, WITNESS_CAP, cap, exit_text};
@@ -49,24 +50,6 @@ pub fn target_dir(root: &Path, tool_env: &[(OsString, OsString)]) -> Result<Path
     Ok(target_base(root, tool_env)?.join(TARGET_SUBDIR))
 }
 
-/// `<target>`, absolute: `CARGO_TARGET_DIR` (the override's, else the
-/// process's) when set, else `<root>/target`.
-pub fn target_base(root: &Path, tool_env: &[(OsString, OsString)]) -> Result<PathBuf, AdapterError> {
-    let root =
-        root.canonicalize().map_err(|e| AdapterError::Io { path: root.to_path_buf(), message: e.to_string() })?;
-    let configured = tool_env
-        .iter()
-        .find(|(k, _)| k == "CARGO_TARGET_DIR")
-        .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from));
-    let base = match configured {
-        Some(t) if t.is_absolute() => t,
-        Some(t) => root.join(t),
-        None => root.join("target"),
-    };
-    Ok(base)
-}
-
 /// The verus arguments every run forwards after `--`.
 fn verus_args(command: Command, rlimit: u32) -> Command {
     command
@@ -86,9 +69,8 @@ pub fn plan_crate(tc: &Toolchain, root: &Path, target: &Path, r: &CheckRef, rlim
         .opt("-p", &r.package)
         .arg("--fwd-verus-args-to")
         .arg("roots")
-        .own("--target-dir", target)
         .cwd(root);
-    verus_args(command, rlimit)
+    verus_args(build_in(command, target), rlimit)
 }
 
 /// The bound item: `cargo-verus verus focus --locked -p <pkg> --target-dir <X>
@@ -101,6 +83,7 @@ pub fn plan_item(tc: &Toolchain, root: &Path, target: &Path, r: &CheckRef, rlimi
         .arg("--locked")
         .opt("-p", &r.package)
         .own("--target-dir", target)
+        .env(BUILD_DIR_VAR, partial_dir(target))
         .cwd(root);
     let command = verus_args(command, rlimit);
     let command = match &r.module {
@@ -118,12 +101,8 @@ pub fn partial_dir(target: &Path) -> PathBuf {
 /// `cargo clean --locked -p <pkg> --target-dir <dir>`: the package's
 /// artifacts in one build directory, so the next run there really runs.
 pub fn plan_clean(cargo: &Path, root: &Path, dir: &Path, r: &CheckRef) -> Command {
-    Command::new(cargo, ITEM_TIMEOUT)
-        .arg("clean")
-        .arg("--locked")
-        .opt("-p", &r.package)
-        .own("--target-dir", dir)
-        .cwd(root)
+    let command = Command::new(cargo, ITEM_TIMEOUT).arg("clean").arg("--locked").opt("-p", &r.package).cwd(root);
+    build_in(command, dir)
 }
 
 /// The cache directory tag cargo writes into a build directory it creates,
