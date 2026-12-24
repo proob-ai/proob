@@ -29,7 +29,7 @@ cargo xtask sim lifecycle honesty      # proob end to end against a fixture GitH
 | `release gate vX.Y.Z` | refuses unless HEAD is that version's `release:` commit on master, `release check` passes, and ci.yml passed on it (waits up to 45 minutes; needs `gh`) | release-gate.yml |
 | `build` | `cargo build --locked --workspace` | test |
 | `test [-- args]` | `cargo nextest run --locked --workspace --no-fail-fast [args]` | test; kani (the Kani-gated tests, below) |
-| `verify` | `cargo verus verify --locked -p proob-core --fwd-verus-args-to roots -- --no-cheating --rlimit 10` | verify (the required check) |
+| `verify` | `cargo verus verify --locked -p proob-core --fwd-verus-args-to roots -- --no-cheating --rlimit 10` | verify |
 | `trusted-base` | the line count of `crates/proob-trusted/src/*.rs`, as `wc -l` prints it | verify |
 | `verify-negative` | `tools/ci/verify-negative.sh`: proves the verify job can fail (several minutes) | verify |
 | `crate-graph` | `tools/crate-graph-check.sh`, then `tools/ci/crate-graph-negative.sh` | crate-graph |
