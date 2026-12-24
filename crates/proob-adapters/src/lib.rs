@@ -64,6 +64,15 @@ impl Seed {
     }
 }
 
+/// `path` spelled with forward slashes, as git, the scope globs and the hash
+/// preimages spell it: `join` and `strip_prefix` write the operating system's
+/// separator. Every root- or repo-relative path an adapter reports passes
+/// through here. Only Windows' own separator is replaced: elsewhere `\` is a
+/// character of a file's name, and stays for `Checked::path` to refuse.
+pub fn slashed(path: &Path) -> PathBuf {
+    path.to_str().map_or_else(|| path.to_path_buf(), |p| PathBuf::from(p.replace(std::path::MAIN_SEPARATOR, "/")))
+}
+
 /// Where a binding token was found, repo-relative.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {

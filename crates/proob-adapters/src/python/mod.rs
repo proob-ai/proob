@@ -78,6 +78,7 @@ use crate::argv::Checked;
 use crate::mutation::{self, Limits};
 use crate::{
     Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed, WitnessPolicy,
+    slashed,
 };
 use proob_facts::config::Adapter as AdapterConfig;
 use std::ffi::OsString;
@@ -165,12 +166,22 @@ impl PythonAdapter {
     /// found. A root that does not exist is kept as joined, for the caller's error.
     pub fn root_in(&self, repo: &Path) -> PathBuf {
         let root = repo.join(self.root());
-        std::fs::canonicalize(&root).unwrap_or(root)
+        without_verbatim(std::fs::canonicalize(&root).unwrap_or(root))
     }
 
     /// A root-relative path made repo-relative.
     pub fn repo_relative(&self, under_root: &Path) -> PathBuf {
-        self.root().join(under_root)
+        slashed(&self.root().join(under_root))
+    }
+}
+
+/// `path` without the `\\?\` Windows puts before a canonical drive path:
+/// pytest does not match that form with the files it collects either.
+// shortcut: a network share's `\\?\UNC\` form stays, and its tests are reported as not found; map it when someone needs it.
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with(r"UNC\") => PathBuf::from(plain),
+        _ => path,
     }
 }
 
@@ -191,7 +202,7 @@ impl CheckRef {
 
 /// `<file>::<function>`.
 pub fn check_ref(file: &Path, function: &str) -> String {
-    format!("{}::{function}", file.display())
+    format!("{}::{function}", slashed(file).display())
 }
 
 pub fn parse_check_ref(text: &str) -> Result<CheckRef, AdapterError> {
@@ -274,6 +285,14 @@ mod tests {
         assert!(parse_check_ref("tests/test_[a].py::test_a").is_err(), "no glob character");
         assert!(parse_check_ref("tests/test_a.py::Class::test_a").is_err(), "no class node ids");
         assert!(parse_check_ref("tests/test_a.py::test a").is_err());
+    }
+
+    #[test]
+    fn a_canonical_windows_root_loses_its_verbatim_prefix() {
+        let plain = |p: &str| without_verbatim(PathBuf::from(p));
+        assert_eq!(plain(r"\\?\D:\a\repo"), PathBuf::from(r"D:\a\repo"));
+        assert_eq!(plain(r"\\?\UNC\host\share"), PathBuf::from(r"\\?\UNC\host\share"));
+        assert_eq!(plain("/srv/repo"), PathBuf::from("/srv/repo"));
     }
 
     #[test]

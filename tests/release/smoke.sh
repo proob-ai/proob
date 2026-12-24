@@ -2,36 +2,16 @@
 # Installs a built release the way users do, before it is public, and uses it.
 #
 #   smoke.sh DIR TAG    DIR/TAG/ holds the release's files
+#   smoke.sh BINARY     only use this proob, which is already built
 #
 # Serves DIR on localhost in place of GitHub's download address, installs with
 # the plugin's own scripts and with the release's installer, then has each
 # installed proob print its version, pass a correct property, and catch a bug.
-# On Windows it validates a good and a broken declaration instead: no check runs
-# there yet, because the adapters refuse the backslash in `tests\test_props.py`.
 # Needs python with tools/python-tools.txt; on Windows, Git Bash.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-dir=$1 tag=$2
-[ -f "$dir/$tag/sha256.sum" ] || { echo "smoke: no release in $dir/$tag" >&2; exit 1; }
-
 tmp=$(mktemp -d)
-# Not `python -m http.server`: it looks up the host's name before it listens,
-# which takes over 30 seconds on GitHub's macOS runners. Port 0: any free one.
-python -u -c '
-import functools, http.server, socketserver, sys
-files = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
-server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), files)
-print(server.server_address[1])
-server.serve_forever()' "$dir" >"$tmp/port" 2>"$tmp/server.log" &
 trap 'kill %1 2>/dev/null || true; rm -rf "$tmp" || true' EXIT
-for _ in {1..30}; do
-  port=$(tr -d '\r\n' <"$tmp/port")
-  [ -z "$port" ] || break
-  sleep 1
-done
-[ -n "$port" ] || { echo "smoke: the local server did not start" >&2; cat "$tmp/server.log" >&2; exit 1; }
-export PROOB_RELEASE_BASE_URL="http://127.0.0.1:$port"
-export PROOB_DOWNLOAD_URL="$PROOB_RELEASE_BASE_URL/$tag" PROOB_NO_MODIFY_PATH=1
 
 # proob checks a git repository, and the fixture is only part of one.
 cp -R "$root/tests/fixtures/py-repo" "$tmp/repo"
@@ -41,28 +21,43 @@ git -C "$tmp/repo" -c user.name=smoke -c user.email=smoke@example.com commit --q
 
 good() { "$@" run check 01K8V5NQ4A0F3R7Y2M9D6P1XPA --repo "$tmp/repo"; }
 bad() { "$@" run check 01K8V5NQ4A0F3R7Y2M9D6P1XPB --repo "$tmp/repo"; }
-caught=counterexample
-case "$(uname -s)" in
-  MINGW* | MSYS*)
-    cp -R "$tmp/repo" "$tmp/broken"
-    echo 'kind = "no such kind"' >"$tmp/broken/proob/properties/01K8V5NQ4A0F3R7Y2M9D6P1XPA.toml"
-    good() { "$@" validate --repo "$tmp/repo"; }
-    bad() { "$@" validate --repo "$tmp/broken"; }
-    caught=01K8V5NQ4A0F3R7Y2M9D6P1XPA.toml
-    ;;
-esac
 
 try() { # $1: how it was installed, rest: the command that runs proob
   local how=$1 out rc; shift
   out=$("$@" --version | tr -d '\r')
   # "proob X.Y.Z (commit)"
-  [ "${out%% (*}" = "proob ${tag#v}" ] || { echo "smoke: $how: --version said '$out'" >&2; exit 1; }
+  [ -z "$tag" ] || [ "${out%% (*}" = "proob ${tag#v}" ] || { echo "smoke: $how: --version said '$out'" >&2; exit 1; }
   good "$@" || { echo "smoke: $how: a correct property did not pass" >&2; exit 1; }
   rc=0; out=$(bad "$@" 2>&1) || rc=$?
   echo "$out"
-  case "$rc/$out" in 1/*"$caught"*) ;; *) echo "smoke: $how: the bug was not caught (exit $rc)" >&2; exit 1 ;; esac
+  case "$rc/$out" in 1/*counterexample*) ;; *) echo "smoke: $how: the bug was not caught (exit $rc)" >&2; exit 1 ;; esac
   echo "smoke: $how: ok"
 }
+
+if [ $# -eq 1 ]; then
+  tag='' try "$1" "$1"
+  exit
+fi
+
+dir=$1 tag=$2
+[ -f "$dir/$tag/sha256.sum" ] || { echo "smoke: no release in $dir/$tag" >&2; exit 1; }
+
+# Not `python -m http.server`: it looks up the host's name before it listens,
+# which takes over 30 seconds on GitHub's macOS runners. Port 0: any free one.
+python -u -c '
+import functools, http.server, socketserver, sys
+files = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), files)
+print(server.server_address[1])
+server.serve_forever()' "$dir" >"$tmp/port" 2>"$tmp/server.log" &
+for _ in {1..30}; do
+  port=$(tr -d '\r\n' <"$tmp/port")
+  [ -z "$port" ] || break
+  sleep 1
+done
+[ -n "$port" ] || { echo "smoke: the local server did not start" >&2; cat "$tmp/server.log" >&2; exit 1; }
+export PROOB_RELEASE_BASE_URL="http://127.0.0.1:$port"
+export PROOB_DOWNLOAD_URL="$PROOB_RELEASE_BASE_URL/$tag" PROOB_NO_MODIFY_PATH=1
 
 PROOB_HOME="$tmp/plugin" try "plugin script" "$root/scripts/proob"
 case "$(uname -s)" in

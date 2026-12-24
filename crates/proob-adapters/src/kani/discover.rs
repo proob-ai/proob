@@ -6,7 +6,7 @@ use crate::kani::{KaniAdapter, check_ref};
 use crate::rust::discover::{check_distinct, crates, hash_of, subtree};
 use crate::rust::manifest::{CrateKind, read_manifest};
 use crate::rust::scan::Kani;
-use crate::{AdapterError, Binding, Location, Uncovered};
+use crate::{AdapterError, Binding, Location, Uncovered, slashed};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ pub fn discover(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, Adap
         for h in krate.harnesses.iter().filter(|h| h.marker == Kani::Proof) {
             let mut files: Vec<PathBuf> =
                 subtree(krate, h.file, |f| f.in_kani_tree).into_iter().map(|i| krate.files[i].rel.clone()).collect();
-            files.push(pkg.rel.join("Cargo.toml"));
+            files.push(slashed(&pkg.rel.join("Cargo.toml")));
             files.extend(shared.iter().cloned());
             files.sort();
             files.dedup();
