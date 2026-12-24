@@ -1,11 +1,12 @@
 # Continuous integration for proob.
 #
-# `verify` is the job to make REQUIRED in branch protection: it checks the
-# verified core under --no-cheating with the pinned Verus release, proves
+# Required to merge into master: lint, test, verify, crate-graph, shim (both),
+# and plugin-validate here, and `proob gate` (proob-gate.yml). `verify` checks
+# the verified core under --no-cheating with the pinned Verus release, proves
 # the job can fail (tools/ci/verify-negative.sh), and reaches Holds through
-# the real Verus adapter. The other jobs guard the
-# rest of U1: formatting, clippy, and commit messages, build and tests, the
-# crate-graph layering rule, the shim, and the plugin manifests.
+# the real Verus adapter. The other jobs guard the rest of U1: formatting,
+# clippy, and commit messages, build and tests, the crate-graph layering rule,
+# the shim, and the plugin manifests.
 #
 # Pull requests into any branch are checked, and so are pushes to master.
 #

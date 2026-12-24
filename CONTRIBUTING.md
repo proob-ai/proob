@@ -23,7 +23,8 @@ Vulnerabilities are reported privately, never in an issue: see
 ## Branches
 
 `master` is the only long-lived branch. It is protected: changes land only
-through reviewed pull requests with CI green, and releases are tags on it.
+through pull requests that are up to date with it and pass the required checks.
+Releases are tags on it, and a release tag cannot be moved or deleted.
 
 1. Fork the repository and branch from `master`: `feat/<topic>`, `fix/<topic>`,
    `docs/<topic>`, and so on.
@@ -94,7 +95,7 @@ type(scope)!: description
   | `release` | a release commit (maintainers) |
   | `revert` | reverting an earlier commit; the description is the reverted subject |
 
-- **scope**, optional, lowercase: the area the change is in. Use one of
+- **scope**, optional, lowercase: the area the change is in, such as
   `core`, `trusted`, `facts`, `effects`, `spawn`, `adapters`, `adapter-rust`,
   `adapter-verus`, `adapter-python`, `cli`, `action`, `skills`, `hooks`,
   `shadow`, `bench`, `sim`, `xtask`, `docs`, `i18n`, `deps`.
@@ -109,9 +110,9 @@ type(scope)!: description
 Examples from this repository's history:
 
 ```text
-fix(adapter-python): name a missing pytest plugin and its fix
-feat(xtask): add fmt, clippy, and commit-lint
-bench: v0.1.0 results, released 2026-10-30
+fix(python): bind a parametrized pytest test
+feat(cli): --version names the commit proob was built from
+docs: link proob.ai from README
 ```
 
 ## The verified core (`area: core`)
@@ -156,7 +157,7 @@ API key and vary between runs, so they inform review rather than gate it.
 
 An adapter connects one language's tools to proob. The contract is in
 [`crates/proob-adapters/src/lib.rs`](crates/proob-adapters/src/lib.rs); the
-Python adapter (`src/python/`) is the most recent complete example.
+Python adapter (`src/python/`) is a complete example.
 
 1. Open a **New adapter request** issue first and agree on the tools and their
    versions.
@@ -173,7 +174,7 @@ Python adapter (`src/python/`) is the most recent complete example.
 5. Pin the tool versions in one place and record them in every result.
 6. Add a fixture repository and a sim scenario that drives the adapter end to
    end, and at least one real bug from that language to the benchmark.
-7. Update the "Supported languages" table in the README (and its translations).
+7. Update the "Languages" table in the README (and its translations).
 
 ## Pull requests
 
@@ -193,16 +194,16 @@ In short:
 
 ## Review and merge
 
-- Every pull request needs one approving review from a maintainer, and CI
-  green. `.github/CODEOWNERS` routes the review; `crates/proob-core/`,
-  `crates/proob-trusted/`, `proob/`, and the workflows always get a
-  maintainer's eye.
+- CI must be green and review threads resolved; then the maintainer decides on
+  the merge. The maintainer reviews every contributor's pull request. With one
+  maintainer, their own changes have no second reviewer; the
+  [guide's limits](docs/guide.md#limits) say what that costs.
 - Labels: a pull request from a branch of this repository gets its `area:`
   labels from the path labeler. A fork's pull request gets them when a
   maintainer triages it, because that workflow never runs with a write token
   on a fork's code (`pull_request`, not `pull_request_target`).
-- Maintainers merge by squash (one commit, the pull request
-  title as its subject) or by rebase when every commit stands on its own.
+- Pull requests are squash-merged on GitHub: each becomes one commit, signed by
+  GitHub, with the pull request title as its subject.
 - Review comments are about the change, never the person. A reviewer says
   what must change before merge and what is a suggestion.
 

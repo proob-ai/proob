@@ -6,7 +6,7 @@
 # requests) and their scores are non-deterministic: the same case can score
 # differently on two runs. They run on every push to master and on demand;
 # the threshold below turns a clear regression into a red run without making
-# a flaky one block a merge. The required check is `verify` in ci.yml.
+# a flaky one block a merge.
 #
 # Third-party actions are pinned to full commit SHAs; the comment names the tag.
 name: evals

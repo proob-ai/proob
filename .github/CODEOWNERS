@@ -1,6 +1,6 @@
 # Who reviews what. GitHub requests a review from the owners of every path a
-# pull request changes; with "Require review from Code Owners" on, their
-# approval is needed to merge. The last matching pattern wins.
+# pull request changes; their approval is not required to merge. The
+# last matching pattern wins.
 
 *                       @proob-ai
 
