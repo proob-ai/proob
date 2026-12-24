@@ -8,6 +8,18 @@ version as a comment.
 
 ## Unreleased
 
+### Changed
+
+- `proob check` and the gate's judge job no longer say `pass` when a property
+  is unverified, meaning GitHub's records could not be read (no remote or
+  token, GitHub unreachable or rate-limited, or `call_budget` spent). An
+  unverified property the change affects blocks (exit 1), and the headline
+  says `cannot pass: N affected properties unverified`; one it does not affect
+  warns (exit 0). Before, the gate ignored these properties and passed, even
+  when this pull request's own results held a counterexample. A required gate
+  now goes red while GitHub is down: re-run the job. `proob status`, the
+  session line and the evidence job still exit 0.
+
 ### Fixed
 
 - The published bug counts no longer include two results that are not clear bugs:

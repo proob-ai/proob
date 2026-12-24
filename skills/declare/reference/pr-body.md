@@ -44,7 +44,7 @@ rationale cites is where to look.
 `proob init` wrote these files. They are governed like the proposals and take effect only once this pull request merges with a review:
 
 - `proob/config.toml`: the detected adapters and the gate policy (what warns, what blocks). `allow_self_signed = true` until a second maintainer with write access reviews.
-- `.github/workflows/proob-gate.yml`: the pull-request check. Two jobs: `execute` runs the bound checks and carries no token; `judge` reads GitHub's review records and the default-branch evidence, renders the summary, and blocks only for a `Broken` property the pull request affects.
+- `.github/workflows/proob-gate.yml`: the pull-request check. Two jobs: `execute` runs the bound checks and carries no token; `judge` reads GitHub's review records and the default-branch evidence, renders the summary, and blocks only for a property the pull request affects that is `Broken` or that GitHub could not be read for, or for a deleted property.
 - `.github/workflows/proob-evidence.yml`: the runs on every push to `<default branch>` and nightly whose results are the only evidence a verdict reads. A pull request's own run never becomes evidence.
 - `.claude/settings.json`: recommends the proob plugin to teammates who open this repository in Claude Code.
 - `.gitignore`: ignores `proob/.cache/`, the local cache of fetched facts and the picture.

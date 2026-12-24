@@ -125,8 +125,19 @@ pub struct Row {
 }
 
 impl Row {
+    /// The gate's outcome, check mode only. A property on the base whose facts
+    /// were out of reach has no verdict for the policy to read, so it can never
+    /// pass: it blocks when the change affects it and warns otherwise.
+    pub fn outcome(&self) -> Option<Outcome> {
+        match &self.verdict {
+            RowVerdict::Derived(d) => d.outcome,
+            RowVerdict::Proposal => None,
+            RowVerdict::Unverified(_) => self.affected.map(|a| if a { Outcome::Block } else { Outcome::Warn }),
+        }
+    }
+
     pub fn blocks(&self) -> bool {
-        matches!(&self.verdict, RowVerdict::Derived(Derived { outcome: Some(Outcome::Block), .. }))
+        self.outcome() == Some(Outcome::Block)
     }
 }
 
@@ -252,9 +263,7 @@ impl Report {
     }
 
     pub fn warns(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|r| matches!(&r.verdict, RowVerdict::Derived(Derived { outcome: Some(Outcome::Warn), .. })))
+        self.rows.iter().any(|r| r.outcome() == Some(Outcome::Warn))
     }
 
     pub fn affected_rows(&self) -> impl Iterator<Item = &Row> {

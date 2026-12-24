@@ -78,6 +78,12 @@ fn deleted_words(deleted: &[String]) -> Option<String> {
     })
 }
 
+/// Why the gate cannot pass when properties the change affects have no verdict.
+fn unverified_words(r: &Report) -> Option<String> {
+    let n = r.rows.iter().filter(|row| row.blocks() && matches!(row.verdict, RowVerdict::Unverified(_))).count();
+    (n > 0).then(|| format!("cannot pass: {n} affected propert{} unverified", if n == 1 { "y" } else { "ies" }))
+}
+
 /// The one line `--summary` and the session hook print.
 pub fn summary_line(r: &Report) -> String {
     let mut line = match &r.mode {
@@ -96,6 +102,9 @@ pub fn summary_line(r: &Report) -> String {
     }
     if let Some(d) = deleted_words(&r.deleted) {
         let _ = write!(line, "; {d}");
+    }
+    if let Some(u) = unverified_words(r) {
+        let _ = write!(line, "; {u}");
     }
     if let Some(m) = marker(&r.verification) {
         let _ = write!(line, " [{m}]");
@@ -129,9 +138,9 @@ fn property_cell(row: &Row) -> String {
 
 fn table_row(row: &Row) -> String {
     let kind: Option<Kind> = Some(row.kind);
-    let outcome = match &row.verdict {
-        RowVerdict::Derived(Derived { outcome: Some(Outcome::Block), .. }) => " **blocks**",
-        RowVerdict::Derived(Derived { outcome: Some(Outcome::Warn), .. }) => " (warn)",
+    let outcome = match row.outcome() {
+        Some(Outcome::Block) => " **blocks**",
+        Some(Outcome::Warn) => " (warn)",
         _ => "",
     };
     format!(

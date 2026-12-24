@@ -227,6 +227,41 @@ fn check_judge_blocks_a_runner_error_on_an_affected_property() {
     assert_eq!(actions.outputs()["verdict"], "block");
 }
 
+/// The judge with a token and a GitHub that refuses connections.
+fn github_down<'a>(cmd: &'a mut Command, actions: &Actions) -> &'a mut Command {
+    actions
+        .apply(cmd)
+        .env_remove("PROOB_FIXTURE_DIR")
+        .env("GITHUB_TOKEN", "ghp_simulatedsimulatedsimulatedsimula")
+        .env("GITHUB_API_URL", "http://127.0.0.1:1")
+}
+
+#[test]
+fn check_judge_blocks_affected_properties_while_github_is_unreachable() {
+    let (k, actions) = pr_with_result(json!({ "result": "counterexample", "witness": "f(0)" }), RUN_ID, None);
+    let out = action(github_down(&mut k.c.proob(), &actions), "check", "judge");
+    assert_eq!(out.code, 1, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("[unverified: GitHub unreachable"), "{}", out.stdout);
+    let error =
+        format!("::error file={},title=proob gate::A holds: Not checked (GitHub unreachable", property_path(PROP_A));
+    assert!(out.stdout.contains(&error), "{}", out.stdout);
+    let outputs = actions.outputs();
+    assert_eq!(outputs["verdict"], "block");
+    assert_eq!(outputs["blocked"], "true");
+    assert_eq!(outputs["broken"], "0", "unverified is not Broken");
+}
+
+#[test]
+fn evidence_judge_exits_zero_while_github_is_unreachable() {
+    let c = composite();
+    let actions = Actions::push(&c.c2, RUN_ID);
+    let exec = action(actions.apply(&mut c.proob()), "evidence", "execute");
+    assert_eq!(exec.code, 0, "{}", exec.stderr);
+    let out = action(github_down(&mut c.proob(), &actions), "evidence", "judge");
+    assert_eq!(out.code, 0, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("[unverified: GitHub unreachable"), "{}", out.stdout);
+}
+
 #[test]
 fn check_judge_passes_an_unaffected_default_branch_failure_and_counts_it_in_the_headline() {
     let mut k = with_pr();
