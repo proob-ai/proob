@@ -1,0 +1,35 @@
+# The last job of a release (dist's `post-announce-jobs`): the public download
+# works, so `v0` moves to it. release.yml calls it.
+name: release latest
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  latest:
+    name: move the major tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The plugin script gets this version from the public release
+        run: |
+          said=$(scripts/proob --version)
+          echo "$said"
+          [ "$said" = "proob ${GITHUB_REF_NAME#v} (${GITHUB_SHA::12})" ]
+      - name: Move it
+        # shortcut: fails when the major tag does not exist; create v1 by hand at 1.0.0.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/${GITHUB_REF_NAME%%.*}" \
+            -f sha="$GITHUB_SHA" -F force=true

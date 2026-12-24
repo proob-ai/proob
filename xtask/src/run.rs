@@ -13,6 +13,7 @@ use crate::cli::Task;
 use crate::commit;
 use crate::error::Error;
 use crate::plan::{self, CI_ORDER, EnvChange, Exec, Expect, NO_GH_DIR, Step};
+use crate::release::{self, Action};
 use crate::tools::{Tools, find_on_path};
 
 pub struct Context {
@@ -79,6 +80,7 @@ fn run_step(root: &Path, step: &Step) -> Result<(), Error> {
         Step::LineCount(dir) => count_lines(root, dir),
         Step::CommitLint(range) => lint_range(root, range),
         Step::TitleLint(title) => report_lint(&[Linted::of("title", title, commit::lint_subject(title))]),
+        Step::Release(action) => release::run(root, action),
     }
 }
 
@@ -276,6 +278,10 @@ pub fn describe(step: &Step) -> String {
         Step::LineCount(dir) => format!("count: lines of {dir}/*.rs"),
         Step::CommitLint(range) => format!("lint: commit subjects of {range} (CONTRIBUTING.md, Commits)"),
         Step::TitleLint(title) => format!("lint: title {}", shell_word(title)),
+        Step::Release(Action::Prepare(version)) => format!("release: write {version} everywhere"),
+        Step::Release(Action::Check) => "release: every place the version is written agrees".to_owned(),
+        Step::Release(Action::Tag(version)) => format!("release: tag v{version} if it may be released"),
+        Step::Release(Action::Gate(tag)) => format!("release: may HEAD be released as {}", shell_word(tag)),
     }
 }
 

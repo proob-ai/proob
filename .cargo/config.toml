@@ -2,4 +2,4 @@
 # commands (build, test, verify, graph check, shell test suites, declaration
 # check, plugin validate). The commands and their prerequisites: xtask/README.md.
 [alias]
-xtask = "run --quiet --package xtask --"
+xtask = "run --quiet --locked --package xtask --"

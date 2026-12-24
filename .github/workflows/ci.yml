@@ -26,8 +26,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run. Pushes to master each keep
+# theirs: a release needs the result on its exact commit.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -63,6 +65,8 @@ jobs:
         if: github.event_name == 'pull_request'
         # Read from the event payload, never interpolated into the script.
         run: cargo xtask commit-lint --title "$(jq -r .pull_request.title "$GITHUB_EVENT_PATH")"
+      - name: Every place the version is written agrees
+        run: cargo xtask release check
 
   test:
     name: build and test (plain cargo, no Verus)

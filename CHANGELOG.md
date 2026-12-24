@@ -37,6 +37,8 @@ version as a comment.
   now says 10 bugs and 46 of 59 reported failures (was 12 and 50 of 59); the
   target benchmark says 5 distinct bugs and 7 of 15 (was 7 and 11 of 15). The
   README also gives the date of the run and says which bugs were fixed since.
+- Windows: the plugin script and the GitHub Action install proob from Git Bash.
+  Both stopped with "cannot extract", because Git for Windows has no `unzip`.
 
 ## v0.2.4 (2026-12-14)
 

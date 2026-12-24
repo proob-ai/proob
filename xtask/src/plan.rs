@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::cli::{Lint, Task};
+use crate::release::Action;
 use crate::tools::{Tools, Verus};
 
 /// A program with its arguments. A `program` containing `/` is a path, relative
@@ -54,6 +55,8 @@ pub enum Step {
     CommitLint(String),
     /// This one subject line (a pull request title) does.
     TitleLint(String),
+    /// Prepare, check, tag, or gate a release (release.rs).
+    Release(Action),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,15 +65,16 @@ pub enum PlanError {
 }
 
 /// The tasks `ci` runs, in the order ci.yml's jobs run them:
-/// lint (fmt, clippy, commit-lint), test (build, test, sim, bench soundness), verify (verify, trusted base, verify-negative),
+/// lint (fmt, clippy, commit-lint, release check), test (build, test, sim, bench soundness), verify (verify, trusted base, verify-negative),
 /// crate-graph, shim (shim, hooks), readme-sync, declaration, bench (replay), plugin-validate.
 /// ci.yml's test job runs `sim lifecycle honesty requirement shadow soundness`, then scores
 /// them (`bench soundness`); `ci` runs every scenario
 /// (under a minute without Docker; `workflows` skips itself when Docker is down).
-pub const CI_ORDER: [Task; 17] = [
+pub const CI_ORDER: [Task; 18] = [
     Task::Fmt,
     Task::Clippy,
     Task::CommitLint(Lint::Default),
+    Task::Release(Action::Check),
     Task::Build,
     Task::Test(Vec::new()),
     Task::Sim(Vec::new()),
@@ -141,6 +145,7 @@ pub fn plan(task: &Task, tools: &Tools) -> Result<Vec<Step>, PlanError> {
         Task::CommitLint(Lint::Default) => Ok(vec![Step::CommitLint(DEFAULT_RANGE.to_owned())]),
         Task::CommitLint(Lint::Range(range)) => Ok(vec![Step::CommitLint(range.clone())]),
         Task::CommitLint(Lint::Title(title)) => Ok(vec![Step::TitleLint(title.clone())]),
+        Task::Release(action) => Ok(vec![Step::Release(action.clone())]),
     }
 }
 
@@ -422,6 +427,7 @@ mod tests {
                 "fmt",
                 "clippy",
                 "commit-lint",
+                "release check",
                 "build",
                 "test",
                 "sim",

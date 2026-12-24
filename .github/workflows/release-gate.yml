@@ -1,0 +1,35 @@
+# The first job of a release (dist's `plan-jobs`): nothing is built until
+# `cargo xtask release gate` says this tag may be released. release.yml calls it.
+#
+# A refusal stops the builds, and with them release-approve.yml, the only place
+# that makes the draft `announce` publishes. So a refused release has nothing to
+# publish, even though dist lets its own later jobs run after a refusal.
+name: release gate
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  gate:
+    name: may this tag be released
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # The gate itself gives up on CI after 45 minutes.
+    timeout-minutes: 60
+    permissions:
+      actions: read # ci.yml's result on this commit
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The gate asks whether this commit is on master.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - name: The version, the commit, the changelog, the results, and CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo xtask release gate "$GITHUB_REF_NAME"

@@ -34,6 +34,17 @@ install-path = "CARGO_HOME"
 install-updater = false
 # Pull requests run `dist plan` only; builds happen on tags.
 pr-run-mode = "plan"
+# What this repository adds to a release (CONTRIBUTING.md, "Releases"). dist
+# publishes only by filling a draft it did not make: release-approve makes it,
+# last, so a release the gate or a smoke test stopped has no draft to publish.
+# "announce" puts publishing after `publish-jobs`; as dist's default it is before.
+# A publish job added later (Homebrew) would start next to release-approve, not
+# after it: make it wait for the approval too.
+plan-jobs = ["./release-gate"]
+publish-jobs = ["./release-approve"]
+post-announce-jobs = ["./release-latest"]
+create-release = false
+github-release = "announce"
 
 # arm64 macOS runners never start for this private repository (the v0.1.0
 # release job sat queued on macos-14 and macos-15, and CI's macos-latest shim
@@ -41,3 +52,17 @@ pr-run-mode = "plan"
 # the arm64 binary there; revisit when the repository is public.
 [dist.github-custom-runners]
 aarch64-apple-darwin = "macos-15-intel"
+
+# Each job gets what it needs and no more; a job here cannot exceed this.
+[dist.github-custom-job-permissions]
+release-gate = { actions = "read", contents = "read" }
+release-approve = { attestations = "read", contents = "write" }
+release-latest = { contents = "write" }
+
+# The actions in release.yml, pinned like the rest of the repository's. Bump
+# them here, then run `dist generate`.
+[dist.github-action-commits]
+"actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
