@@ -234,7 +234,7 @@ fn distinct(pairs: &Vec<PathDigest>) -> Result<(), GatherError> {
     Err(GatherError::DuplicatePath { path: dup.unwrap_or_default() })
 }
 
-fn clone_pairs(pairs: &[PathDigest]) -> Vec<PathDigest> {
+pub fn clone_pairs(pairs: &[PathDigest]) -> Vec<PathDigest> {
     pairs.iter().map(|p| PathDigest { path: p.path.clone(), digest: p.digest }).collect()
 }
 

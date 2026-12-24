@@ -256,10 +256,7 @@ fn a_positive_result_from_this_pr_never_holds() {
     let k = with_pr();
     // A is a test and could never hold; J is a proof that holds on main, so its
     // this-PR verification is the case that could wrongly reach Holds.
-    let j = hashes_of(&k.c.repo, &k.c.fixture, PROP_J);
-    let results = k.results(json!({ "result": "no_counterexample", "budget": 256 }))
-        + &result_line(PROP_J, "proof", &j, json!({ "result": "verified", "rlimit": 10 }))
-        + "\n";
+    let results = k.results(json!({ "result": "no_counterexample", "budget": 256 }));
     let out = run(k.check(Some(&results)).arg("--json"));
     assert_eq!(out.code, 0, "{}", out.stderr);
     let rows = rows_by_id(&out.json());

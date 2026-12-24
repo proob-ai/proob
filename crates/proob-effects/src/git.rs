@@ -116,6 +116,12 @@ impl Git {
         self.run(&["fetch", "--quiet", checked_rev(remote)?, checked_rev(git_ref)?]).map(|_| ())
     }
 
+    /// The parents of a commit, in order; none for a root (or a shallow boundary).
+    pub fn parents(&self, rev: &str) -> Result<Vec<String>, GitError> {
+        let out = self.run(&["rev-list", "--parents", "--max-count=1", checked_rev(rev)?])?;
+        Ok(String::from_utf8_lossy(&out).split_whitespace().skip(1).map(str::to_string).collect())
+    }
+
     /// Paths the working tree changes against `base`'s merge base with
     /// `HEAD`: committed, staged, unstaged, and untracked (not ignored), sorted.
     /// Not part of `Repo`: only the informational uncovered list reads it.

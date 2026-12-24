@@ -119,10 +119,18 @@ pub fn require_at(repo: &dyn Repo, sha: &str) -> Result<(), CliError> {
     }
 }
 
-/// The base revision of a pull request: the event's base sha when the
+/// The base revision of a pull request. On GitHub's merge commit (its second
+/// parent is the pull request's head) it is the first parent, the very commit
+/// the change would merge into: a precaution, since nothing we found promises
+/// that the event's base sha is as new. Else the event's base sha when the
 /// checkout has it, else the base branch after fetching it (a shallow
 /// checkout), else an error that names the fix.
 pub fn resolve_base(git: &Git, pr: &PullRequestEvent) -> Result<String, CliError> {
+    if let [base, head] = git.parents("HEAD").map_err(CliError::failed)?.as_slice()
+        && *head == pr.head_sha
+    {
+        return Ok(base.clone());
+    }
     if git.head(&pr.base_sha).is_ok() {
         return Ok(pr.base_sha.clone());
     }

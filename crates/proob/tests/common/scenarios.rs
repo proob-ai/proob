@@ -182,8 +182,14 @@ impl Checked {
         cmd
     }
 
+    /// What the execute job leaves for this pull request, which affects two
+    /// bound properties: `outcome` for A, and J verified.
     pub fn results(&self, outcome: Value) -> String {
-        let a = hashes_of(&self.c.repo, &self.c.fixture, PROP_A);
-        result_line(PROP_A, "check", &a, outcome) + "\n"
+        let hashes = |id| hashes_of(&self.c.repo, &self.c.fixture, id);
+        let j = json!({ "result": "verified", "rlimit": 10 });
+        result_line(PROP_A, "check", &hashes(PROP_A), outcome)
+            + "\n"
+            + &result_line(PROP_J, "proof", &hashes(PROP_J), j)
+            + "\n"
     }
 }

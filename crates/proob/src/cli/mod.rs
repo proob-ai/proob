@@ -410,8 +410,7 @@ fn cmd_status(common: &Common, base: Option<&str>, summary: bool) -> Result<Exit
 }
 
 /// `results.jsonl` by property id; a malformed line names its number.
-fn load_results(path: Option<&std::path::Path>) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError> {
-    let Some(path) = path else { return Ok(BTreeMap::new()) };
+fn load_results(path: &std::path::Path) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError> {
     let label = path.display().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| CliError::failed(format!("cannot read {label}: {e}")))?;
     let mut by_id = BTreeMap::new();
@@ -440,8 +439,8 @@ fn cmd_check(
     pr: Option<u64>,
 ) -> Result<Exit, CliError> {
     let loaded = load(common)?;
-    let results = load_results(results)?;
-    let report = check_report(common, &loaded, base, head, &results, pr)?;
+    let results = results.map(load_results).transpose()?;
+    let report = check_report(common, &loaded, base, head, results.as_ref(), pr)?;
     Ok(print_report(&report, common.json, false))
 }
 
@@ -453,7 +452,7 @@ fn check_report(
     loaded: &Loaded,
     base: &str,
     head: &str,
-    results: &BTreeMap<PropertyId, RunResultRecord>,
+    results: Option<&BTreeMap<PropertyId, RunResultRecord>>,
     pr: Option<u64>,
 ) -> Result<Report, CliError> {
     let head_config = loaded.config.candidate();

@@ -14,16 +14,21 @@ use proob_core::affected::affected;
 use proob_core::derive::derive;
 use proob_core::policy::{grace_of, policy};
 use proob_core::preview::preview;
+use proob_core::scope_hash::{ScopeHash, scope_hash};
 use proob_core::types::{
-    Approval, Decl, GateConfig, Governance, Grace, Kind, Known, Measured, Oid, PropertyId, RunResult, Status, Verdict,
+    Approval, BrokenWhy, Decl, DeriveInput, GateConfig, Governance, Grace, Kind, Known, Measured, Oid, PrimaryOutcome,
+    PropertyId, RunResult, Status, Verdict,
 };
-use proob_core::verdict::{governance_verdicts, verdict};
+use proob_core::verdict::{governance_verdicts, positive_exec, verdict};
 use proob_effects::error::{ApiError, EvidenceError, FactsError, GatherError};
 use proob_effects::evidence::{EvidenceQuery, EvidenceSet, retrieve};
 use proob_effects::facts::introduction_if_merged;
-use proob_effects::gather::{Context, PropertyRequest, evidence_expectation, gather, governance_facts, resolve_scope};
+use proob_effects::gather::{
+    Context, PropertyRequest, clone_pairs, evidence_expectation, gather, governance_facts, resolve_scope,
+};
 use proob_facts::config::Config;
 use proob_facts::convert;
+use proob_facts::evidence::{EvidenceKind, OutcomeRecord};
 use proob_facts::github::PullRequest;
 use proob_facts::hex;
 use proob_facts::paths::CONFIG;
@@ -50,7 +55,9 @@ pub struct Inputs<'a> {
 pub struct CheckInputs<'a> {
     pub base: &'a str,
     pub head: &'a str,
-    pub results: &'a BTreeMap<PropertyId, RunResultRecord>,
+    /// What this change's own run left, `None` when there was no run (`proob
+    /// check` without `--results`). Given, it must cover every affected check.
+    pub results: Option<&'a BTreeMap<PropertyId, RunResultRecord>>,
     pub pr: Option<u64>,
     /// `allow_self_signed` of the head's config, which judges the config's
     /// own "if merged now" row.
@@ -224,10 +231,98 @@ struct Derivation<'a> {
     default_head: Oid,
     bindings: Option<&'a Bindings>,
     verified: bool,
+    /// This change's own run is known, so an affected check without a result is missing one.
+    ran: bool,
 }
 
 fn provisional_of(record: Option<&RunResultRecord>, path: &str) -> Result<Option<RunResult>, CliError> {
     record.map(|r| convert::run_result(r).map_err(|e| CliError::invalid(path, format!("results: {e}")))).transpose()
+}
+
+/// What stands for the result of an affected check that left none for this tree: an errored
+/// run, so it blocks exactly where a failing one would (never for a proposal
+/// or a waiver in force) and the policy needs no rule of its own.
+fn no_result(p: &LoadedProperty) -> RunResult {
+    let none = [0; 32];
+    let measured = Measured::Primary(kind_of(p), PrimaryOutcome::Errored);
+    RunResult { property: p.id, content_hash: none, binding_hash: none, scope_hash: none, measured }
+}
+
+/// Whether the result says nothing about this property here: it is of another
+/// kind than the rule, or a pass for other contents of the check or the scope
+/// than this tree has. `derive` drops such a result, which would leave the
+/// property without one and unblocked.
+fn is_no_result(input: &DeriveInput) -> bool {
+    match (input.provisional, input.binding) {
+        (
+            Some(RunResult { measured: Measured::Primary(kind, outcome), scope_hash: ran, binding_hash, .. }),
+            Some(b),
+        ) => {
+            let same = binding_hash == b.binding_hash && ScopeHash::Ok(ran) == scope_hash(clone_pairs(&input.scope));
+            kind != input.kind || positive_exec(kind, outcome) && !same
+        }
+        _ => false,
+    }
+}
+
+/// Names the checks `no_result` stood for that count against their property, and why.
+fn no_result_notes(rows: &[Row]) -> Vec<String> {
+    let errored = |v: &RowVerdict| {
+        matches!(v, RowVerdict::Derived(Derived { verdict: Verdict::Broken(BrokenWhy::RunnerErrored), .. }))
+    };
+    let errored_itself =
+        |r: &Row| matches!(&r.this_pr, Some(rec) if matches!(rec.outcome, OutcomeRecord::Errored { .. }));
+    let (other_kind, own_kind): (Vec<&Row>, Vec<&Row>) =
+        rows.iter().filter(|r| errored(&r.verdict)).partition(|r| other_kind(r).is_some());
+    let (missing, elsewhere): (Vec<&Row>, Vec<&Row>) =
+        own_kind.into_iter().filter(|r| !errored_itself(r)).partition(|r| r.this_pr.is_none());
+    let note = |rows: &[&Row], what: &str, remedy: &str| {
+        let titles: Vec<String> = rows.iter().map(|r| format!("\"{}\"", r.title)).collect();
+        (!titles.is_empty()).then(|| {
+            format!(
+                "{} affected check{} {what}, which counts as a runner error: {}. {remedy}",
+                titles.len(),
+                if titles.len() == 1 { "" } else { "s" },
+                crate::cli::uncovered::listing(&titles)
+            )
+        })
+    };
+    [
+        note(&missing, "left no result", "See the execute job's log, then re-run all jobs."),
+        note(
+            &elsewhere,
+            "passed on other file contents than this pull request has",
+            "A file of the check or of the rule's scope differed where the check ran. Line endings do not count as a difference. \
+             Usual causes: a setup step that regenerates a tracked file, or Git LFS or git-crypt set up in only one of the two jobs. \
+             Commit what the step generates, or set up both jobs alike, then run the gate again.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(other_kind.into_iter().filter_map(other_kind_note))
+    .collect()
+}
+
+/// The kind of this pull request's result, when it is not the rule's.
+fn other_kind(r: &Row) -> Option<&'static str> {
+    let (kind, name) = match r.this_pr.as_ref()?.kind {
+        EvidenceKind::Check => (Kind::Test, "test"),
+        EvidenceKind::Proof => (Kind::Proof, "proof"),
+        EvidenceKind::Model => (Kind::Model, "model"),
+        EvidenceKind::Score => return None,
+    };
+    (kind != r.kind).then_some(name)
+}
+
+/// One note per rule, since each names the line that rule lacks.
+fn other_kind_note(r: &Row) -> Option<String> {
+    let kind = other_kind(r)?;
+    Some(format!(
+        "\"{}\" does not say that its check is a {kind}, so the result counts as none, which is a runner error. \
+         Add the line `kind = \"{kind}\"` to {}. The rule is approved, and that edit needs a new approval: \
+         merge it alone, in a pull request of its own, then update this branch.",
+        r.title, r.path
+    ))
 }
 
 fn grace_for(ctx: &Context<'_>, status: &Status, grace_secs: u64) -> Result<Option<Grace>, CliError> {
@@ -259,7 +354,10 @@ impl Derivation<'_> {
             kind_default: Kind::Test,
             adapter_available: self.bindings.is_some_and(|b| !b.no_adapter.contains(&p.id)),
             binding,
-            provisional: provisional_of(record, &p.path)?,
+            provisional: match record {
+                None if self.ran && affected == Some(true) => Some(no_result(p)),
+                _ => provisional_of(record, &p.path)?,
+            },
             waiver_max_days: self.waiver_max_days,
         };
         match gather(self.ctx, &request, &self.evidence.set(), self.default_head) {
@@ -274,10 +372,15 @@ impl Derivation<'_> {
     fn judge(
         &self,
         p: &LoadedProperty,
-        input: proob_core::types::DeriveInput,
+        input: DeriveInput,
         affected: Option<bool>,
         record: Option<&RunResultRecord>,
     ) -> Result<Row, CliError> {
+        let input = if self.ran && affected == Some(true) && is_no_result(&input) {
+            DeriveInput { provisional: Some(no_result(p)), ..input }
+        } else {
+            input
+        };
         let status = derive(input, self.gate, self.ctx.now);
         let v = verdict(&status, self.g);
         if !self.verified && matches!(v, Verdict::Holds | Verdict::Checked { .. }) {
@@ -519,7 +622,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         Some(_) => affected_set(inp, &changed, inp.candidate.waiver_max_days)?,
         None => BTreeMap::new(),
     };
-    let results = chk.map(|c| c.results);
+    let results = chk.and_then(|c| c.results);
 
     let g = match governance_facts(&ctx0, inp.candidate, GATE_CHECK_NAME) {
         Ok(g) => g,
@@ -555,6 +658,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         default_head,
         bindings: inp.backend.bindings,
         verified: verification.is_verified(),
+        ran: results.is_some(),
     };
     // Affected properties first, so a spent budget lands on the rest.
     let (first, rest): (Vec<&LoadedProperty>, Vec<&LoadedProperty>) =
@@ -565,6 +669,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         rows.push(derivation.derive_row(p, affected, results.and_then(|r| r.get(&p.id)))?);
     }
     rows.sort_by(|a, b| a.path.cmp(&b.path));
+    notes.extend(no_result_notes(&rows));
 
     let (if_merged_now, pull_request) = match (chk, head_sha) {
         (Some(c), Some(head)) => if_merged_rows(inp, &ctx, c, &changed, &head, gate.allow_self_signed, &mut notes)?,

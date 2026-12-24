@@ -184,6 +184,8 @@ jobs:
         # Real verified, score, and proof_failed records on the Kani fixture
         # render Holds and Broken (crates/proob/tests/run.rs).
         run: cargo xtask test -- -p proob --test run real_kani_records_under_a_team_approval_hold_and_a_counterexample_is_broken
+      - name: The gate on a real failed Kani proof (crates/proob/tests/action.rs)
+        run: cargo xtask test -- -p proob --test action real_kani
       - name: The Kani adapter's real checks and scores
         run: cargo xtask test -- -p proob-adapters --test kani
       - name: The build probe of `proob init --kani`
@@ -219,6 +221,8 @@ jobs:
           echo "PROOB_TLA2TOOLS=$jar" >> "$GITHUB_ENV"
       - name: The TLA+ adapter's real checks and scores
         run: cargo xtask test -- -p proob-adapters --test tla
+      - name: The gate on real TLC results (crates/proob/tests/action.rs)
+        run: cargo xtask test -- -p proob --test action real_tlc
       - name: proob doctor finds the pinned TLC
         run: cargo xtask test -- -p proob --test init doctor_after_init_tla
 

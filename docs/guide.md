@@ -72,7 +72,7 @@ Every status uses one of seven words:
 | Checked | as above, but tested rather than proved, strength not yet measured, or self-signed | for a test, nothing; otherwise wait for the nightly run, or get a second reviewer |
 | Not checked | approved, but no check, no adapter, no recent evidence, or GitHub unreachable | bind a check, or wait for the next run; if GitHub was unreachable, re-run |
 | Re-approve | statement, check, config, or workflow changed since approval | review the amendment |
-| Broken | counterexample or failed proof on this pull request, empty scope, or expired waiver | fix the code, or amend the statement |
+| Broken | on this pull request a counterexample, a failed proof, or a check that errored, left no result, passed on other file contents, or is of another kind than the property; an empty scope; or an expired waiver | fix the code or the runner, or amend the statement |
 | Proposed | never approved | review and merge, or reject |
 | Waived until d | approved and failing, with a human waiver and an open issue | track the issue |
 
@@ -164,7 +164,7 @@ proob --shadow <command>    # run any command above against the private copy
 
 On your default branch, we recommend you:
 
-- require the `proob gate` check, and require branches to be up to date or use a merge queue;
+- require the `proob gate` check, and require branches to be up to date before merging (proob does not run in a merge queue yet);
 - require one approving review before merging, so nothing reaches the branch unreviewed;
 - add a `CODEOWNERS` entry for `proob/` and the two proob workflow files.
 
@@ -173,6 +173,18 @@ On your default branch, we recommend you:
 The gate reads its properties from the change's head, so a change that deletes a property file the base declares has no row for it. `proob check` names each such file under **Deleted properties** and blocks (exit 1), with or without GitHub. No flag overrides it: to retire a property, merge its deletion past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change), and let the review of that change be the record.
 
 The gate also blocks (exit 1) when a property the change affects is unverified: GitHub could not be read, because there is no remote or token, it was unreachable or rate-limited, or the run spent its `call_budget`. Without those facts no verdict exists, so the gate cannot say the change is safe, and the headline says `cannot pass: N affected properties unverified`. An unverified property the change does not affect only warns. Re-run the job once GitHub answers; if the budget ran out, raise `call_budget` in `proob/config.toml`. Apart from these two cases, only a Broken property the change affects blocks.
+
+A gate that could not judge is red, never green:
+
+- When the execute job fails, times out or is cancelled, the `proob gate` job still runs and fails, and says which of these happened. Fix the cause and re-run all jobs.
+- A check that should have run for this change and left no result counts as a runner error, so its property reads `Broken`. This does not apply to a property that binds no check, one nobody has approved yet, or one whose approved waiver is in force. A tool missing on the runner was a runner error already.
+- A pass counts only for the file contents the judge job sees. If a file of the check or of the rule's scope differed where the check ran, the pass counts as no result, and a note says so. Line endings do not count as a difference. Usual causes are a setup step in the execute job that regenerates a tracked file, and Git LFS or git-crypt set up in only one of the two jobs. Commit what the step generates, or set up both jobs alike.
+- A result counts only when it is of the property's own kind. A property that names no `kind` is read as a test, so the result of a proof or a model bound to it counts as no result and blocks, whether it passed or failed. A note names the line to add, `kind = "proof"` or `kind = "model"`. That edit needs a new approval: merge it alone, in a pull request of its own, then update the blocked one. `proob validate` finds such properties before the gate does.
+- `proob check` on your machine judges results only when you pass them with `--results`; without it, no check is expected to have run.
+
+The gate runs only on pull requests into the default branch, and again when a pull request's base branch changes. GitHub keeps a check on the commit, so a pass against another branch would still count after a change of base. A pull request into another branch has no `proob gate` check: do not require one there. GitHub also runs the gate when someone edits a pull request's title or description, because one event covers all three.
+
+These rules live in `.github/workflows/proob-gate.yml`, which a new version of the Action does not change. If the `judge` job in yours has no `if: always()`, make the edits under "Edit your gate workflow" in the [changelog](../CHANGELOG.md).
 
 ## proob on itself
 
