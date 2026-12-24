@@ -629,6 +629,49 @@ fn check_blocks_a_head_that_deletes_a_property() {
     assert!(renamed.stdout.contains(&format!("- `{path}`")), "{}", renamed.stdout);
 }
 
+/// Without GitHub no property reaches a verdict, so the gate cannot say pass:
+/// one the change affects blocks, any other warns, and `status` still exits 0.
+#[test]
+fn check_without_github_blocks_an_affected_property_and_warns_on_the_rest() {
+    let repo = TempRepo::new();
+    repo.write("src/lib.rs", "pub fn f() {}\n");
+    repo.write("proob/config.toml", CONFIG_TOML);
+    repo.write(&property_path(PROP_A), &property_toml(PROP_A, "A", &["src/lib.rs"], "test"));
+    repo.commit("adopt proob", NOW - 3 * DAY);
+    repo.branch("docs");
+    repo.write("README.md", "docs only\n");
+    repo.commit("docs only", NOW - 2 * DAY);
+    repo.branch("feature");
+    repo.write("src/lib.rs", "pub fn f() -> u8 { 2 }\n");
+    repo.commit("touch lib", NOW - DAY);
+
+    let text = run(repo.proob().args(["check", "--base", "main", "--head", "feature"]));
+    assert_eq!(text.code, 1, "{}\n{}", text.stdout, text.stderr);
+    assert!(
+        text.stdout.starts_with(
+            "## proob gate: block (1 affected of 1); 1 unverified; cannot pass: 1 affected property unverified [unverified: no GitHub remote"
+        ),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("| Not checked **blocks** | _no GitHub token_ |"), "{}", text.stdout);
+    let report = run(repo.proob().args(["check", "--base", "main", "--head", "feature", "--json"])).json();
+    assert_eq!(report["exit"], 1);
+    assert_eq!(report["properties"][0]["outcome"], "block");
+    assert_eq!(report["properties"][0]["verdict"], Value::Null, "blocking does not invent a verdict");
+    let status = run(repo.proob().args(["status", "--json"]));
+    assert_eq!(status.code, 0, "{}", status.stderr);
+    assert_eq!(status.json()["properties"][0]["outcome"], Value::Null);
+
+    repo.checkout("docs");
+    let unaffected = run(repo.proob().args(["check", "--base", "main", "--head", "docs", "--json"]));
+    assert_eq!(unaffected.code, 0, "{}\n{}", unaffected.stdout, unaffected.stderr);
+    let report = unaffected.json();
+    assert_eq!(report["properties"][0]["outcome"], "warn");
+    let headline = report["headline"].as_str().expect("headline");
+    assert!(headline.starts_with("proob gate: warn (0 affected of 1); 1 unverified ["), "{headline}");
+}
+
 #[test]
 fn check_caps_the_uncovered_line_at_ten_paths() {
     let (repo, fixture) = adopted();

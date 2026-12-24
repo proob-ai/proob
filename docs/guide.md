@@ -21,7 +21,7 @@ The first time a skill runs, the plugin downloads the `proob` binary for your pl
 
 Requirements:
 
-- **GitHub read access**, for a verified status: `gh auth login`, or `GITHUB_TOKEN` in the environment. Without it every status is marked `unverified` and nothing reads `Holds`.
+- **GitHub read access**, for a verified status: `gh auth login`, or `GITHUB_TOKEN` in the environment. Without it every status is marked `unverified`, nothing reads `Holds`, and `proob check` cannot pass (see [Team use](#team-use)).
 - **Python projects:** pytest 9.1.1, Hypothesis 6.169.4, and mutmut 3.8.0 ([`tools/python-tools.txt`](../tools/python-tools.txt)), with your project and its test dependencies. proob uses its own virtual environment, `proob/.cache/python` (gitignored), whenever it exists, so your Python and your `.venv` stay untouched; otherwise it uses `python3` from `PATH`. In a shadow, `proob shadow open` makes that environment and installs the pinned tools and your requirement files into it; elsewhere a missing tool's message gives the command that makes it.
 - **Rust projects:** cargo-nextest 0.9.150 and cargo-mutants 27.1.0. proob looks in its own `~/.proob/tools/rust/bin` before `PATH` (and uses `~/.proob/tools/kani` as `KANI_HOME` when you have not set one), so installing the pinned versions there leaves your own `~/.cargo/bin` and `~/.kani` as they are; a missing tool's message gives that command. For the proof route, the pinned Verus release, which [`tools/get-verus.sh`](../tools/get-verus.sh) fetches, or Kani at the version in [`tools/kani.toml`](../tools/kani.toml).
 - **TLA+ models:** Java 11 or later, and `tla2tools.jar` of the TLA+ release in [`tools/tla.toml`](../tools/tla.toml), named by `PROOB_TLA2TOOLS`.
@@ -70,7 +70,7 @@ Every status uses one of seven words:
 |---|---|---|
 | Holds | approved statement, check, and config; a proof or model verified; check proven able to fail | nothing |
 | Checked | as above, but tested rather than proved, strength not yet measured, or self-signed | for a test, nothing; otherwise wait for the nightly run, or get a second reviewer |
-| Not checked | approved, but no check, no adapter, no recent evidence, or GitHub unreachable | bind a check, or wait for the next run |
+| Not checked | approved, but no check, no adapter, no recent evidence, or GitHub unreachable | bind a check, or wait for the next run; if GitHub was unreachable, re-run |
 | Re-approve | statement, check, config, or workflow changed since approval | review the amendment |
 | Broken | counterexample or failed proof on this pull request, empty scope, or expired waiver | fix the code, or amend the statement |
 | Proposed | never approved | review and merge, or reject |
@@ -171,6 +171,8 @@ On your default branch, we recommend you:
 `/proob:guard` reports which of these are in place.
 
 The gate reads its properties from the change's head, so a change that deletes a property file the base declares has no row for it. `proob check` names each such file under **Deleted properties** and blocks (exit 1), with or without GitHub. No flag overrides it: to retire a property, merge its deletion past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change), and let the review of that change be the record.
+
+The gate also blocks (exit 1) when a property the change affects is unverified: GitHub could not be read, because there is no remote or token, it was unreachable or rate-limited, or the run spent its `call_budget`. Without those facts no verdict exists, so the gate cannot say the change is safe, and the headline says `cannot pass: N affected properties unverified`. An unverified property the change does not affect only warns. Re-run the job once GitHub answers; if the budget ran out, raise `call_budget` in `proob/config.toml`. Apart from these two cases, only a Broken property the change affects blocks.
 
 ## proob on itself
 

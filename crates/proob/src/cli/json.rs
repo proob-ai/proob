@@ -615,7 +615,7 @@ fn row_json(r: &Row) -> RowJ<'_> {
         reason: vocab::row_reason(&r.verdict, Some(r.kind)),
         this_pr: vocab::this_pr(r.this_pr.as_ref()),
         affected: r.affected,
-        outcome: derived.and_then(|d| d.outcome).map(OutcomeJ::from),
+        outcome: r.outcome().map(OutcomeJ::from),
         grace: derived.and_then(|d| d.grace).map(|g| match g {
             Grace::Within => GraceJ::Within,
             Grace::After => GraceJ::After,
