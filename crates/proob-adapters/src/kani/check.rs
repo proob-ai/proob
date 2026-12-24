@@ -1,8 +1,8 @@
 //! `check` for a Kani binding: the one harness through `cargo kani` with
 //! `--exact` and `--sarif`, classified by `proob_facts::parsers::kani`.
 //!
-//! Every run builds under `<target>/proob-kani` (`CARGO_TARGET_DIR` when set,
-//! else `<root>/target`), the adapter's own, with cargo's `CACHEDIR.TAG` and a
+//! Every run builds under `<target>/proob-kani` (`<target>` is the tree's
+//! own, `target::target_base`), the adapter's own, with cargo's `CACHEDIR.TAG` and a
 //! lock held for the run (`verus::check::lock`), so a parallel run cannot
 //! replace the goto binary between the build and CBMC. Kani runs CBMC on
 //! every invocation, so a cached build never replays a verdict and nothing is
@@ -12,7 +12,8 @@ use crate::kani::tools::{Resolution, Toolchain, resolve};
 use crate::kani::{CheckRef, KaniAdapter, parse_check_ref};
 use crate::mutation::room;
 use crate::rust::Features;
-use crate::verus::check::{lock, target_base};
+use crate::target::{build_in, target_base};
+use crate::verus::check::lock;
 use crate::{AdapterError, Binding, Check, CheckOutcome, ProofMeasure, WITNESS_CAP, cap, exit_text};
 use proob_facts::parsers::kani::{Class, classify};
 use proob_spawn::{Output, SpawnError};
@@ -34,15 +35,15 @@ pub fn plan(
     features: &Features,
     timeout: Duration,
 ) -> Command {
-    features
+    let command = features
         .apply(Command::new(cargo_kani, timeout).arg("kani"))
         .opt("-p", &r.package)
         .arg("--tests")
         .opt("--harness", &r.harness)
         .arg("--exact")
         .own("--sarif", sarif)
-        .own("--target-dir", target)
-        .cwd(root)
+        .cwd(root);
+    build_in(command, target)
 }
 
 pub fn run(adapter: &KaniAdapter, repo: &Path, binding: &Binding) -> Result<Check, AdapterError> {

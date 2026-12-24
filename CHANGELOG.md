@@ -10,6 +10,15 @@ version as a comment.
 
 ### Fixed
 
+- Rust and Kani: with one build directory shared by several copies of a
+  repository (`CARGO_TARGET_DIR`, or `build.target-dir` or `build.build-dir` in
+  a cargo config), `proob run check` could run the binary built from another
+  copy and report its verdict, so broken code passed or was "verified", and
+  `proob run score` counted kills the bound test cannot make. Every build
+  proob starts, Verus included, now goes to `proob-<tree>` inside the directory
+  you chose, one per checked tree, and each cargo-mutants copy builds inside
+  itself. The first check after upgrading builds from cold; later ones are
+  incremental. Kani and Verus now follow `build.target-dir` too.
 - The published bug counts no longer include two results that are not clear bugs:
   rich's `chop_cells("\x1f", 1)` returning `[]`, which rich's own tests expect,
   and the hash of attrs' `VersionInfo`, which is now marked disputed. The README
