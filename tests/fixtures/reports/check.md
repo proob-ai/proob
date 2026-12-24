@@ -16,6 +16,8 @@ Inputs: head pr against base main; config from the approved base config; GitHub 
 | `proob/config.toml` | unreviewed: the approval predates the file's last change | re-approve the latest commit |
 | `proob/properties/01J9Z3W1V8Q4K7N2M5R8T1X4H8.toml` | unreviewed: the approval predates the file's last change | re-approve the latest commit |
 
+- note: 1 property not re-checked, because this change touches none of its files: "B is checked". The run after the merge runs every check.
+
 - approvals verified via GitHub reviews: yes
 - default branch requires review: yes
 - proob gate required: yes

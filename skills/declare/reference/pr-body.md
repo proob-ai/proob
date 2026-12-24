@@ -49,7 +49,7 @@ rationale cites is where to look.
 - `.claude/settings.json`: recommends the proob plugin to teammates who open this repository in Claude Code.
 - `.gitignore`: ignores `proob/.cache/`, the local cache of fetched facts and the picture.
 
-The gate takes effect after this pull request merges.
+The gate takes effect after this pull request merges. It then runs the checks whose property's scope or check files a pull request changes; each push to `<default branch>` runs every check.
 
 ### No adapter
 

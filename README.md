@@ -5,9 +5,9 @@
 
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [proob.ai](https://proob.ai)
 
-**Plain-English guarantees for your code: an AI agent proposes them, your team approves them, and machines check them on every pull request.**
+**Plain-English guarantees for your code: an AI agent proposes them, your team approves them, and machines check them as your code changes.**
 
-Every codebase has rules nobody wrote down. A refund never exceeds the charge. A version string parses back to the same version. The next release number is always higher than the last. Tests cover the cases someone remembered. proob writes those rules down as *properties*, one sentence each, and gives each one a check that tries thousands of generated inputs looking for the case that breaks it. From then on, the pull request that breaks a rule is the one that fails.
+Every codebase has rules nobody wrote down. A refund never exceeds the charge. A version string parses back to the same version. The next release number is always higher than the last. Tests cover the cases someone remembered. proob writes those rules down as *properties*, one sentence each, and gives each one a check that tries thousands of generated inputs looking for the case that breaks it. From then on, a pull request that changes the code a rule covers has to pass that rule's check.
 
 ![/proob:try on python-semver in Claude Code: five properties, two fail, one of them the real bug](docs/try.gif)
 
@@ -51,7 +51,7 @@ If you like what it found, the report ends with three steps to keep it:
 
 ## How it works
 
-proob adds one required check and one review habit to the loop you already have. After that, every rule your team agreed on is re-checked on every change, a change that breaks one cannot merge, and new code no rule covers is pointed out, never blocked.
+proob adds one required check and one review habit to the loop you already have. After that, a pull request that changes the files a rule covers re-checks that rule, and cannot merge if the rule breaks. A rule can also break from outside those files, say in a helper they call: the gate names the rules it did not re-check, and the run right after the merge checks every rule. New code no rule covers is pointed out, never blocked.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg">
@@ -64,7 +64,7 @@ proob adds one required check and one review habit to the loop you already have.
 | `/proob:declare` | it proposes properties as plain-English files, in a pull request your team reviews |
 | `/proob:falsify` | it binds each approved property to a property-based test, or to a [Verus](https://github.com/verus-lang/verus) proof in Rust |
 | `/proob:verify` | proob mutates the code to show each check can actually fail |
-| `/proob:guard` | every pull request, every night, every session: which properties still hold |
+| `/proob:guard` | it shows where every property stands, in each session and on each pull request, refreshed after every merge and every night |
 | `/proob:setup` | it installs the tools your checks need on this machine, each step only after you say yes |
 
 Every property gets one status: `Holds`, `Checked`, `Not checked`, `Re-approve`, `Broken`, `Proposed`, or `Waived`. `Holds` means approved by a reviewer other than the author, with fresh evidence from your default branch and a check shown able to fail. `Holds` is reserved for a proof or a model, and a property-based test reaches `Checked (tested)`. A teammate who only reviews needs nothing but GitHub. The [guide](docs/guide.md) covers each skill, the statuses, team setup, and the CLI.
@@ -89,7 +89,7 @@ No.
   - [x] as a formal spec of your design, model-checked with TLC (TLA+); Alloy for a data model is next
   - [x] verification first, with a safe landing: where no verifier can take a rule (an unsupported feature, an unbounded loop, a timeout), the agent binds a property-based test instead, and says so
   - [x] with the verdict telling tested from proved: `Holds` means proved, a test reads `Checked (tested)`
-- [x] **Watch every pull request.** Nothing that breaks an approved rule gets merged
+- [x] **Watch every pull request.** One that changes a rule's files and breaks the rule cannot merge; a break from outside those files shows up right after the merge
 - **Watch for drift between the rules and the code.** A rule never silently stays approved for code it no longer describes
   - [x] a rule or its check that changes must be approved again
   - [x] new code no rule covers is pointed out in the pull request

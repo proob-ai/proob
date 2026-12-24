@@ -701,6 +701,134 @@ fn check_execute_runs_exactly_the_affected_bound_properties() {
     assert_eq!(rows[RB]["affected"], false);
 }
 
+/// The note names only approved properties that have a check, and at most ten;
+/// `--json` carries the same note, and nothing about the verdicts moves.
+#[test]
+fn check_names_the_approved_checks_it_skipped_briefly() {
+    let repo = TempRepo::new();
+    repo.write("src/lib.rs", "pub fn f() {}\n");
+    repo.write("proob/config.toml", CONFIG_TOML);
+    let ids: Vec<String> = (10..24).map(|i| format!("{}{i}", &PROP_A[..24])).collect();
+    for (i, id) in ids.iter().enumerate() {
+        repo.write(&property_path(id), &property_toml(id, &format!("rule {i:02}"), &["src/lib.rs"], "test"));
+    }
+    let c1 = repo.commit("introduce proob (PR #7)", NOW - 2 * DAY);
+    repo.branch("pr");
+    repo.write("src/helper.rs", "pub fn g() {}\n");
+    repo.write(&property_path(PROP_A), &property_toml(PROP_A, "a proposal", &["src/lib.rs"], "test"));
+    let c2 = repo.commit("add a helper and a proposal", NOW - DAY);
+    let paths: Vec<String> = ids.iter().map(|id| property_path(id)).collect();
+    let governed: Vec<&str> = paths.iter().map(String::as_str).chain(["proob/config.toml"]).collect();
+    let mut scenario = ScenarioBuilder::new();
+    scenario
+        .governance(true, true, true, true)
+        .merged_pr(7, ALICE, &c1, &governed)
+        .review(7, 701, BOB, "APPROVED", &c1)
+        .open_pr(8, ALICE, &c2)
+        .pr_commit(8, ALICE, &c2, &[&property_path(PROP_A)], &[&c1]);
+    for path in &governed {
+        scenario.blob(&c1, path, Some(&repo.blob(&c1, path)));
+    }
+    // Every property but the last binds a check; the proposal binds one too.
+    let bindings: serde_json::Map<String, Value> = ids[..13]
+        .iter()
+        .map(String::as_str)
+        .chain([PROP_A])
+        .map(|id| (id.to_string(), json!({ "files": ["tests/props.rs"] })))
+        .collect();
+    let fixture = Fixture::new(&scenario.build(), Some(&bindings));
+    let mut cmd = repo.proob();
+    cmd.env("PROOB_FIXTURE_DIR", fixture.path());
+    cmd.args(["check", "--base", "main", "--head", "pr", "--pr", "8", "--json"]);
+    let out = run(&mut cmd);
+    assert_eq!(out.code, 0, "{}\n{}", out.stdout, out.stderr);
+    let report = out.json();
+    let names: Vec<String> = (0..10).map(|i| format!("\"rule {i:02}\"")).collect();
+    let note = format!(
+        "13 properties not re-checked, because this change touches none of their files: {} and 3 more. The run after the merge runs every check.",
+        names.join(", ")
+    );
+    assert!(report["notes"].as_array().expect("notes").contains(&json!(note)), "{}", report["notes"]);
+}
+
+/// One run of a mode's two jobs, as its workflow makes them; the judge's output.
+fn both_jobs(r: &RustRepo, actions: &Actions, mode: &str) -> Run {
+    let exec = action(actions.apply(&mut r.proob_with_tools()), mode, "execute");
+    assert_eq!(exec.code, 0, "{}\n{}", exec.stdout, exec.stderr);
+    action(actions.apply(&mut r.proob()), mode, "judge")
+}
+
+/// What a pull request does not re-check: an approved rule whose scoped file
+/// calls a helper outside the scope. The pull request that breaks the helper
+/// passes the gate, which names the rule it skipped; the push run after the
+/// merge finds the counterexample, and the rule then reads Broken.
+#[test]
+fn a_helper_broken_outside_the_scope_passes_the_gate_and_the_push_run_reports_it() {
+    let r = RustRepo::new(&[RA]);
+    let c1 = r.repo.rev("HEAD");
+    r.repo.write("src/lib.rs", &format!("{}mod buffer;\n", r.repo.read("src/lib.rs")));
+    r.repo.write("src/buffer.rs", "pub fn copy(v: &[u32]) -> Vec<u32> {\n    v.to_vec()\n}\n");
+    r.repo.write("src/ordering.rs", &r.repo.read("src/ordering.rs").replace("v.to_vec()", "crate::buffer::copy(v)"));
+    let base = r.repo.commit("sort through a helper", NOW - 9 * DAY);
+
+    // bob approved everything the verdict reads in PR #7, and the base's own push run passed.
+    let a = property_path(RA);
+    let governed = [
+        "proob/config.toml",
+        GATE_WORKFLOW,
+        EVIDENCE_WORKFLOW,
+        &a,
+        "tests/props.rs",
+        "tests/common/mod.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+    ];
+    let mut scenario = ScenarioBuilder::new();
+    scenario
+        .governance(true, true, true, true)
+        .merged_pr(7, ALICE, &c1, &governed)
+        .review(7, 701, BOB, "APPROVED", &c1);
+    for path in governed {
+        scenario.blob(&c1, path, Some(&r.repo.blob(&c1, path)));
+    }
+    let evidence = |r: &RustRepo| -> Vec<Value> {
+        let text = r.repo.read("proob/.cache/evidence/evidence.jsonl");
+        text.lines().map(|l| serde_json::from_str(l).expect("evidence")).collect()
+    };
+    r.fixture.write_scenario(&scenario.build());
+    let earlier = Actions::push(&base, 101).var("PROOB_NOW", &(NOW - 2 * DAY).to_string());
+    assert_eq!(both_jobs(&r, &earlier, "evidence").code, 0);
+    scenario.evidence_run(101, &base, "push", "2026-10-26T12:00:00Z", evidence(&r));
+
+    // The pull request changes the helper alone: no check runs, and the gate passes.
+    r.repo.branch("pr");
+    r.repo.write("src/buffer.rs", "pub fn copy(v: &[u32]) -> Vec<u32> {\n    v.iter().skip(1).copied().collect()\n}\n");
+    let head = r.repo.commit("break the helper", NOW - DAY);
+    scenario.open_pr(8, ALICE, &head).pr_commit(8, ALICE, &head, &["src/buffer.rs"], &[&base]);
+    r.fixture.write_scenario(&scenario.build());
+    let gate = both_jobs(&r, &Actions::pull_request(8, &base, &head, 102), "check");
+    assert_eq!(r.manifest()["attempted"], json!([]), "the broken rule's check never ran");
+    assert_eq!(gate.code, 0, "{}\n{}", gate.stdout, gate.stderr);
+    assert!(gate.stdout.starts_with("## proob gate: pass (0 affected of 1); 1 checked\n"), "{}", gate.stdout);
+    let note = "- note: 1 property not re-checked, because this change touches none of its files: \"Sorting preserves length\". The run after the merge runs every check.\n";
+    assert!(gate.stdout.contains(note), "{}", gate.stdout);
+
+    // Merged: the push run checks every rule, and the next status reads Broken.
+    r.repo.checkout("main");
+    r.repo.git(&["merge", "-q", "--ff-only", "pr"]);
+    let push = both_jobs(&r, &Actions::push(&head, 103), "evidence");
+    assert_eq!(push.code, 0, "the run after merge warns and stays green: {}", push.stderr);
+    let warning =
+        format!("::warning title=proob evidence::negative outcome on the default branch: `{RA}` check counterexample");
+    assert!(push.stdout.contains(&warning), "{}", push.stdout);
+    scenario.evidence_run(103, &head, "push", "2026-10-27T12:00:00Z", evidence(&r));
+    r.fixture.write_scenario(&scenario.build());
+    let status = run(r.proob().args(["status", "--json"])).json();
+    let row = &rows_by_id(&status)[RA];
+    assert_eq!(row["verdict"]["word"], "broken", "{row}");
+    assert_eq!(row["verdict"]["why"]["source"], "default_branch", "{row}");
+}
+
 // ---------------------------------------------------------------------------
 // Refusals and the closed environment
 // ---------------------------------------------------------------------------

@@ -19,13 +19,13 @@ pub mod validate;
 pub mod vocab;
 pub mod workspace;
 
-use crate::cli::backend::{Backend, with_backend};
+use crate::cli::backend::{Backend, Bindings, with_backend};
 use crate::cli::error::CliError;
 use crate::cli::pipeline::{CheckInputs, Inputs};
-use crate::cli::report::{Mode, Report};
+use crate::cli::report::{Derived, Mode, Report, Row, RowVerdict};
 use crate::cli::workspace::{ConfigSource, LoadedProperty, Workspace, parse_config_text};
 use clap::{Args, Parser, Subcommand};
-use proob_core::types::PropertyId;
+use proob_core::types::{Decl, PropertyId, Status};
 use proob_effects::git::Repo;
 use proob_facts::config::Config;
 use proob_facts::date::SECS_PER_DAY;
@@ -81,7 +81,7 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         summary: bool,
     },
-    /// Status plus the gate policy over the properties this change affects.
+    /// Status plus the gate policy over the properties this change affects (their scope or check files changed).
     Check {
         /// The base revision (the default branch as the PR will merge into it).
         #[arg(long)]
@@ -493,8 +493,37 @@ fn check_report(
         };
         let uncovered =
             uncovered::for_tree(&loaded.ws.root, changed, &loaded.properties, backend.bindings, &head_config)?;
-        Ok(Report { uncovered: Some(uncovered), deleted, ..report })
+        let notes = report.notes.iter().cloned().chain(skipped_note(&report.rows, backend.bindings)).collect();
+        Ok(Report { uncovered: Some(uncovered), deleted, notes, ..report })
     })?
+}
+
+/// Names the approved properties with a check that this change does not
+/// affect, so the gate did not run them. Information only. One whose approval
+/// could not be read is on the base, so it is named too.
+fn skipped_note(rows: &[Row], bindings: Option<&Bindings>) -> Option<String> {
+    let approved = |v: &RowVerdict| match v {
+        RowVerdict::Derived(Derived { status, .. }) => match status {
+            Status::ScopeEmpty { decl } | Status::Scoped { decl, .. } => !matches!(decl, Decl::Proposed(_)),
+        },
+        RowVerdict::Proposal => false,
+        RowVerdict::Unverified(_) => true,
+    };
+    let bound = |id: &str| ulid::decode(id).is_ok_and(|id| bindings.is_some_and(|b| b.by_id.contains_key(&id)));
+    let titles: Vec<String> = rows
+        .iter()
+        .filter(|r| r.affected == Some(false) && approved(&r.verdict) && bound(&r.id))
+        .map(|r| format!("\"{}\"", r.title))
+        .collect();
+    (!titles.is_empty()).then(|| {
+        format!(
+            "{} propert{} not re-checked, because this change touches none of {} files: {}. The run after the merge runs every check.",
+            titles.len(),
+            if titles.len() == 1 { "y" } else { "ies" },
+            if titles.len() == 1 { "its" } else { "their" },
+            uncovered::listing(&titles)
+        )
+    })
 }
 
 /// The property files `base` has that the head (the loaded tree) does not:
