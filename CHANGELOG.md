@@ -46,6 +46,14 @@ version as a comment.
   now say which approved properties they did not re-check, at most ten by name,
   as a note in the summary and in `--json`. The note changes no verdict or exit
   code, nor which checks run.
+- Windows: `proob run check` works on a Python project. It refused every bound
+  test in a subdirectory, because the adapters wrote the test's path with
+  backslashes; and pytest, started in the `\\?\` form of the project's path,
+  named its results so that proob did not find them. The paths also go into
+  binding hashes, so a hash made on Windows differed from the one made on Linux:
+  every adapter now writes them with forward slashes. Hashes made on Linux and
+  macOS do not change. Rust checks still do not run on Windows, and the guide's
+  limits now say so.
 
 ## v0.2.4 (2026-12-14)
 

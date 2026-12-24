@@ -247,6 +247,27 @@ jobs:
       - run: cargo xtask shim-tests
       - run: cargo xtask hook-tests
 
+  windows:
+    # Not required. The rest of the suite is not run on Windows.
+    name: real Python check (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install the Python adapter's pinned tools
+        run: python -m pip install -r tools/python-tools.txt
+      - name: Names, binding sets and hashes are the ones Linux gets
+        # Not `cargo xtask test`: the pinned install-action has no nextest for Windows.
+        run: cargo test --locked -p proob-adapters --test paths
+      - run: cargo xtask build
+      - name: The built proob passes a correct property and catches a bug
+        shell: bash
+        run: tests/release/smoke.sh target/debug/proob.exe
+
   action-self-test:
     # Not required. Exercises action.yml's download-free path with the binary
     # built from this very commit: `execute` then `judge`, in the mode this

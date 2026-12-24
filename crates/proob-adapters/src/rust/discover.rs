@@ -5,7 +5,7 @@
 use crate::rust::manifest::{CrateKind, CrateRoot, Package, crate_roots, is_verus_verified, packages};
 use crate::rust::scan::{Bound, Kani, ModDecl, scan};
 use crate::rust::{RustAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, Uncovered};
+use crate::{AdapterError, Binding, Location, Uncovered, slashed};
 use proob_core::binding_hash::binding_hash;
 use proob_core::scope_hash::PathDigest;
 use proob_core::types::Kind;
@@ -114,7 +114,7 @@ fn read(path: &Path) -> Result<String, AdapterError> {
 }
 
 fn repo_relative(repo: &Path, abs: &Path) -> PathBuf {
-    abs.strip_prefix(repo).map(Path::to_path_buf).unwrap_or_else(|_| abs.to_path_buf())
+    slashed(abs.strip_prefix(repo).unwrap_or(abs))
 }
 
 /// Breadth-first over `mod` declarations from the crate root.

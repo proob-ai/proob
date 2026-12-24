@@ -46,7 +46,7 @@ pub mod score;
 pub mod tools;
 
 use crate::argv::Checked;
-use crate::{Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed};
+use crate::{Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed, slashed};
 use proob_facts::config::Adapter as AdapterConfig;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -126,7 +126,7 @@ impl TlaAdapter {
 
     /// A root-relative path made repo-relative.
     pub fn repo_relative(&self, under_root: &Path) -> PathBuf {
-        self.root().join(under_root)
+        slashed(&self.root().join(under_root))
     }
 }
 
@@ -141,7 +141,7 @@ pub struct CheckRef {
 
 /// `<module path> <Name>`.
 pub fn check_ref(module: &Path, name: &str) -> String {
-    format!("{} {name}", module.display())
+    format!("{} {name}", slashed(module).display())
 }
 
 pub fn parse_check_ref(text: &str) -> Result<CheckRef, AdapterError> {

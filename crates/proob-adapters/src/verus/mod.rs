@@ -77,7 +77,7 @@ pub mod tools;
 
 use crate::argv::Checked;
 use crate::{
-    Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed, Uncovered,
+    Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed, Uncovered, slashed,
 };
 use proob_facts::config::Adapter as AdapterConfig;
 use std::ffi::OsString;
@@ -176,7 +176,7 @@ impl VerusAdapter {
 
     /// A root-relative path made repo-relative.
     pub fn repo_relative(&self, under_root: &Path) -> PathBuf {
-        self.root().join(under_root)
+        slashed(&self.root().join(under_root))
     }
 }
 

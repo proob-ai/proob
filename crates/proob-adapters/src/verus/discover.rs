@@ -8,7 +8,7 @@ use crate::rust::manifest::{CrateKind, Package, crate_roots, is_verus_verified, 
 use crate::rust::scan as rust_scan;
 use crate::verus::scan::{Bound, scan};
 use crate::verus::{VerusAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, Uncovered};
+use crate::{AdapterError, Binding, Location, Uncovered, slashed};
 use proob_core::types::Kind;
 use proob_facts::ulid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +78,7 @@ pub fn uncovered(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Uncovered>, 
         let reason = format!(
             "`{}` is not a verified crate (no `[package.metadata.verus] verify = true` in {}), so the Verus adapter cannot bind a proof there",
             pkg.name,
-            pkg.rel.join("Cargo.toml").display()
+            slashed(&pkg.rel.join("Cargo.toml")).display()
         );
         for root in crate_roots(&pkg)? {
             for file in walk(repo, &root.file)? {
@@ -124,7 +124,7 @@ fn read(path: &Path) -> Result<String, AdapterError> {
 }
 
 fn repo_relative(repo: &Path, abs: &Path) -> PathBuf {
-    abs.strip_prefix(repo).map(Path::to_path_buf).unwrap_or_else(|_| abs.to_path_buf())
+    slashed(abs.strip_prefix(repo).unwrap_or(abs))
 }
 
 /// The files `cargo verus` verifies: the lib and bin roots and what their
@@ -184,7 +184,7 @@ fn binding_files(
 ) -> Result<Vec<PathBuf>, AdapterError> {
     let root = adapter.root_in(repo);
     let mut files: Vec<PathBuf> = sources.iter().map(|f| f.rel.clone()).collect();
-    files.push(pkg.rel.join("Cargo.toml"));
+    files.push(slashed(&pkg.rel.join("Cargo.toml")));
     if root_manifest.contains_key("workspace") {
         files.push(adapter.repo_relative(Path::new("Cargo.toml")));
     }
@@ -192,7 +192,7 @@ fn binding_files(
     let mut seen: BTreeSet<PathBuf> = BTreeSet::from([pkg.dir.clone()]);
     for dep in verified_path_deps(repo, &root, root_manifest, pkg, &mut seen)? {
         files.extend(verified_sources(repo, &dep)?.into_iter().map(|f| f.rel));
-        files.push(dep.rel.join("Cargo.toml"));
+        files.push(slashed(&dep.rel.join("Cargo.toml")));
     }
     files.sort();
     files.dedup();
