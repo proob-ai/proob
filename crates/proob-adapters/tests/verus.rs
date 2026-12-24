@@ -52,7 +52,7 @@ fn captures() -> PathBuf {
     fixture().join("captures")
 }
 
-/// Every copy builds in one directory under the workspace's target directory.
+/// Builds go under the workspace's target directory, not the fixture's.
 fn adapter() -> VerusAdapter {
     VerusAdapter::at(".").with_tool_env(vec![(
         OsString::from("CARGO_TARGET_DIR"),
@@ -72,8 +72,13 @@ fn paths(list: &[&str]) -> Vec<PathBuf> {
     list.iter().map(PathBuf::from).collect()
 }
 
+/// For a check of a copy: it builds inside the copy, so is deleted with it.
+fn copy_adapter() -> VerusAdapter {
+    VerusAdapter::at(".").with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), OsString::from("target"))])
+}
+
 fn copy_fixture() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
     proob_adapters::verus::score::copy_tree(&fixture(), dir.path()).expect("copy");
     dir
 }
@@ -450,9 +455,7 @@ fn a_second_check_of_an_unchanged_crate_still_reports_a_verdict() {
         return;
     }
     let copy = copy_fixture();
-    let target = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
-    let adapter = VerusAdapter::at(".")
-        .with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), target.path().as_os_str().to_os_string())]);
+    let adapter = copy_adapter();
     let b = adapter.discover(copy.path()).expect("discovery").into_iter().find(|b| b.id == id(A)).expect("bound");
     let first = adapter.check(copy.path(), &b, Budget(1), Seed(1)).expect("check runs");
     assert_eq!(
@@ -462,9 +465,8 @@ fn a_second_check_of_an_unchanged_crate_still_reports_a_verdict() {
         first.outcome
     );
     assert!(
-        target
-            .path()
-            .join(proob_adapters::verus::check::TARGET_SUBDIR)
+        proob_adapters::verus::check::target_dir(copy.path(), adapter.tool_env())
+            .expect("target")
             .join(proob_adapters::verus::check::CACHEDIR_TAG)
             .is_file()
     );
@@ -486,7 +488,7 @@ fn a_bug_in_the_implementation_fails_the_proof_with_diagnostics() {
     edit(copy.path(), "clamp/src/lib.rs", |t| {
         t.replace("    if x < lo {\n        lo\n", "    if x < lo {\n        hi\n")
     });
-    let out = adapter().check(copy.path(), &binding(copy.path(), A), Budget(1), Seed(1)).expect("check runs");
+    let out = copy_adapter().check(copy.path(), &binding(copy.path(), A), Budget(1), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::ProofFailed { diagnostics } => {
             assert!(!diagnostics.is_empty());
@@ -497,7 +499,7 @@ fn a_bug_in_the_implementation_fails_the_proof_with_diagnostics() {
     }
     // The weak item is still fine: a failed crate fails every property in it,
     // because any proof in the crate may rest on the broken one.
-    let weak = adapter().check(copy.path(), &binding(copy.path(), B), Budget(1), Seed(1)).expect("check runs");
+    let weak = copy_adapter().check(copy.path(), &binding(copy.path(), B), Budget(1), Seed(1)).expect("check runs");
     assert!(matches!(weak.outcome, CheckOutcome::ProofFailed { .. }), "{:?}", weak.outcome);
 }
 
@@ -510,7 +512,7 @@ fn a_type_error_is_errored_not_a_failed_proof() {
     edit(copy.path(), "clamp/src/lib.rs", |t| {
         t.replace("    if a < b {\n        a\n", "    let _bad: u8 = a;\n    if a < b {\n        a\n")
     });
-    let out = adapter().check(copy.path(), &binding(copy.path(), B), Budget(1), Seed(1)).expect("check runs");
+    let out = copy_adapter().check(copy.path(), &binding(copy.path(), B), Budget(1), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::Errored { reason } => assert!(reason.contains("mismatched types"), "{reason}"),
         other => panic!("{other:?}"),

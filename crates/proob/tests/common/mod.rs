@@ -113,12 +113,16 @@ pub fn run(cmd: &mut Command) -> Run {
 pub struct TempRepo {
     pub dir: TempDir,
     pub gh_config: TempDir,
+    /// Where a test points `CARGO_TARGET_DIR`; proob builds each tree on its
+    /// own, so a directory outliving the repository would never be reused.
+    pub build: TempDir,
 }
 
 impl TempRepo {
     pub fn new() -> TempRepo {
         let dir = tempfile::tempdir().expect("tempdir");
-        let repo = TempRepo { dir, gh_config: empty_gh_config() };
+        let build = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let repo = TempRepo { dir, gh_config: empty_gh_config(), build };
         repo.git(&["init", "-q", "-b", "main", "."]);
         repo.git(&["config", "user.name", "Alice"]);
         repo.git(&["config", "user.email", "alice@example.com"]);

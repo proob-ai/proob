@@ -305,7 +305,8 @@ impl World {
         let mut cmd = self.proob(&execute.dir)?;
         cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("RUSTUP_TOOLCHAIN", self.ctx.toolchain()?)
-            .env("CARGO_TARGET_DIR", self.ctx.rust_target());
+            // Inside the checkout: proob shares no build between checkouts.
+            .env("CARGO_TARGET_DIR", "target");
         let exec =
             run(event.apply(&mut cmd, &env, run_id)?.args(["action", "--mode", event.mode, "--job", "execute"]))?;
         if exec.code != 0 {

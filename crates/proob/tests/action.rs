@@ -557,11 +557,11 @@ impl RustRepo {
         cmd
     }
 
-    /// The binary with the real PATH and a shared build directory: what an execute job gets.
+    /// The binary with the real PATH and a build directory: what an execute job gets.
     fn proob_with_tools(&self) -> Command {
         let mut cmd = self.proob();
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
-        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/rust-repo"));
+        cmd.env("CARGO_TARGET_DIR", self.repo.build.path());
         cmd
     }
 

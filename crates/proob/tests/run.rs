@@ -55,9 +55,7 @@ impl RustRepo {
         // Tool processes need the real PATH; the sandbox PATH holds only git.
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
         cmd.env("PROOB_FIXTURE_DIR", self.fixture.path());
-        // Share one build directory across copies, so each run
-        // compiles proptest at most once per machine.
-        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/rust-repo"));
+        cmd.env("CARGO_TARGET_DIR", self.repo.build.path());
         cmd
     }
 }
@@ -205,7 +203,7 @@ impl VerusRepo {
         cmd.env("PROOB_FIXTURE_DIR", self.fixture.path());
         // Share one build directory across copies, so each run
         // builds vstd under Verus at most once per machine.
-        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/verus-crate"));
+        cmd.env("CARGO_TARGET_DIR", self.repo.build.path());
         cmd
     }
 }
@@ -505,8 +503,7 @@ fn real_kani_records_under_a_team_approval_hold_and_a_counterexample_is_broken()
         // cargo-kani comes from the real PATH, its bundle from HOME or KANI_HOME.
         cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
         cmd.env("PROOB_FIXTURE_DIR", fixture.path());
-        // Share one build directory, so the copy builds under Kani once per machine.
-        cmd.env("CARGO_TARGET_DIR", concat!(env!("CARGO_TARGET_TMPDIR"), "/kani-crate"));
+        cmd.env("CARGO_TARGET_DIR", repo.build.path());
         cmd
     };
 
@@ -617,4 +614,97 @@ fn run_check_on_a_holding_model_records_no_violation() {
     let record = out.json();
     assert_eq!(record["kind"], "model", "{record}");
     assert_eq!(record["outcome"]["result"], "no_violation", "{record}");
+}
+
+// ---------------------------------------------------------------------------
+// Two copies of one repository, and a build directory the user shares
+// ---------------------------------------------------------------------------
+
+const TWIN: &str = "pub fn double(x: i64) -> i64 {\n    x * 2\n}\npub fn far(x: i64) -> i64 {\n    x * 3 + 1\n}\npub fn away(x: i64) -> i64 {\n    x * 5 + 7\n}\n";
+const TWIN_TEST: &str = "#[test]\nfn doubles() {\n    assert_eq!(twin::double(3), 6);\n}\n";
+const TWIN_HARNESS: &str = "#[cfg(kani)]\nmod proofs {\n    // proob:ID\n    #[kani::proof]\n    fn doubles() {\n        let x: i64 = kani::any();\n        kani::assume(-9 < x && x < 9);\n        assert!(super::double(x) == x + x);\n    }\n}\n";
+
+/// A crate with no dependencies whose one property holds of `lib`'s `x * 2`.
+fn twin(lib: &str, kani: bool) -> TempRepo {
+    let repo = TempRepo::new();
+    let fixture = |rel: &str| std::fs::read_to_string(fixture_dir().join(rel)).expect("fixture");
+    let (config, property) = (fixture("proob/config.toml"), fixture(&format!("proob/properties/{A}.toml")));
+    let property = property.replace("src/ordering.rs", "src/lib.rs");
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"twin\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n[lints.rust]\nunexpected_cfgs = \"allow\"\n",
+    );
+    repo.write("Cargo.lock", "version = 4\n\n[[package]]\nname = \"twin\"\nversion = \"0.1.0\"\n");
+    if kani {
+        repo.write("src/lib.rs", &format!("{lib}{}", TWIN_HARNESS.replace("ID", A)));
+        let config = config.replace("\"rust\"", "\"kani\"").replace("\"nextest\"", "\"kani\"");
+        repo.write("proob/config.toml", &config);
+        repo.write(&format!("proob/properties/{A}.toml"), &property.replace("\"test\"", "\"proof\""));
+    } else {
+        repo.write("src/lib.rs", lib);
+        repo.write("tests/props.rs", &format!("// proob:{A}\n{TWIN_TEST}"));
+        repo.write("proob/config.toml", &config);
+        repo.write(&format!("proob/properties/{A}.toml"), &property);
+    }
+    repo.commit("twin", NOW - DAY);
+    repo
+}
+
+/// proob in `repo` with cargo itself first on `PATH` and no target directory
+/// inherited from the `cargo test` running this.
+fn proob_in(repo: &TempRepo) -> std::process::Command {
+    let cargo = PathBuf::from(std::env::var_os("CARGO").expect("CARGO"));
+    let path = std::env::var_os("PATH").expect("PATH");
+    let dirs = std::iter::once(cargo.parent().expect("a dir").to_path_buf()).chain(std::env::split_paths(&path));
+    let mut cmd = repo.proob();
+    cmd.env("PATH", std::env::join_paths(dirs).expect("PATH")).env_remove("CARGO_TARGET_DIR");
+    cmd
+}
+
+/// Both trees are older than the first build, so to cargo the second is fresh.
+#[test]
+fn a_build_directory_the_user_shares_never_lends_one_copys_verdict_to_another() {
+    for shared_by in ["CARGO_TARGET_DIR", "target-dir", "build-dir"] {
+        let (good, bad) = (twin(TWIN, false), twin(&TWIN.replace("x * 2", "x * 2 + 1"), false));
+        let shared = good.build.path();
+        let cargo_home = tempfile::tempdir().expect("tempdir");
+        let config = format!("[build]\n{shared_by} = {:?}\n", shared.display().to_string());
+        let check = |repo: &TempRepo| {
+            let mut cmd = proob_in(repo);
+            if shared_by == "CARGO_TARGET_DIR" {
+                cmd.env(shared_by, shared);
+            } else {
+                std::fs::write(cargo_home.path().join("config.toml"), &config).expect("write");
+                cmd.env("CARGO_HOME", cargo_home.path());
+            }
+            run(cmd.args(["run", "check", A]))
+        };
+        let (first, second, again) = (check(&good), check(&bad), check(&good));
+        assert_eq!(first.code, 0, "{shared_by}: {}{}", first.stdout, first.stderr);
+        assert_eq!(second.code, 1, "{shared_by}: the broken copy is judged on its own code: {}", second.stdout);
+        assert_eq!(again.code, 0, "{shared_by}: {}{}", again.stdout, again.stderr);
+    }
+}
+
+/// Only `double`'s five mutants are within the bound test's reach; jobs that
+/// build in one directory run each other's binaries and count more.
+#[test]
+fn a_shared_build_directory_never_counts_a_kill_the_bound_test_cannot_make() {
+    let repo = twin(TWIN, false);
+    let out = run(proob_in(&repo).env("CARGO_TARGET_DIR", repo.build.path()).args(["run", "score", A, "--json"]));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json()["outcome"]["killed"], 5, "{}", out.stdout);
+}
+
+#[test]
+fn a_shared_build_directory_never_lends_one_copys_proof_to_another() {
+    let (good, bad) = (twin(TWIN, true), twin(&TWIN.replace("x * 2", "x * 2 + 1"), true));
+    let check = |repo: &TempRepo| {
+        run(proob_in(repo).env("CARGO_TARGET_DIR", good.build.path()).args(["run", "check", A, "--json"]))
+    };
+    if verified_or_skipped(&check(&good), "Kani").is_none() {
+        return;
+    }
+    let second = check(&bad);
+    assert_eq!(second.json()["outcome"]["result"], "proof_failed", "{}{}", second.stdout, second.stderr);
 }
