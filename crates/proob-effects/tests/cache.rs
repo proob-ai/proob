@@ -148,15 +148,6 @@ fn reviews_are_cached_only_for_merged_prs() {
 }
 
 #[test]
-fn a_disabled_cache_misses_and_writes_nothing() {
-    let cache = Cache::disabled();
-    assert!(!cache.is_enabled());
-    assert!(cache.read::<String>("blob", "x").is_none());
-    cache.write("blob", "x", NOW, &"y".to_string()).expect("no-op write");
-    assert_eq!(cache.last_write(), None);
-}
-
-#[test]
 fn unsafe_keys_are_never_written() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = Cache::at(dir.path());

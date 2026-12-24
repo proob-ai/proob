@@ -18,8 +18,11 @@
 //! Binding sets otherwise come from the adapter registry (`cli::adapters`),
 //! run by the command before the backend is built and handed in here.
 //!
-//! The cache lives under `proob/.cache/facts` and is disabled in GitHub
-//! Actions, so a judge job starts from nothing on disk.
+//! The cache lives under `proob/.cache/facts`. In GitHub Actions that directory
+//! is neither read nor written, since a pull request or an artifact could have
+//! filled it: the cache is a new, empty temporary directory with a random name
+//! that only this user can open, removed when the run ends. So a judge job
+//! starts from nothing on disk, and still asks GitHub each question once.
 use crate::cli::error::CliError;
 use crate::cli::workspace::Workspace;
 use proob_core::types::{PropertyId, Secs};
@@ -91,7 +94,10 @@ pub fn with_backend<R>(
         let backend = Backend { api: &api, repo: &repo, source: Source::Fixture, budget: &budget, bindings };
         return Ok(f(&backend));
     }
-    let cache = if in_actions() { Cache::disabled() } else { Cache::in_repo(&ws.root) };
+    let for_this_run = in_actions().then(tempfile::tempdir).transpose().map_err(|e| {
+        CliError::failed(format!("cannot create a temporary directory for what this run asks GitHub: {e}"))
+    })?;
+    let cache = for_this_run.as_ref().map_or_else(|| Cache::in_repo(&ws.root), |dir| Cache::at(dir.path()));
     let cache_age = cache.age(ws.now);
     match live_client(&repo, &budget)? {
         Ok(client) => {
