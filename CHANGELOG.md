@@ -8,6 +8,15 @@ version as a comment.
 
 ## Unreleased
 
+### Changed
+
+- `/proob:declare` proposes what looks broken first. Up to two of its proposals
+  are now rules the code already seems to break, each with the input and the
+  result it gives. Before, such a rule could fall off the list when five others
+  ranked higher, without being mentioned. Expect more failing checks on the
+  first day; when a document, an example or a test shows the behaviour, the
+  proposal names the place, so you can reject it if it is intended.
+
 ## v0.2.6 (2026-12-25)
 
 Upgrade from v0.2.5 if you rely on the gate with Kani or Verus: it can pass

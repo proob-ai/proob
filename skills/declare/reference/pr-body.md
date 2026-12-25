@@ -66,6 +66,7 @@ proob has no adapter for this repository's language, so each property above will
 ### Not proposed
 
 - <statement left out> — same as `<ULID>` | deleted from `<default branch>` | rejected on #<PR>
+- <statement of a doubt the cap held back>: the code seems to break it, <input> gives <result> (`path:line`)
 - rejected statements could not be checked: `gh` <missing | unauthenticated | offline> (drop this line when gh worked)
 
 ### Supersedes
