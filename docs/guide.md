@@ -27,6 +27,8 @@ Requirements:
 - **Go projects:** Go, and [rapid](https://pgregory.net/rapid) v1.3.0 or later in the project's `go.mod`; an older rapid ignores the count and the seed proob gives it. proob runs the `go` on your `PATH` with your own settings and caches. A `toolchain` line in `go.mod` can make Go download that version, in `proob doctor` too, as any `go` command there does.
 - **TLA+ models:** Java 11 or later, and `tla2tools.jar` of the TLA+ release in [`tools/tla.toml`](../tools/tla.toml), named by `PROOB_TLA2TOOLS`.
 
+A check runs your test with every variable of your shell, API keys included, in every language: a test that would send an email or charge a card can really do it, so clear such keys in the test or run the check without them.
+
 `proob doctor` reports, for each adapter `proob/config.toml` lists, whether this machine has its tools at the versions proob accepts, and the exact command for anything missing; it installs nothing. `/proob:setup` runs it and installs what is missing, one step at a time, each only after you say yes. The workflows `proob init` writes install their own pinned tools in CI.
 
 ## Usage
