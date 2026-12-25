@@ -2,10 +2,10 @@
 //! function each one sits above.
 //!
 //! `mask` blanks strings, runes and comments, keeping the `//` of a line
-//! comment, so a token inside a block comment or a raw string is not one. A
-//! token is a comment-only line `// proob:<text>`; it binds the `func` that
-//! follows with only blank lines and comments between, none of which declares
-//! another test.
+//! comment and the closing quote of a literal, so a token inside a block
+//! comment or a raw string is not one. A token is a comment-only line
+//! `// proob:<text>`; it binds the `func` that follows with only blank lines
+//! and comments between, none of which declares another test.
 use crate::go::rapid::MODULE;
 use crate::{TokenProblem, commented_out, declaration};
 use proob_facts::ulid;
@@ -96,12 +96,13 @@ fn test_name(line: &str) -> Result<String, TokenProblem> {
     }
 }
 
-fn word(text: &str) -> String {
+pub(super) fn word(text: &str) -> String {
     text.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
 }
 
 /// The text with strings, runes and comments replaced by spaces; newlines are
-/// kept so lines align, and a line comment keeps its `//`.
+/// kept so lines align, a line comment keeps its `//`, and a literal ends in
+/// its closing quote, so it still reads as an operand.
 pub(crate) fn mask(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -121,6 +122,9 @@ pub(crate) fn mask(text: &str) -> String {
         };
         out.push_str(keep);
         out.extend(rest[keep.len()..end].chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
+        if keep.is_empty() && c != '/' {
+            out.push(c);
+        }
         rest = &rest[end..];
     }
     out

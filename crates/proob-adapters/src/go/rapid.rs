@@ -15,6 +15,10 @@ pub const FAILFILE: &str = "RAPID_FAILFILE";
 const DRAW: &str = "draw ";
 const FLAKY: &str = "flaky test, can not reproduce a failure";
 const STARVED: &str = "only generated ";
+/// How far `testing` indents a logged line; its further lines go twice as far.
+const INDENT: &str = "    ";
+const FURTHER: &str = "        ";
+const LEFT_OUT: &str = "what the program itself printed is left out";
 const REPRODUCE: &str = "To reproduce, specify";
 const OUTPUT: &str = "Failed test output:";
 /// The labels of a testify report.
@@ -39,11 +43,6 @@ pub fn ask(cases: Cases, seed: Seed, inherited: Option<&str>) -> Ask {
     };
     // rapid reads 0 as "a random seed".
     Ask { checks, seed: Seed(seed.0.max(1)), least }
-}
-
-/// What a line `testing` prefixed with its place (`x_test.go:11: `) says.
-fn logged(line: &str) -> Option<&str> {
-    after_place(line, ": ")
 }
 
 fn after_place<'a>(line: &'a str, separator: &str) -> Option<&'a str> {
@@ -103,10 +102,39 @@ fn headline(said: &str) -> Option<&str> {
     rest.split_once(" tests: ").map(|(_, why)| why)
 }
 
+/// A line `testing` logged, from its place on (`x_test.go:11: big`), and what it
+/// says after the place. Behind text the program printed without a newline, only
+/// a test file is a place: `INFO    store.go:3: …` is some logger's line.
+fn logged(line: &str) -> Option<(&str, &str)> {
+    line.match_indices(".go:").find_map(|(at, _)| {
+        let start = line[..at].rfind(' ')? + 1;
+        let number = &line[at + ".go:".len()..];
+        let text = number.trim_start_matches(|c: char| c.is_ascii_digit());
+        let placed = start < at && text.len() < number.len() && line[..start].ends_with(INDENT);
+        let known = start == INDENT.len() || line[..at].ends_with("_test");
+        (placed && known).then_some((&line[start..], text.strip_prefix(": ")?))
+    })
+}
+
+/// The lines `testing` printed for the test, each as [`logged`] reads it, and
+/// whether others were left out: what the code under test wrote to stdout or
+/// stderr can bury the example and hold private data.
+// shortcut: a program's line that looks like a logged one, or like the next line of the one just before it, is kept.
+fn own_lines<'a>(lines: &[&'a str]) -> (Vec<(&'a str, &'a str)>, bool) {
+    let (mut kept, mut inside, mut left_out) = (Vec::new(), false, false);
+    for &line in lines {
+        let own = if inside && line.starts_with(FURTHER) { Some((line, line)) } else { logged(line) };
+        inside = own.is_some();
+        left_out |= own.is_none() && !line.trim().is_empty() && !is_status(line);
+        kept.extend(own);
+    }
+    (kept, left_out)
+}
+
 /// The witness of a failed test: for rapid, the shrunk draws and what the test
 /// logged for them (`lo = 18, names = []string{"", ""}; lo too big: 18`), then
 /// a warning when the seed does not replay it; for any other failure, what it
-/// printed. A panic adds its first frame under `repo`.
+/// logged. A panic adds its first frame under `repo`.
 pub fn witness_text(printed: &str, seed: Seed, repo: &Path) -> String {
     let mut lines = printed.lines().skip_while(|l| said(l).and_then(headline).is_none());
     let Some(first) = lines.next().and_then(said) else { return plain_text(printed, repo) };
@@ -118,9 +146,10 @@ pub fn witness_text(printed: &str, seed: Seed, repo: &Path) -> String {
         .filter_map(|l| said(l)?.strip_prefix(DRAW)?.split_once(": "))
         .map(|(name, value)| format!("{name} = {value}"))
         .collect();
-    let own = readable(output.iter().filter(|l| said(l).is_none()).map(|l| logged(l).unwrap_or(l)));
+    let (own, left_out) = own_lines(&output);
+    let own = readable(own.into_iter().filter(|(line, _)| said(line).is_none()).map(|(_, text)| text));
     let reason = || {
-        let more = rest.iter().copied().take_while(|l| !l.trim().starts_with(REPRODUCE));
+        let more = rest.iter().copied().take_while(|l| l.starts_with(FURTHER) && !l.trim().starts_with(REPRODUCE));
         readable(headline(first).into_iter().chain(more))
     };
     let why = match first.starts_with("panic") {
@@ -129,10 +158,14 @@ pub fn witness_text(printed: &str, seed: Seed, repo: &Path) -> String {
         false => String::new(),
     };
     let example = [draws.join(", "), own, why].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
-    match rest.iter().find(|l| l.trim().starts_with(REPRODUCE)).and_then(|l| no_replay(l, seed)) {
-        Some(warning) => format!("{example} ({warning})"),
-        None => example,
-    }
+    let warning = rest.iter().find(|l| l.trim().starts_with(REPRODUCE)).and_then(|l| no_replay(l, seed));
+    noted(example, left_out, warning)
+}
+
+/// `text`, then in brackets what a reader must know of it.
+fn noted(text: String, left_out: bool, warning: Option<String>) -> String {
+    let notes: Vec<String> = warning.into_iter().chain(left_out.then(|| LEFT_OUT.to_string())).collect();
+    if notes.is_empty() { text } else { format!("{text} ({})", notes.join("; ")) }
 }
 
 /// A line `go test` prints about a test: `=== RUN   TestX`, `--- FAIL: TestX (0.00s)`.
@@ -203,12 +236,25 @@ fn no_replay(line: &str, sent: Seed) -> Option<String> {
 
 fn plain_text(printed: &str, repo: &Path) -> String {
     let lines: Vec<&str> = printed.lines().collect();
-    let end = lines.iter().position(|l| l.starts_with("goroutine ")).unwrap_or(lines.len());
-    let text = readable(lines[..end].iter().copied().filter(|l| !is_status(l)));
-    match lines[..end].iter().any(|l| l.starts_with("panic: ")) {
-        true => at(&text, &lines[end..], repo),
-        false => text,
-    }
+    let (before, crash) = lines.split_at(crash(&lines).unwrap_or(lines.len()));
+    let (own, left_out) = own_lines(before);
+    let end = crash.iter().position(|l| is_goroutine(l)).unwrap_or(crash.len());
+    let text = readable(own.into_iter().map(|(line, _)| line).chain(crash[..end].iter().copied()));
+    let why = if text.is_empty() { "the test failed and logged no reason" } else { &text };
+    noted(at(why, &crash[end..], repo), left_out, None)
+}
+
+/// Where the panic that ended the test starts. One the program caught and
+/// printed has the test's own `--- FAIL` line after it, not before.
+fn crash(lines: &[&str]) -> Option<usize> {
+    let start = lines.iter().rposition(|l| l.starts_with("panic: "))?;
+    let after = &lines[start..];
+    (after.iter().any(|l| is_goroutine(l)) && !after.iter().any(|l| is_status(l))).then_some(start)
+}
+
+/// The line that opens a stack trace: `goroutine 19 [running]:`.
+fn is_goroutine(line: &str) -> bool {
+    line.starts_with("goroutine ") && line.ends_with("]:")
 }
 
 #[cfg(test)]
@@ -315,6 +361,47 @@ mod tests {
             witness_text(&captured("setup-panic.txt"), Seed(42)),
             "panic: setup: no database [recovered, repanicked] at x_test.go:57"
         );
+    }
+
+    #[test]
+    fn what_the_program_printed_is_left_out() {
+        const NOISE: &str = "2026/12/25 15:53:27 [STORAGE] key=s3cret\n{\n        \"token\": \"s3cret\"\n}\nstore.go:12: s3cret\nINFO    store.go:12: s3cret\n";
+        let noisy = |text: &str| {
+            let noisy = text.replace("    ev_test.go:17", &format!("{NOISE}    ev_test.go:17")).replace(
+                "    ev_test.go:19: lo too big: 18\n",
+                &format!(
+                    "s3cret    ev_test.go:19: lo too big: 18\n        by  8\n        \n        ev.go:3: far\n{NOISE}"
+                ),
+            );
+            assert!(noisy.matches("s3cret").count() > 8, "{noisy}");
+            witness_text(&noisy, Seed(42))
+        };
+        assert_eq!(
+            noisy(FAILED),
+            "lo = 18, names = []string{\"\", \"\"}; lo too big: 18; by  8; ev.go:3: far (what the program itself printed is left out)"
+        );
+        assert!(
+            noisy(&FAILED.replace("seed=42", "seed=79"))
+                .ends_with("find it again; what the program itself printed is left out)")
+        );
+
+        let plain = |own: &str, end: &str| {
+            witness_text(&format!("=== RUN   TestE\n{NOISE}{own}{NOISE}s3cret--- FAIL: TestE (0.00s)\n{end}"), Seed(1))
+        };
+        let note = "(what the program itself printed is left out)";
+        assert_eq!(plain("    x_test.go:23: plain\n        more\n", ""), format!("x_test.go:23: plain; more {note}"));
+        assert_eq!(plain("", ""), format!("the test failed and logged no reason {note}"));
+        assert_eq!(
+            witness_text("=== RUN   TestE\n--- FAIL: TestE (0.00s)\n", Seed(1)),
+            "the test failed and logged no reason"
+        );
+        let trace = "\ngoroutine 7 [running]:\np.TestE()\n\t/repo/x_test.go:9 +0x74\n";
+        assert_eq!(
+            plain("", &format!("--- FAIL: TestE (0.00s)\npanic: one\n\tpanic: two\n{trace}")),
+            format!("panic: one; panic: two at x_test.go:9 {note}")
+        );
+        let caught = format!("panic: s3cret\n{trace}goroutine pool ready\n    x_test.go:23: plain\n");
+        assert_eq!(plain(&caught, "--- FAIL: TestE (0.00s)\n"), format!("x_test.go:23: plain {note}"));
     }
 
     #[test]

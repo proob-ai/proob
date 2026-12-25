@@ -11,6 +11,7 @@
 //! A changed path is uncovered when all of these hold:
 //! - it still exists (a deletion adds no behaviour; a rename counts by its new path);
 //! - its extension belongs to a language some configured adapter handles;
+//! - it is not a Go test file (`_test.go`), which `go build` never compiles;
 //! - no property's scope glob matches it, and it is in no binding set;
 //! - it is not under `proob/`, `.github/`, `tests/fixtures/`, or `examples/`,
 //!   and no `uncovered_ignore` glob matches it.
@@ -64,7 +65,11 @@ fn is_ignored(path: &str, c: &Coverage<'_>) -> bool {
 }
 
 fn is_uncovered(path: &str, c: &Coverage<'_>) -> bool {
-    is_source(path, &c.extensions) && !c.scopes.is_match(path) && !c.bindings.contains(path) && !is_ignored(path, c)
+    is_source(path, &c.extensions)
+        && !path.ends_with("_test.go")
+        && !c.scopes.is_match(path)
+        && !c.bindings.contains(path)
+        && !is_ignored(path, c)
 }
 
 /// The uncovered paths among `changes`, sorted and distinct.
@@ -194,6 +199,19 @@ mod tests {
             ignore: &i,
         };
         assert!(uncovered(&changes, &tla).is_empty(), "a TLA+ adapter lists only .tla files");
+    }
+
+    #[test]
+    fn a_go_test_file_is_no_new_code() {
+        let (s, i) = (set(&[]), set(&[]));
+        let go = Coverage {
+            extensions: extensions_of(Language::Go).iter().copied().collect(),
+            scopes: &s,
+            bindings: BTreeSet::new(),
+            ignore: &i,
+        };
+        let changes = present(&["api/orders.go", "api/orders_test.go", "api/contest.go"]);
+        assert_eq!(uncovered(&changes, &go), vec!["api/contest.go", "api/orders.go"]);
     }
 
     #[test]

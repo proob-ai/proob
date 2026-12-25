@@ -27,6 +27,8 @@ Requirements:
 - **Go projects:** Go, and [rapid](https://pgregory.net/rapid) v1.3.0 or later in the project's `go.mod`; an older rapid ignores the count and the seed proob gives it. proob runs the `go` on your `PATH` with your own settings and caches. A `toolchain` line in `go.mod` can make Go download that version, in `proob doctor` too, as any `go` command there does.
 - **TLA+ models:** Java 11 or later, and `tla2tools.jar` of the TLA+ release in [`tools/tla.toml`](../tools/tla.toml), named by `PROOB_TLA2TOOLS`.
 
+A check runs your test with every variable of your shell, API keys included, in every language: a test that would send an email or charge a card can really do it, so clear such keys in the test or run the check without them.
+
 `proob doctor` reports, for each adapter `proob/config.toml` lists, whether this machine has its tools at the versions proob accepts, and the exact command for anything missing; it installs nothing. `/proob:setup` runs it and installs what is missing, one step at a time, each only after you say yes. The workflows `proob init` writes install their own pinned tools in CI.
 
 ## Usage
@@ -87,7 +89,7 @@ Run `/proob:declare` on the branch where you build the feature. It works out wha
 - If your change breaks an existing property because the requirement itself changed, it writes a replacement property and says which one it supersedes. The reviewer approves the new one. Deleting the old file is a separate change the gate blocks; merge it the way your branch rules allow any other blocked change (see [Team use](#team-use)). If the code is wrong instead, it says so and proposes nothing.
 - Given text, an issue number, or a URL, as in `/proob:declare refunds never exceed the original charge`, it proposes properties for that requirement.
 
-You do not have to remember to run it. When a pull request adds code that no property covers, the proob gate check lists it under "New code without a property" and suggests `/proob:declare`; it never blocks. The session line says the same while you work. To leave paths out of that list, add globs to `uncovered_ignore` in `proob/config.toml`.
+You do not have to remember to run it. When a pull request adds code that no property covers, the proob gate check lists it under "New code without a property" and suggests `/proob:declare`; it never blocks. Go test files (`_test.go`) are not listed. The session line says the same while you work. To leave paths out of that list, add globs to `uncovered_ignore` in `proob/config.toml`.
 
 ### Proofs on ordinary Rust (Kani)
 
@@ -276,7 +278,9 @@ For a proof, strength is measured by mutation under proof: proob changes the cod
 - proob does not measure yet whether a Go test can fail, so a Go property reads `Checked (tested, strength pending)` at best, and `/proob:verify` cannot score it.
 - A Go check covers one build: the code for one operating system and processor and one set of build tags. Code in `x_linux.go` is checked only where the check runs on Linux, and code behind a tag only when `GOFLAGS=-tags=<tag>` is set, in the workflows' `execute` job too.
 - A Go property is one top-level test function that uses rapid. testify suites and native fuzzing (`go test -fuzz`) are not supported, and a test that skips one of its subtests counts as not tested.
-- A `TestMain` written to print a false result deceives `go test` itself. Every test file of the directory is part of the check your team approves, so review it there.
+- A `TestMain` written to print a false result deceives `go test` itself. It is part of every check in its directory that your team approves, so review it there.
+- A Go check is made of the file with the labelled test and the other `_test.go` files of its directory that can change what that test does: those that declare a name used in a file already counted, and those that act without being named, such as one with `TestMain`, an `init`, a package-level `var` set by a call, or a method on a type of your code. An edit to any other test file asks for no new approval. Three things can change the test and are not part of the check: files it reads (`testdata`, `//go:embed`), helpers in another package, and what a package does on import when only an uncounted test file imports it by name.
+- A check that ends as `errored` can quote the end of the test runner's raw output, which can hold what your program printed, private data included.
 - The workflows' `execute` job holds no credentials, so a Go project with private modules must vendor them.
 - A Kani proof holds only within its harness's bounds, and Kani cannot run on Windows (see [Proofs on ordinary Rust](#proofs-on-ordinary-rust-kani)).
 - A TLA+ model holds for its spec over the constants in its `.cfg`, not for the code; a change to the modelled code only flags the spec for re-approval (see [Models of a design](#models-of-a-design-tla)). Alloy is not supported yet.
