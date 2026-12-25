@@ -76,8 +76,8 @@ default=${default:-main}
 ```
 
 If `proob/config.toml` is missing, run `"$proob" init` and keep its output.
-`init` finds a project at the repository root by itself. For each Rust or
-Python project the picture lists below the root, add
+`init` finds a project at the repository root by itself. For each Rust,
+Python or Go project the picture lists below the root, add
 `--project <language>:<dir>` (`"$proob" init --project python:services/chatbot`):
 its adapter and its install steps are then written too. When the config or a
 workflow exists and lacks such a project, the same command prints the adapter

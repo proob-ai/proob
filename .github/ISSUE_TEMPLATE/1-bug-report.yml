@@ -32,6 +32,7 @@ body:
         - Rust (proptest, cargo-nextest, cargo-mutants)
         - Rust under Verus
         - Python (Hypothesis, pytest, mutmut)
+        - Go (rapid)
         - None (no adapter for this language)
         - Not language-specific
     validations:

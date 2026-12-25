@@ -9,7 +9,7 @@ allowed-tools: Read Bash
 
 Gets this machine ready to run the checks `proob/config.toml` configures.
 `proob doctor` decides what is missing; this skill installs it, one approved
-step at a time. `$ARGUMENTS` is an optional adapter (`rust`, `python`,
+step at a time. `$ARGUMENTS` is an optional adapter (`rust`, `python`, `go`,
 `kani`, `verus`, `tla`) to limit the work to.
 
 ## Boundaries
@@ -62,6 +62,7 @@ step at a time. `$ARGUMENTS` is an optional adapter (`rust`, `python`,
    | `cargo-nextest is not installed`, `cargo-mutants is not installed` | the `cargo install --locked --root $HOME/.proob/tools/rust … --version …` command in the reason: it installs into proob's own directory, which proob looks in first, and leaves the user's `~/.cargo/bin` as it is | crates.io, built from source; a few minutes each |
    | `python3 was not found` | the user installs Python 3.10 or newer | python.org or the system's package manager |
    | `… is not installed for`, `… is installed but this proob drives …` | the first command in the reason: it makes proob's own environment `proob/.cache/python` (gitignored) and installs the pins and the project into it, never into the user's Python or `.venv`; then install the project's test dependencies with that environment's pip (from the dev group or test extra its pyproject.toml names) | PyPI; a few MB for the pins, more for the project's dependencies |
+   | `go was not found` | the user installs Go | https://go.dev/doc/install or the system's package manager; about 250 MB |
    | `the Kani toolchain was not found`, `cargo-kani … is installed but` | the command in the reason: `cargo install --root $HOME/.proob/tools/rust` and `cargo kani setup` with `KANI_HOME=$HOME/.proob/tools/kani`, so the user's `~/.cargo/bin` and `~/.kani` stay as they are | crates.io, then Kani's release bundle and a Rust nightly from GitHub and rustup; about 3 GB of disk, and a proof can use several GB of memory |
    | `the Verus toolchain was not found` | the Verus release that the repository's `vstd` dependency was built for, unpacked into its own directory, with `PROOB_VERUS_DIR` set to it | https://github.com/verus-lang/verus/releases (check its SHA-256 against the release's digest); about 100 MB |
    | `Java was not found`, `` `java -version` failed `` | macOS: `brew install openjdk` (Homebrew), else the user installs a Java 11 or later runtime | Homebrew or the system's package manager; about 200 MB |

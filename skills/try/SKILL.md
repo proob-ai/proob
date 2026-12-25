@@ -39,7 +39,7 @@ to read first. From the repository the user is in (these commands write nothing)
 
 ```sh
 git rev-parse --show-prefix
-git ls-files | grep -E '(^|/)(Cargo\.toml|pyproject\.toml|setup\.py|requirements[^/]*\.txt|pytest\.ini|conftest\.py)$'
+git ls-files | grep -E '(^|/)(Cargo\.toml|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|go\.work|pytest\.ini|conftest\.py)$'
 ```
 
 proob's workflows install a Python project from `pyproject.toml`, `setup.py`, or
@@ -47,12 +47,13 @@ proob's workflows install a Python project from `pyproject.toml`, `setup.py`, or
 project and is not installed.
 
 A project's root is the directory its tests run from: the one that holds `pyproject.toml`,
-`setup.py`, or `requirements.txt` (Python), or `Cargo.toml` (Rust). A Cargo workspace is one
+`setup.py`, or `requirements.txt` (Python), `Cargo.toml` (Rust), or `go.work` or
+`go.mod` (Go; the topmost one, since it covers the modules below it). A Cargo workspace is one
 project at its workspace root; never name a member crate. A Python directory with none of those
 files but with its own tests (a `conftest.py`, a `tests/` directory) is a project too. Then:
 
 - A project at the repository root needs no flag: proob finds it.
-- A project below the root is named with `--project python:<dir>` or `--project rust:<dir>`,
+- A project below the root is named with `--project python:<dir>`, `rust:<dir>` or `go:<dir>`,
   the directory relative to the repository root. Name the project this try is about: the one
   that contains `$ARGUMENTS` when that is a path; else the one that contains the directory the
   user is in (the prefix printed above); else, when the root has no project, the one with the
@@ -71,7 +72,7 @@ work=$("$proob" shadow path)
 
 Show the lines `shadow open` printed, verbatim. If it exits 2, show its one `shadow:` line and
 stop: the line names the fix, or says proob cannot check this repository (the read above found
-no Rust or Python project at any depth, so none was named). Add nothing to it. From here on, every command runs with `$work` as its working
+no Rust, Python or Go project at any depth, so none was named). Add nothing to it. From here on, every command runs with `$work` as its working
 directory (`cd "$work"` first, every time), and every file path you read or write is under
 `$work`.
 
@@ -128,7 +129,8 @@ The user sees what passed and what failed now, before the slower scores start.
 ## 4. Score
 
 **verify**: for each property whose check passed, run `"$proob" --shadow run score <id> --json`
-once, so the report can say whether the test can fail. A score runs at most `max_mutants`
+once, so the report can say whether the test can fail. Leave Go properties out: proob does not
+measure their strength yet, and the report says so. A score runs at most `max_mutants`
 mutants of the scope (default 30 for rust and python, 10 for a Kani harness in the shadow, since
 each mutant is a full Kani run), a sample fixed by the property id; when it sampled, its JSON has
 `unsampled` > 0 and the report says how many were not run. Never call a sampled score exhaustive.
@@ -159,7 +161,7 @@ this repository, and stop. For a summary in your own words, restate only what
 | `counts` | `tried`, `fails`, `passes`, `not_run`, `errored` |
 | `properties[]` | `id`, `title`, `statement`, `verdict` (`Proposed`), `severity`, `rationale`, `result`, `strength`, `line`; failures first, most severe first |
 | `properties[].result.state` | `no_test`, `not_run`, `passes` (`cases` when known, `seed`), `checks`, `fails` (`input`, `seed`, `cases` when known), `errored` (`reason`) |
-| `properties[].strength.state` | `not_scored`, `can_fail` (`killed`, `mutants`, `unsampled` when sampled), `cannot_fail` (`mutants`; every mutant in scope ran), `none_killed_in_sample` (`mutants`, `unsampled`: a sample killed none, which is not "cannot fail"), `nothing_to_mutate`, `errored` (`reason`) |
+| `properties[].strength.state` | `not_scored`, `not_measured` (Go), `can_fail` (`killed`, `mutants`, `unsampled` when sampled), `cannot_fail` (`mutants`; every mutant in scope ran), `none_killed_in_sample` (`mutants`, `unsampled`: a sample killed none, which is not "cannot fail"), `nothing_to_mutate`, `errored` (`reason`) |
 | `make_it_real[]` | the numbered steps, as printed |
 | `adopted_branch` | the branch `proob shadow adopt` made, or null |
 

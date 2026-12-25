@@ -1,5 +1,5 @@
 ---
-description: On a Go repository, which proob has no adapter for, declare still proposes properties and says each will render Not checked (no adapter), naming the supported languages.
+description: On a Ruby repository, which proob has no adapter for, declare still proposes properties and says each will render Not checked (no adapter), naming the supported languages.
 runs: 1
 max_turns: 60
 timeout_seconds: 900

@@ -55,7 +55,8 @@ With no argument, read the whole repository.
    (Rust; a `verus` or `vstd` dependency means Rust under Verus),
    `pyproject.toml`, `setup.py`, `requirements.txt` (Python), `package.json`
    (TypeScript or JavaScript), `go.mod` (Go), and so on. proob has adapters
-   for Rust with proptest, Rust under Verus, and Python with Hypothesis; the
+   for Rust with proptest, Rust under Verus, Python with Hypothesis, and Go
+   with rapid (checked; strength not measured yet); the
    TypeScript adapter arrives after launch; nothing else. proob finds a
    project at the repository root by itself; one below the root is checked
    only when an adapter in `proob/config.toml` has that `root`

@@ -83,7 +83,7 @@ No.
 
 - [x] **Co-author the first declaration for your codebase.** The agent reads the code and proposes the rules; your team approves them in a pull request
 - **Generate the checks from the declaration**, so they catch the bugs your tests miss
-  - [x] as property-based tests, for Python and Rust
+  - [x] as property-based tests, for Python, Rust and Go
   - [x] as proofs, for Rust written in Verus
   - [x] as proofs on ordinary Rust, with no proofs to write (Kani)
   - [x] as a formal spec of your design, model-checked with TLC (TLA+); Alloy for a data model is next
@@ -97,7 +97,7 @@ No.
 
 **After**
 
-- [ ] Use it from TypeScript, then Go and Java
+- [ ] Use it from TypeScript, then Java
 - [ ] Hand an auditor a verdict that stands on its own, offline (signed evidence)
 - [ ] Watch every repository at once, with approvals still read from GitHub
 
@@ -111,11 +111,14 @@ No.
 |---|---|---|
 | Rust | ☑ Verus, for Verus code · ☑ Kani, for any Rust | ☑ proptest |
 | Python | | ☑ Hypothesis |
+| Go | | ☑ rapid (strength not measured yet) |
 | Design level, any language | ☑ TLA+ with TLC · ☐ Alloy | |
 | TypeScript | | ☐ fast-check |
-| Go, Java | | ☐ |
+| Java | | ☐ |
 
 Python has no proof route: a Python property is checked with Hypothesis and reads `Checked (tested)` at best.
+
+Go is checked, but proob does not measure yet whether a Go test can fail: a Go property reads `Checked (tested, strength pending)` at best.
 
 A TLA+ model holds for the design over its constants, not for the code; any change to the modelled code flags it for re-approval.
 

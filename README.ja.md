@@ -1,4 +1,4 @@
-<!-- translated from README.md sha256:148869cfcf865470eee1d102200417c5530a28e9a96b872be1b9edf86045394b -->
+<!-- translated from README.md sha256:567afb82bbbccef82552a89df00b7c1ad3c1cfa3125d7118404f67b4bd72e899 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
@@ -84,7 +84,7 @@ proob が今あるループに加えるのは、必須チェック一つとレ�
 
 - [x] **コードベースの最初の宣言を共同で書く。** エージェントがコードを読んでルールを提案し、チームがプルリクエストで承認する
 - **宣言からチェックを生成する。** テストが見逃すバグを捕まえるために
-  - [x] プロパティベーステストとして、Python と Rust で
+  - [x] プロパティベーステストとして、Python、Rust、Go で
   - [x] 証明として、Verus で書かれた Rust で
   - [x] 普通の Rust でも証明として、証明を書かずに（Kani）
   - [x] 設計の形式仕様として、TLC でモデル検査（TLA+）。データモデル向けの Alloy は次に対応
@@ -98,7 +98,7 @@ proob が今あるループに加えるのは、必須チェック一つとレ�
 
 **その後**
 
-- [ ] TypeScript で使う。次に Go と Java
+- [ ] TypeScript で使う。次に Java
 - [ ] 監査人に、オフラインでも単独で成り立つ判定を渡す（署名付き証拠）
 - [ ] すべてのリポジトリを一度に見張る。承認は引き続き GitHub から読む
 
@@ -112,11 +112,14 @@ proob が今あるループに加えるのは、必須チェック一つとレ�
 |---|---|---|
 | Rust | ☑ Verus、Verus コード向け · ☑ Kani、あらゆる Rust 向け | ☑ proptest |
 | Python | | ☑ Hypothesis |
+| Go | | ☑ rapid（強度は未測定） |
 | 設計レベル、任意の言語 | ☑ TLA+ と TLC · ☐ Alloy | |
 | TypeScript | | ☐ fast-check |
-| Go、Java | | ☐ |
+| Java | | ☐ |
 
 Python には証明の経路がありません。Python のプロパティは Hypothesis でチェックされ、最高でも `Checked (tested)` と表示されます。
+
+Go はチェックされますが、Go のテストが失敗しうるかどうかを proob はまだ測定しません。Go のプロパティは最高でも `Checked (tested, strength pending)` と表示されます。
 
 TLA+ のモデルが成り立つのは、その定数の範囲での設計に対してであり、コードに対してではありません。モデル化したコードに変更があれば、再承認のフラグが立ちます。
 

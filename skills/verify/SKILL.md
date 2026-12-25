@@ -34,6 +34,8 @@ For each property read its file (`statement`, `scope`, `kind`) and `hash <id> --
 - `kind = "proof"`, or a scope file inside a crate whose `Cargo.toml` says
   `[package.metadata.verus] verify = true`: the proof route. Read `proof-route.md` in this
   directory and follow it; `run score` on such a binding is mutation-under-proof.
+- A property bound to a Go test: proob does not measure its strength yet. Say it stays
+  `Checked (tested, strength pending)`, and stop; `run score` refuses it.
 - `kind` absent or `"test"` and `binding_hash` present: the test route, steps 2 to 4.
 - `kind` absent or `"test"` and `binding_hash: null`: nothing to measure. Say
   `Not checked (no check bound)` and point to `/proob:falsify <id>`.
