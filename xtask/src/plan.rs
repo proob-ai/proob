@@ -67,7 +67,7 @@ pub enum PlanError {
 /// The tasks `ci` runs, in the order ci.yml's jobs run them:
 /// lint (fmt, clippy, commit-lint, release check), test (build, test, sim, bench soundness), verify (verify, trusted base, verify-negative),
 /// crate-graph, shim (shim, hooks), readme-sync, declaration, bench (replay), plugin-validate.
-/// ci.yml's test job runs `sim lifecycle honesty requirement shadow soundness`, then scores
+/// ci.yml's test job runs `sim lifecycle honesty requirement shadow soundness go`, then scores
 /// them (`bench soundness`); `ci` runs every scenario
 /// (under a minute without Docker; `workflows` skips itself when Docker is down).
 pub const CI_ORDER: [Task; 18] = [

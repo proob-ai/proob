@@ -1,6 +1,6 @@
 ---
 name: falsify
-description: Bind an approved property to one property-based test (proptest for Rust, Hypothesis for Python) in the team's own test layout, or a kind = "proof" Rust property to one Kani harness with its bounds traced to the statement, or a kind = "model" property to an invariant of a TLA+ spec of the design the code implements, run it through proob, and open a PR whose merge approves the check. When Kani cannot take a property for a reason it names, land on a test and show the reviewer why. Use when a property reads "Not checked (no check bound)", when the user asks to write, bind, or falsify a property test, or after /proob:declare has merged.
+description: Bind an approved property to one property-based test (proptest for Rust, Hypothesis for Python, rapid for Go) in the team's own test layout, or a kind = "proof" Rust property to one Kani harness with its bounds traced to the statement, or a kind = "model" property to an invariant of a TLA+ spec of the design the code implements, run it through proob, and open a PR whose merge approves the check. When Kani cannot take a property for a reason it names, land on a test and show the reviewer why. Use when a property reads "Not checked (no check bound)", when the user asks to write, bind, or falsify a property test, or after /proob:declare has merged.
 argument-hint: "[id ...|all]"
 allowed-tools: Read Grep Glob
 ---
@@ -40,7 +40,7 @@ the human that line. Every result from this session is a local run: proob's own 
   `language = "tla"`: that one gets a TLA+ spec (step 3M). A `kind = "proof"` property on a crate
   under Verus, or with no kani adapter, is `/proob:verify`'s proof route; a `kind = "model"`
   property with no tla adapter stays unbound until the human opts in with `proob init --tla`:
-  name them and move on. Kani is Rust only: never write a harness, or claim a proof, for Python.
+  name them and move on. Kani is Rust only: never write a harness, or claim a proof, for Python or Go.
 - An explicit id that is already bound gets no second test: skip to step 4 and run its check.
 - If `proob/config.toml` lists no adapter for the repo's language, every property renders
   `Not checked (no adapter)`; say so and stop. Do not fake a check in another language. A tla
@@ -61,8 +61,8 @@ on) before choosing generators.
 Read `conventions.md` in this directory for the exact binding convention and a correct and a
 vacuous example per language. The rules that hold in every language:
 
-- One property, one test, one token: the line `// proob:<ULID>` (Rust) or `# proob:<ULID>`
-  (Python) directly above the test's attributes or decorators, holding that id and nothing else.
+- One property, one test, one token: the line `// proob:<ULID>` (Rust, Go) or `# proob:<ULID>`
+  (Python) directly above the test's attributes, decorators or `func` line, holding that id and nothing else.
 - The test encodes the statement and nothing weaker. If the statement says "never", the assertion
   must fail on one violation; if it quantifies over a domain, the generators cover that domain
   (negative numbers, empty collections, equal bounds, the full range the types admit) rather than
@@ -71,11 +71,11 @@ vacuous example per language. The rules that hold in every language:
   vacuous; verify will score it `killed 0` and the property will never leave
   `Checked (tested, strength pending)`.
 - No seed, no case count, no `ProptestConfig`, no `@settings(max_examples=…)`, no `derandomize`,
-  no `#[ignore]`, no skip marker. proob passes the seed and at least 256 cases to the runner itself. A
+  no `rapid.checks`, no `#[ignore]`, no skip marker. proob passes the seed and at least 256 cases to the runner itself. A
   count you hard-code sets how long every gate run takes, and a hard-coded seed always tries the
   same inputs.
 - Place it where the team places tests of that module (the same `tests/` crate or `#[cfg(test)]`
-  module, the same pytest package), reusing their strategy helpers. Do not create a new test
+  module, the same pytest package, the same Go package), reusing their strategy helpers. Do not create a new test
   layout for proob.
 - Assertion messages name the inputs and the observed value, so the shrunk witness reads on its
   own.

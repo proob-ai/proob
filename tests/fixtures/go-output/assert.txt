@@ -1,0 +1,62 @@
+=== RUN   TestAssert
+    x_test.go:20: [rapid] failed after 0 tests: 
+        	Error Trace:	/repo/x_test.go:23
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:458
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:357
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:280
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:207
+        	            				/repo/x_test.go:20
+        	            				/go/root/src/runtime/asm_arm64.s:1268
+        	Error:      	Not equal: 
+        	            	expected: []int{1, 2}
+        	            	actual  : []int{90}
+        	            	
+        	            	Diff:
+        	            	--- Expected
+        	            	+++ Actual
+        	            	@@ -1,4 +1,3 @@
+        	            	-([]int) (len=2) {
+        	            	- (int) 1,
+        	            	- (int) 2
+        	            	+([]int) (len=1) {
+        	            	+ (int) 90
+        	            	 }
+        	Test:       	TestAssert
+        	Messages:   	second
+        
+        To reproduce, specify -run="TestAssert" -rapid.seed=42
+        Failed test output:
+    x_test.go:21: [rapid] draw n: 90
+    x_test.go:22: 
+        	Error Trace:	/repo/x_test.go:22
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:458
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:321
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:207
+        	            				/repo/x_test.go:20
+        	            				/go/root/src/runtime/asm_arm64.s:1268
+        	Error:      	"90" is not less than "50"
+        	Test:       	TestAssert
+        	Messages:   	n must stay below 50
+    x_test.go:23: 
+        	Error Trace:	/repo/x_test.go:23
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:458
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:321
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:207
+        	            				/repo/x_test.go:20
+        	Error:      	Not equal: 
+        	            	expected: []int{1, 2}
+        	            	actual  : []int{90}
+        	            	
+        	            	Diff:
+        	            	--- Expected
+        	            	+++ Actual
+        	            	@@ -1,4 +1,3 @@
+        	            	-([]int) (len=2) {
+        	            	- (int) 1,
+        	            	- (int) 2
+        	            	+([]int) (len=1) {
+        	            	+ (int) 90
+        	            	 }
+        	Test:       	TestAssert
+        	Messages:   	second
+--- FAIL: TestAssert (0.00s)

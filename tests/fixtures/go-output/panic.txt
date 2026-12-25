@@ -1,0 +1,10 @@
+=== RUN   TestPropPanic
+    x_test.go:51: [rapid] panic after 1 tests: runtime error: index out of range [2] with length 2
+        To reproduce, specify -run="TestPropPanic" -rapid.seed=43
+        Traceback:
+            /repo/lib/lib.go:3 in example.com/m/lib.At
+            /repo/x_test.go:53 in example.com/m.TestPropPanic.func1
+            /go/mod/pgregory.net/rapid@v1.3.0/engine.go:458 in pgregory.net/rapid.checkOnce
+        Failed test output:
+    x_test.go:52: [rapid] draw i: 2
+--- FAIL: TestPropPanic (0.00s)

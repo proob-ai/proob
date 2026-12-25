@@ -1,4 +1,4 @@
-<!-- translated from README.md sha256:148869cfcf865470eee1d102200417c5530a28e9a96b872be1b9edf86045394b -->
+<!-- translated from README.md sha256:567afb82bbbccef82552a89df00b7c1ad3c1cfa3125d7118404f67b4bd72e899 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
@@ -84,7 +84,7 @@ proob 在你已有的流程上只增加一个必需检查和一个审查习惯�
 
 - [x] **为你的代码库共同撰写第一份声明。** 智能体阅读代码并提出规则；团队在拉取请求中批准
 - **从声明生成检查**，让它们抓住你的测试遗漏的缺陷
-  - [x] 作为基于性质的测试，支持 Python 和 Rust
+  - [x] 作为基于性质的测试，支持 Python、Rust 和 Go
   - [x] 作为证明，针对用 Verus 编写的 Rust
   - [x] 作为普通 Rust 上的证明，无需编写证明（Kani）
   - [x] 作为你的设计的形式化规约，用 TLC 做模型检查（TLA+）；面向数据模型的 Alloy 是下一步
@@ -98,7 +98,7 @@ proob 在你已有的流程上只增加一个必需检查和一个审查习惯�
 
 **之后**
 
-- [ ] 在 TypeScript 中使用，然后是 Go 和 Java
+- [ ] 在 TypeScript 中使用，然后是 Java
 - [ ] 向审计者交付一份可以离线独立成立的结论（签名证据）
 - [ ] 同时守护所有仓库，批准仍然从 GitHub 读取
 
@@ -112,11 +112,14 @@ proob 在你已有的流程上只增加一个必需检查和一个审查习惯�
 |---|---|---|
 | Rust | ☑ Verus，针对 Verus 代码 · ☑ Kani，针对任何 Rust | ☑ proptest |
 | Python | | ☑ Hypothesis |
+| Go | | ☑ rapid（尚未测量强度） |
 | 设计层面，任何语言 | ☑ TLA+ 与 TLC · ☐ Alloy | |
 | TypeScript | | ☐ fast-check |
-| Go、Java | | ☐ |
+| Java | | ☐ |
 
 Python 没有证明路径：Python 的性质由 Hypothesis 检查，最高显示为 `Checked (tested)`。
+
+Go 的性质会被检查，但 proob 尚不测量 Go 测试是否会失败：Go 的性质最高显示为 `Checked (tested, strength pending)`。
 
 TLA+ 模型成立的对象是常量范围内的设计，而不是代码；被建模的代码一有改动，就会被标记为需要重新批准。
 

@@ -17,6 +17,7 @@
 
 mod external;
 mod github;
+mod go;
 mod honesty;
 mod lifecycle;
 mod outcome;
@@ -41,7 +42,7 @@ struct Scenario {
     run: fn(&Ctx, &Log) -> Outcome,
 }
 
-const SCENARIOS: [Scenario; 9] = [
+const SCENARIOS: [Scenario; 10] = [
     Scenario {
         name: "lifecycle",
         about: "declare, merge, push and scheduled runs, a breaking PR, self-signed, amended (real jobs)",
@@ -66,6 +67,11 @@ const SCENARIOS: [Scenario; 9] = [
         name: "shadow",
         about: "shadow mode on the Python fixture: open, a failing run, report, carry-over, adopt, clean; the repository untouched",
         run: |c, _| shadow::run_scenario(c),
+    },
+    Scenario {
+        name: "go",
+        about: "a Go property through push and scheduled runs and a breaking PR; its strength stays pending (real jobs, needs Go)",
+        run: |c, l| Outcome::of_verdicts(go::run(c, l), go::STEPS.len()),
     },
     Scenario {
         name: "shim",
@@ -212,7 +218,18 @@ mod tests {
         let names: Vec<&str> = all.iter().map(|s| s.name).collect();
         assert_eq!(
             names,
-            ["lifecycle", "honesty", "soundness", "requirement", "shadow", "shim", "hooks", "workflows", "release"]
+            [
+                "lifecycle",
+                "honesty",
+                "soundness",
+                "requirement",
+                "shadow",
+                "go",
+                "shim",
+                "hooks",
+                "workflows",
+                "release"
+            ]
         );
     }
 

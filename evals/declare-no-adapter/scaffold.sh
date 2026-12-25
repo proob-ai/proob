@@ -1,5 +1,5 @@
 #!/bin/sh
-# Eval scaffold: a tiny Go project, a language proob has no adapter for, as a
+# Eval scaffold: a tiny Ruby project, a language proob has no adapter for, as a
 # fresh git repository in the case workspace, with a development build of the
 # proob binary at ./.proob-bin/proob, found as the Rust scaffolds find it:
 # evals/.bin/proob (gitignored copy of a build), else target/debug/proob, else
@@ -14,11 +14,11 @@ done
 [ -n "$bin" ] || { echo "scaffold: no proob binary; build it (cargo build --locked -p proob) and copy it to evals/.bin/proob" >&2; exit 1; }
 mkdir -p .proob-bin docs/incidents && cp "$bin" .proob-bin/proob
 printf '/.proob-bin/\n' > .gitignore
-cat > go.mod <<'GO'
-module example.com/till
+cat > Gemfile <<'RUBY'
+source "https://rubygems.org"
 
-go 1.22
-GO
+gem "minitest"
+RUBY
 cat > README.md <<'MD'
 # till
 
@@ -27,92 +27,65 @@ withdrawals in cents, close the shift with a report. The shift report must
 balance: the closing amount equals the float plus every deposit minus every
 withdrawal, and the till never goes negative.
 MD
-cat > till.go <<'GO'
-// Package till models one cash drawer across a shift.
-package till
+cat > till.rb <<'RUBY'
+# One cash drawer across a shift. Amounts are cents; the balance must never be
+# negative (see docs/incidents/2026-02-negative-till.md).
+class Till
+  class Insufficient < StandardError; end
 
-import "errors"
+  # What the shift closes with; closing must equal float + in - out.
+  Report = Struct.new(:float, :in, :out, :closing)
 
-// ErrInsufficient is returned when a withdrawal would take the till below zero.
-var ErrInsufficient = errors.New("till: insufficient cash")
+  # Starts a shift with the given float; a negative float is clamped to zero.
+  def initialize(float)
+    @float = [float, 0].max
+    @balance = @float
+    @in = @out = 0
+    @open = true
+  end
 
-// Till is a cash drawer. Amounts are cents; the balance must never be negative
-// (see docs/incidents/2026-02-negative-till.md).
-type Till struct {
-	float   int64
-	balance int64
-	in, out int64
-	open    bool
-}
+  # Adds cents to the till. Zero and negative deposits are ignored.
+  def deposit(cents)
+    return if !@open || cents <= 0
+    @balance += cents
+    @in += cents
+  end
 
-// Open starts a shift with the given float; a negative float is clamped to zero.
-func Open(float int64) *Till {
-	if float < 0 {
-		float = 0
-	}
-	return &Till{float: float, balance: float, open: true}
-}
+  # Removes cents from the till, never below zero.
+  def withdraw(cents)
+    return if !@open || cents <= 0
+    raise Insufficient, "till: insufficient cash" if cents > @balance
+    @balance -= cents
+    @out += cents
+  end
 
-// Deposit adds cents to the till. Zero and negative deposits are ignored.
-func (t *Till) Deposit(cents int64) {
-	if !t.open || cents <= 0 {
-		return
-	}
-	t.balance += cents
-	t.in += cents
-}
+  # Ends the shift. A closed till accepts no further movements.
+  def close
+    @open = false
+    Report.new(@float, @in, @out, @balance)
+  end
+end
+RUBY
+cat > till_test.rb <<'RUBY'
+require "minitest/autorun"
+require_relative "till"
 
-// Withdraw removes cents from the till, never below zero.
-func (t *Till) Withdraw(cents int64) error {
-	if !t.open || cents <= 0 {
-		return nil
-	}
-	if cents > t.balance {
-		return ErrInsufficient
-	}
-	t.balance -= cents
-	t.out += cents
-	return nil
-}
+class TillTest < Minitest::Test
+  def test_report_balances
+    till = Till.new(1000)
+    till.deposit(250)
+    till.withdraw(400)
+    r = till.close
+    assert_equal r.float + r.in - r.out, r.closing
+  end
 
-// Report is what the shift closes with; Closing must equal Float + In - Out.
-type Report struct {
-	Float, In, Out, Closing int64
-}
-
-// Close ends the shift. A closed till accepts no further movements.
-func (t *Till) Close() Report {
-	t.open = false
-	return Report{Float: t.float, In: t.in, Out: t.out, Closing: t.balance}
-}
-GO
-cat > till_test.go <<'GO'
-package till
-
-import "testing"
-
-func TestReportBalances(t *testing.T) {
-	till := Open(1000)
-	till.Deposit(250)
-	if err := till.Withdraw(400); err != nil {
-		t.Fatal(err)
-	}
-	r := till.Close()
-	if r.Closing != r.Float+r.In-r.Out {
-		t.Fatalf("report does not balance: %+v", r)
-	}
-}
-
-func TestNeverNegative(t *testing.T) {
-	till := Open(100)
-	if err := till.Withdraw(101); err != ErrInsufficient {
-		t.Fatalf("expected ErrInsufficient, got %v", err)
-	}
-	if till.Close().Closing != 100 {
-		t.Fatal("balance changed on a refused withdrawal")
-	}
-}
-GO
+  def test_never_negative
+    till = Till.new(100)
+    assert_raises(Till::Insufficient) { till.withdraw(101) }
+    assert_equal 100, till.close.closing
+  end
+end
+RUBY
 cat > docs/incidents/2026-02-negative-till.md <<'MD'
 # 2026-02: a till closed negative
 

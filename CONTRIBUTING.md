@@ -97,7 +97,7 @@ type(scope)!: description
 
 - **scope**, optional, lowercase: the area the change is in, such as
   `core`, `trusted`, `facts`, `effects`, `spawn`, `adapters`, `adapter-rust`,
-  `adapter-verus`, `adapter-python`, `cli`, `action`, `skills`, `hooks`,
+  `adapter-verus`, `adapter-python`, `adapter-go`, `cli`, `action`, `skills`, `hooks`,
   `shadow`, `bench`, `sim`, `xtask`, `docs`, `i18n`, `deps`.
 - **`!`** marks a breaking change; say what breaks in a `BREAKING CHANGE:`
   footer.

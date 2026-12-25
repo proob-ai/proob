@@ -8,7 +8,7 @@
 //! `.gitignore`. Idempotent: a file that exists is kept as it is, the
 //! settings merge adds nothing twice, so a second run changes no byte.
 //!
-//! With `--project <language>:<dir>` (repeatable): a Rust or Python project
+//! With `--project <language>:<dir>` (repeatable): a Rust, Python or Go project
 //! below the repository root gets its adapter block and its setup steps too.
 //! `init` looks for marker files at the root only; where the projects of a
 //! monorepo are is for the caller to say (an agent reads the repository), and
@@ -29,6 +29,7 @@
 use crate::cli::error::CliError;
 use crate::cli::workspace::Workspace;
 use proob_adapters::argv::Checked;
+use proob_adapters::go;
 use proob_adapters::kani::{self, KaniAdapter};
 use proob_adapters::tla;
 use proob_facts::config::{self, Language, PolicyTable, defaults};
@@ -60,6 +61,10 @@ pub enum Detected {
         pyproject: bool,
         requirements: bool,
     },
+    /// `go.mod` or `go.work`; `workspace` when go.work, which then names the Go version.
+    Go {
+        workspace: bool,
+    },
     /// `package.json`: the TypeScript adapter arrives after launch.
     TypeScript,
 }
@@ -79,12 +84,12 @@ impl Project {
     }
 
     /// `<language>:<dir>` read against the repository at `repo`. Rust needs
-    /// its `Cargo.toml` there; Python needs no marker file, since the caller
-    /// has said what the directory is.
+    /// its `Cargo.toml` there and Go its `go.mod` or `go.work`; Python needs no
+    /// marker file, since the caller has said what the directory is.
     pub fn named(repo: &Path, spec: &str) -> Result<Project, CliError> {
         let bad = |why: String| {
             CliError::Usage(format!(
-                "--project {spec}: {why}; name a project as rust:<dir> or python:<dir>, the directory relative to the repository root"
+                "--project {spec}: {why}; name a project as rust:<dir>, python:<dir> or go:<dir>, the directory relative to the repository root"
             ))
         };
         let (language, dir) = spec.split_once(':').ok_or_else(|| bad("there is no `:`".into()))?;
@@ -108,30 +113,47 @@ impl Project {
             "python" => found
                 .find(|d| matches!(d, Detected::Python { .. }))
                 .unwrap_or(Detected::Python { pyproject: false, requirements: false }),
+            "go" => found
+                .find(|d| matches!(d, Detected::Go { .. }))
+                .ok_or_else(|| bad(format!("there is no go.mod or go.work in `{root}`")))?,
             other => return Err(bad(format!("proob has no adapter for `{other}`"))),
         };
         Ok(Project { root, detected })
     }
 
-    /// The project of a config's Rust or Python adapter; none for another
+    /// The project of a config's Rust, Python or Go adapter; none for another
     /// language, or when its directory is not there.
     fn listed(repo: &Path, a: &config::Adapter) -> Option<Project> {
         let language = match a.language {
             Language::Rust => "rust",
             Language::Python => "python",
+            Language::Go => "go",
             _ => return None,
         };
         Project::named(repo, &format!("{language}:{}", a.root)).ok()
     }
 
-    /// Whether `a` is this project's adapter: the same root and language.
+    /// Whether `a` checks this project: the same language and root, or for Go a
+    /// root above it, since one Go adapter reads every module below its root.
     pub fn is_adapter(&self, a: &config::Adapter) -> bool {
         let language = match self.detected {
             Detected::Rust { .. } => Some(Language::Rust),
             Detected::Python { .. } => Some(Language::Python),
+            Detected::Go { .. } => Some(Language::Go),
             Detected::TypeScript => None,
         };
-        language == Some(a.language) && normal(&a.root) == self.root
+        let root = normal(&a.root);
+        let above = a.language == Language::Go && (root == "." || Path::new(&self.root).starts_with(&root));
+        language == Some(a.language) && (root == self.root || above)
+    }
+
+    /// Whether this project's adapter also checks `other`: the same project,
+    /// or a Go module below this one (two adapters would bind its labels twice).
+    fn covers(&self, other: &Project) -> bool {
+        let same = std::mem::discriminant(&self.detected) == std::mem::discriminant(&other.detected);
+        let go = matches!(self.detected, Detected::Go { .. });
+        let above = go && (self.root == "." || Path::new(&other.root).starts_with(&self.root));
+        same && (self.root == other.root || above)
     }
 
     /// `file` at the project's root, as a step run from the repository root names it.
@@ -148,11 +170,9 @@ fn normal(dir: &str) -> String {
 
 /// The projects to set up: the root's own, then each named one not already among them.
 fn with_named(detected: &[Detected], named: &[Project]) -> Vec<Project> {
-    let same = |a: &Project, b: &Project| {
-        a.root == b.root && std::mem::discriminant(&a.detected) == std::mem::discriminant(&b.detected)
-    };
     detected.iter().copied().map(Project::at_root).chain(named.iter().cloned()).fold(Vec::new(), |mut all, p| {
-        if !all.iter().any(|q| same(q, &p)) {
+        if !all.iter().any(|q: &Project| q.covers(&p)) {
+            all.retain(|q| !p.covers(q));
             all.push(p);
         }
         all
@@ -235,6 +255,9 @@ pub fn detect(root: &Path) -> Vec<Detected> {
     if pyproject || requirements {
         found.push(Detected::Python { pyproject, requirements });
     }
+    if has("go.mod") || has("go.work") {
+        found.push(Detected::Go { workspace: has("go.work") });
+    }
     if has("package.json") {
         found.push(Detected::TypeScript);
     }
@@ -293,6 +316,7 @@ fn adapter_block(p: &Project) -> String {
             if needs_features { FEATURES_HINT } else { "" }
         ),
         Detected::Python { .. } => format!("[[adapters]]\nroot = \"{root}\"\nlanguage = \"python\"\nrunner = \"pytest\"\nmutation_tool = \"mutmut\"\n"),
+        Detected::Go { .. } => format!("[[adapters]]\n# rapid tests in every module below this root. Strength is not measured for Go yet.\nroot = \"{root}\"\nlanguage = \"go\"\nrunner = \"{}\"\nmutation_tool = \"{}\"\n", go::RUNNER, go::MUTATION_TOOL),
         Detected::TypeScript => "# package.json detected: the TypeScript adapter (fast-check, StrykerJS) arrives\n# after launch; until then TypeScript properties render Not checked (no adapter).\n".to_string(),
     }
 }
@@ -364,7 +388,7 @@ pub fn config_text(projects: &[Project], opts: Options) -> String {
         .map(|b| format!("\n{b}"))
         .collect();
     let adapters = if adapters.is_empty() {
-        "\n# No adapter detected (Cargo.toml, pyproject.toml, setup.py, requirements.txt at the\n# repository root). For a project in a subdirectory, `proob init --project python:<dir>`\n# (or rust:<dir>) prints its block. Properties render Not checked (no adapter) until\n# one is listed here.\n".to_string()
+        "\n# No adapter detected (Cargo.toml, pyproject.toml, setup.py, requirements.txt, go.mod, go.work\n# at the repository root). For a project in a subdirectory, `proob init --project python:<dir>`\n# (or rust:<dir>, go:<dir>) prints its block. Properties render Not checked (no adapter) until\n# one is listed here.\n".to_string()
     } else {
         adapters
     };
@@ -431,6 +455,7 @@ pub fn config_text(projects: &[Project], opts: Options) -> String {
 const TAIKI_INSTALL_ACTION: &str = "taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28";
 const RUST_TOOLCHAIN_ACTION: &str = "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1";
 const SETUP_PYTHON_ACTION: &str = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0";
+const SETUP_GO_ACTION: &str = "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0";
 const CACHE_ACTION: &str = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
 
 /// The Python adapter's tools as pip requirement arguments, from its one pin file.
@@ -488,6 +513,12 @@ fn setup_steps(p: &Project) -> Vec<String> {
                 format!("        run: python -m pip install --upgrade pip && {install}python -m pip install {}", python_pins()),
             ]
         }
+        Detected::Go { workspace } => vec![
+            format!("      - uses: {SETUP_GO_ACTION}"),
+            "        with:".into(),
+            format!("          go-version-file: \"{}\"", p.path(if workspace { "go.work" } else { "go.mod" })),
+            format!("          cache-dependency-path: \"{}\"", p.path("**/go.sum")),
+        ],
         Detected::TypeScript => vec![
             "      # package.json detected: the TypeScript adapter arrives after launch; no setup rendered.".into(),
         ],
@@ -836,6 +867,7 @@ pub fn text(o: &Outcome) -> String {
     let word = |d: &Detected| match d {
         Detected::Rust { .. } => "rust",
         Detected::Python { .. } => "python",
+        Detected::Go { .. } => "go",
         Detected::TypeScript => "typescript (adapter after launch)",
     };
     let detected: Vec<&str> = o.detected.iter().map(word).collect();

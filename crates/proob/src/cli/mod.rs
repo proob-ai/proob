@@ -122,7 +122,7 @@ enum Command {
         /// Also set up the TLA+ adapter (TLC); TLC itself is not installed.
         #[arg(long)]
         tla: bool,
-        /// Also set up a project below the repository root, as rust:<dir> or python:<dir> (repeatable).
+        /// Also set up a project below the repository root, as rust:<dir>, python:<dir> or go:<dir> (repeatable).
         #[arg(long, value_name = "LANGUAGE:DIR")]
         project: Vec<String>,
     },

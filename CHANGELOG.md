@@ -8,6 +8,17 @@ version as a comment.
 
 ## Unreleased
 
+### Added
+
+- Go: `proob run check`, the gate and the evidence run check properties written
+  with [rapid](https://pgregory.net/rapid) v1.3.0 or later. A `// proob:<ULID>`
+  line above a `func TestXxx(t *testing.T)` binds it; `proob init` finds
+  `go.mod` and `go.work`, and `--project go:<dir>` names a project below the
+  root. Only a pass of exactly the labelled test counts: one that was skipped,
+  left out by a build tag, or did not run is errored. proob does not measure
+  yet whether a Go test can fail, so a Go property reads `Checked (tested,
+  strength pending)` at best, and `proob run score` says so.
+
 ## v0.2.5 (2026-12-25)
 
 Upgrade from v0.2.4 if your team relies on the `proob gate` check. v0.2.4 can

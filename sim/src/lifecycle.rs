@@ -29,8 +29,8 @@ pub const INTRODUCED: [&str; 8] = [
     "tests/unrelated.rs",
     "tests/vacuous.rs",
 ];
-const GATE_YML: &str = "name: proob gate\non: pull_request\njobs: {}\n";
-const EVIDENCE_YML: &str = "name: proob evidence\non: [push, schedule]\njobs: {}\n";
+pub const GATE_YML: &str = "name: proob gate\non: pull_request\njobs: {}\n";
+pub const EVIDENCE_YML: &str = "name: proob evidence\non: [push, schedule]\njobs: {}\n";
 
 pub type Step = verdicts::Step<World>;
 
@@ -128,14 +128,14 @@ pub fn merge_unreviewed(w: &mut World, files: &[&str]) -> Fallible<(String, Stri
 }
 
 /// Fast-forwards main to `branch` (a squash merge of a one-commit PR).
-fn merge(w: &World, branch: &str) -> Fallible<String> {
+pub fn merge(w: &World, branch: &str) -> Fallible<String> {
     w.repo.checkout(&["main"])?;
     w.repo.git(&["merge", "-q", "--ff-only", branch])?;
     w.repo.rev("main")
 }
 
 /// The contents API's answer for each path at `sha`: the blob git has.
-fn publish_blobs(w: &mut World, sha: &str, paths: &[&str]) -> Fallible<()> {
+pub fn publish_blobs(w: &mut World, sha: &str, paths: &[&str]) -> Fallible<()> {
     paths.iter().try_for_each(|p| {
         let blob = w.repo.blob(sha, p)?;
         w.github.blob(sha, p, Some(&blob));

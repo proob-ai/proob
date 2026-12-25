@@ -39,7 +39,7 @@ cargo xtask sim lifecycle honesty      # proob end to end against a fixture GitH
 | `bench replay [entry...]` | `cargo build --locked -p proob`, then `python3 -I bench/harness/replay.py run [entry...]`: every entry of the regression corpus `bench/corpus/` replayed with no LLM; `--list` names the entries, `-j N` sets how many repositories replay at once (bench/README.md, "Regression corpus") | bench-replay |
 | `bench soundness` | `cargo build --locked -p sim`, then `./target/debug/sim --score`: `target/sim/verdicts.jsonl` (the last `sim` run's) scored with SV-COMP, `rendered` against `truth`; prints the table, writes `target/sim/soundness.json`, exits 1 on any wrong `Holds`, or when no world reached a correct `Holds` (bench/README.md, "Measure 3") | test |
 | `plugin-validate` | `claude plugin validate --strict .`, with `claude` from PATH, else `$HOME/.local/bin/claude` | plugin-validate |
-| `sim [scenario...]` | `cargo build --locked -p proob -p sim`, then `./target/debug/sim [scenario...]`; `sim --list` names the scenarios (see below) | test (`sim lifecycle honesty requirement shadow soundness`) |
+| `sim [scenario...]` | `cargo build --locked -p proob -p sim`, then `./target/debug/sim [scenario...]`; `sim --list` names the scenarios (see below) | test (`sim lifecycle honesty requirement shadow soundness go`) |
 | `ci` | all of the above in that order; keeps going past failures, prints a summary table (command, ok or failed), exits 1 if any failed | |
 | `ci --dry-run` | prints the plan without running anything | |
 

@@ -192,9 +192,10 @@ fn unbound(p: &LoadedProperty, d: &Discovered) -> CliError {
         )),
         None => CliError::Usage(format!(
             "no check carries `proob:{}`: the property is Not checked (no check); bind a test by writing `// proob:{}` on the line above its #[test] \
-             (Rust) or `# proob:{}` on the line above a module-level pytest test function (Python), or a proof by writing it above an item in a \
+             (Rust), `# proob:{}` on the line above a module-level pytest test function (Python), or `// proob:{}` on the line above a \
+             `func TestXxx(t *testing.T)` (Go), or a proof by writing it above an item in a \
              verus! block of a verified crate",
-            p.file.id, p.file.id, p.file.id
+            p.file.id, p.file.id, p.file.id, p.file.id
         )),
     }
 }

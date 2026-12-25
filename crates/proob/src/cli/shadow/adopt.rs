@@ -17,6 +17,7 @@ use crate::cli::shadow::place::{self, Place};
 use crate::cli::shadow::{UserRepo, default_adopt_branch, on_path, overlay, short, user_repo};
 use crate::cli::workspace::{LoadedProperty, Workspace, clock};
 use crate::cli::{Common, Exit};
+use proob_adapters::{Language, slashed};
 use proob_effects::git::{Git, Repo};
 use proob_facts::paths::{CONFIG, EVIDENCE_WORKFLOW, GATE_WORKFLOW};
 use std::collections::BTreeSet;
@@ -114,9 +115,20 @@ fn choose<'a>(properties: &'a [LoadedProperty], ids: &[String]) -> Result<Vec<&'
 }
 
 fn bound_files(d: Option<&Discovered>, p: &LoadedProperty) -> Vec<String> {
-    d.and_then(|d| d.binding(p.id))
-        .map(|(_, b)| b.files.iter().map(|f| f.to_string_lossy().into_owned()).collect())
-        .unwrap_or_default()
+    let Some((adapter, b)) = d.and_then(|d| d.binding(p.id)) else { return Vec::new() };
+    let files = b.files.iter().map(|f| f.to_string_lossy().into_owned());
+    match adapter.language() {
+        Language::Go => files.chain(go_modules(&b.token.path)).collect(),
+        _ => files.collect(),
+    }
+}
+
+/// Where the module of the Go file `path` can be declared: a first property
+/// adds rapid there, and its test does not build without it.
+fn go_modules(path: &Path) -> impl Iterator<Item = String> + '_ {
+    path.ancestors()
+        .skip(1)
+        .flat_map(|dir| ["go.mod", "go.sum"].map(|f| slashed(&dir.join(f)).to_string_lossy().into_owned()))
 }
 
 /// What the branch will carry: the shadow's own files that the overlay

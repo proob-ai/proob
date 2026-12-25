@@ -21,7 +21,7 @@ is never committed.
 |---|---|---|---|
 | Rust | . | Cargo.toml | available: proptest |
 | Python | services/chatbot | requirements.txt | available: Hypothesis; no adapter in proob/config.toml has this root yet |
-| Go | tools/sync | go.mod | none: properties render Not checked (no adapter) |
+| Ruby | tools/sync | Gemfile | none: properties render Not checked (no adapter) |
 
 ## Entry points
 
