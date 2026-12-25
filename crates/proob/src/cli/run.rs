@@ -16,6 +16,7 @@ use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::{Hashes, find, hashes};
 use crate::cli::validate::proof_item;
+use crate::cli::vocab;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::{
     Availability, Binding, Budget, Cases, CheckOutcome, Count, ProofMeasure, ScoreOutcome, Seed, availability,
@@ -25,7 +26,7 @@ use proob_core::types::Kind;
 use proob_effects::git::{Git, Repo};
 use proob_facts::config::{Config, Language};
 use proob_facts::convert;
-use proob_facts::evidence::{Algo, EvidenceKind, OutcomeRecord, Replay};
+use proob_facts::evidence::{Algo, EvidenceKind, OutcomeRecord, Replay, not_tested};
 use proob_facts::hex;
 use proob_facts::paths::RESULTS_DIR;
 use proob_facts::results::{RESULTS_FILE, RunResultRecord};
@@ -259,19 +260,29 @@ fn head_sha(root: &Path) -> Option<String> {
 // Outcomes to records
 // ---------------------------------------------------------------------------
 
+/// Nothing replays a test that generated no input: a seed does nothing there.
+fn replay_of(count: Count, seed: Seed) -> Option<Replay> {
+    let cases = match count {
+        Count::Cases(n) => Some(u64::from(n.0)),
+        Count::Unread => None,
+        Count::NoCases => return None,
+    };
+    Some(Replay { seed: seed.0.to_string(), cases })
+}
+
 fn check_record(o: CheckOutcome) -> (OutcomeRecord, Option<Replay>) {
     match o {
         CheckOutcome::NoCounterexample { ran, replay } => {
-            let cases = match ran {
+            let budget = match ran {
                 Count::Cases(n) => Some(u64::from(n.0)),
-                Count::Unread | Count::NoCases => None,
+                Count::NoCases => Some(0),
+                Count::Unread => None,
             };
-            (OutcomeRecord::NoCounterexample { budget: cases }, Some(Replay { seed: replay.0.to_string(), cases }))
+            (OutcomeRecord::NoCounterexample { budget }, replay_of(ran, replay))
         }
-        CheckOutcome::Counterexample { witness, budget, replay } => (
-            OutcomeRecord::Counterexample { witness: witness.render() },
-            Some(Replay { seed: replay.0.to_string(), cases: budget.map(|b| u64::from(b.0)) }),
-        ),
+        CheckOutcome::Counterexample { witness, count, replay } => {
+            (OutcomeRecord::Counterexample { witness: witness.render() }, replay_of(count, replay))
+        }
         CheckOutcome::Verified { measure: ProofMeasure::Verus { rlimit } } => {
             (OutcomeRecord::Verified { rlimit: Some(rlimit), checks: None }, None)
         }
@@ -370,37 +381,41 @@ fn score_cases(what: What, kind: Kind, language: Language) -> Option<String> {
 
 /// What a passing check says of its count; `cases` holds a person's `--budget`, when there was one.
 fn passed_text(ran: Count, cases: Cases) -> String {
+    let inputs = |n: Budget| format!("{} input{}", n.0, vocab::plural(u64::from(n.0)));
     match (ran, cases) {
         (Count::Cases(n), Cases::Exactly(a)) if n == a => {
-            format!("no counterexample in {} cases (set with --budget; the test's own count was not used)", n.0)
+            format!("passed {} (set with --budget; the test's own count was not used)", inputs(n))
         }
         (Count::Cases(n), Cases::Exactly(a)) => {
-            format!("no counterexample in {} cases (--budget asked for {})", n.0, a.0)
+            format!("passed {} (--budget asked for {})", inputs(n), a.0)
         }
-        (Count::Cases(n), Cases::AtLeast(_)) => format!("no counterexample in {} cases", n.0),
+        (Count::Cases(n), Cases::AtLeast(_)) => format!("passed {}", inputs(n)),
         (Count::Unread, Cases::Exactly(a)) => format!(
-            "no counterexample (--budget asked for {} cases; the test sets its own number and proob could not read it)",
+            "passed (--budget asked for {} inputs; the test sets its own number and proob could not read it)",
             a.0
         ),
         (Count::Unread, Cases::AtLeast(_)) => {
-            "no counterexample; the test sets its own number of cases and proob could not read it".to_string()
+            "passed; the test sets its own number of inputs and proob could not read it".to_string()
         }
-        (Count::NoCases, _) => "no counterexample; the test generates no cases that proob can count".to_string(),
+        (Count::NoCases, _) => "passed, fixed examples only".to_string(),
     }
 }
 
 /// `passed` is a passing check's own words ([`passed_text`]).
 pub fn outcome_text(o: &OutcomeRecord, replay: Option<&Replay>, passed: Option<&str>) -> String {
-    let replay = replay.map_or("--seed none".to_string(), replay_args);
+    let fixed = replay.is_none();
+    let replay = replay.map_or(String::new(), |r| format!("; replay with {}", replay_args(r)));
     match o {
         OutcomeRecord::NoCounterexample { .. } => {
-            format!("{}; replay with {replay}", passed.unwrap_or("no counterexample"))
+            format!("{}{replay}", passed.unwrap_or("no counterexample"))
         }
-        OutcomeRecord::Counterexample { witness } => format!("counterexample: {witness}; replay with {replay}"),
+        OutcomeRecord::Counterexample { witness } if fixed => format!("counterexample, fixed examples only: {witness}"),
+        OutcomeRecord::Counterexample { witness } => format!("counterexample: {witness}{replay}"),
         OutcomeRecord::Scored { killed, survived, timeout, unviable, unsampled } => {
             scored_text(*killed, *survived, *timeout, *unviable, unsampled.unwrap_or(0))
         }
         OutcomeRecord::NoMutants => "no mutants: nothing in the scope could be mutated".to_string(),
+        OutcomeRecord::Errored { reason } if not_tested(reason).is_some() => reason.clone(),
         OutcomeRecord::Errored { reason } => format!("errored: {reason}"),
         OutcomeRecord::Verified { rlimit: Some(rlimit), .. } => format!("verified (rlimit {rlimit})"),
         OutcomeRecord::Verified { checks: Some(checks), .. } => {
@@ -508,20 +523,39 @@ mod tests {
     fn a_count_is_named_only_when_it_is_known() {
         let (cases, own) = (|n| Count::Cases(Budget(n)), Cases::AtLeast(Budget::DEFAULT));
         let asked = Cases::Exactly(Budget(40));
-        assert_eq!(passed_text(cases(3000), own), "no counterexample in 3000 cases");
+        assert_eq!(passed_text(cases(3000), own), "passed 3000 inputs");
         assert_eq!(
             passed_text(cases(40), asked),
-            "no counterexample in 40 cases (set with --budget; the test's own count was not used)"
+            "passed 40 inputs (set with --budget; the test's own count was not used)"
         );
-        assert_eq!(passed_text(cases(4), asked), "no counterexample in 4 cases (--budget asked for 40)");
+        assert_eq!(passed_text(cases(4), asked), "passed 4 inputs (--budget asked for 40)");
         for count in [own, asked] {
             let text = passed_text(Count::Unread, count);
-            assert!(text.contains("could not read it") && !text.contains("in 40 cases"), "{text}");
+            assert!(text.contains("could not read it") && !text.contains("passed 40"), "{text}");
             let text = passed_text(Count::NoCases, count);
-            assert_eq!(text, "no counterexample; the test generates no cases that proob can count");
+            assert_eq!(text, "passed, fixed examples only");
         }
         let args = |cases| replay_args(&Replay { seed: "7".into(), cases });
         assert_eq!((args(Some(3000)), args(None)), ("--seed 7 --budget 3000".into(), "--seed 7".into()));
+    }
+
+    #[test]
+    fn a_test_without_generated_inputs_gets_no_seed() {
+        let said = |outcome, passed: Option<&str>| {
+            let (record, replay) = check_record(outcome);
+            outcome_text(&record, replay.as_ref(), passed)
+        };
+        let failed = |count| {
+            let witness = proob_adapters::Witness::Full("x_test.go:9: got 1".into());
+            said(CheckOutcome::Counterexample { witness, count, replay: Seed(7) }, None)
+        };
+        assert_eq!(failed(Count::NoCases), "counterexample, fixed examples only: x_test.go:9: got 1");
+        assert_eq!(failed(Count::Unread), "counterexample: x_test.go:9: got 1; replay with --seed 7");
+        let passes = CheckOutcome::NoCounterexample { ran: Count::NoCases, replay: Seed(7) };
+        assert_eq!(said(passes, Some("passed, fixed examples only")), "passed, fixed examples only");
+        let skipped = format!("{}; why", proob_facts::evidence::SKIPPED);
+        assert_eq!(said(CheckOutcome::Errored { reason: skipped.clone() }, None), skipped);
+        assert_eq!(said(CheckOutcome::Errored { reason: "no go".into() }, None), "errored: no go");
     }
 
     #[test]

@@ -19,6 +19,27 @@ version as a comment.
   yet whether a Go test can fail, so a Go property reads `Checked (tested,
   strength pending)` at best, and `proob run score` says so.
 
+### Changed
+
+- **A test that tried nothing is not a pass.** A Rust or Go test that calls
+  proptest or rapid itself, but ends before any input is generated, passed
+  before. An example is a test that returns early because `DB_URL` is not set.
+  It is now errored with `not tested: the test generated no inputs`, and blocks
+  a pull request that touches its rule. After the upgrade, such a check can
+  turn a green pull request red: run it where it generates inputs, or let it
+  fail instead of returning early. A plain test that generates no inputs stays
+  a pass. The guide lists what proob cannot see.
+- **The words for a result say what ran.** "This PR" says `passed 256 inputs`
+  (before: `passed 256 examples`), `passed, fixed examples only`, or
+  `not tested: …` with the cause, for a test that was skipped, is marked
+  `#[ignore]` or generated no inputs. The status of such a row is
+  `Not checked` instead of `Broken`; it blocks as before. `proob run check`
+  uses the same words, and prints no seed for a test that generates no inputs.
+- A result record of a test that generates no inputs has `"budget": 0` and no
+  `replay`. v0.2.5 can read it and shows `passed 0 examples`; it shows a check
+  that is not tested as `runner error`. A record from v0.2.5 without a count
+  reads `passed, input count unknown`.
+
 ### Fixed
 
 - **A commented-out test no longer hands its label to the next test.** With

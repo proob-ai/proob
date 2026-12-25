@@ -232,6 +232,25 @@ fn check_judge_blocks_a_runner_error_on_an_affected_property() {
     assert_eq!(actions.outputs()["verdict"], "block");
 }
 
+#[test]
+fn check_judge_says_what_a_check_really_ran() {
+    let judged = |outcome: Value| {
+        let (k, actions) = pr_with_result(outcome, RUN_ID, None);
+        let out = action(actions.apply(k.c.proob().arg("--json")), "check", "judge");
+        (out.code, rows_by_id(&out.json())[PROP_A].clone(), actions.outputs())
+    };
+    let reason = "not tested: the test skipped itself; bound test `x` was skipped";
+    let (code, row, outputs) = judged(json!({ "result": "errored", "reason": reason }));
+    assert_eq!((code, &row["outcome"]), (1, &json!("block")), "it blocks as a runner error does");
+    assert_eq!(row["this_pr"], "not tested: the test skipped itself");
+    assert_eq!((&row["word"], &row["reason"]), (&json!("Not checked"), &json!("not tested on this PR")));
+    assert_eq!(outputs["broken"], "1", "the other property only: {outputs:?}");
+    let (_, fixed, _) = judged(json!({ "result": "no_counterexample", "budget": 0 }));
+    assert_eq!(fixed["this_pr"], "passed, fixed examples only");
+    let (_, unknown, _) = judged(json!({ "result": "no_counterexample" }));
+    assert_eq!(unknown["this_pr"], "passed, input count unknown", "a record of v0.2.5");
+}
+
 /// The judge with a token and a GitHub that refuses connections.
 fn github_down<'a>(cmd: &'a mut Command, actions: &Actions) -> &'a mut Command {
     actions
@@ -1049,7 +1068,7 @@ fn check_execute_runs_exactly_the_affected_bound_properties() {
     let judge = action(actions.apply(r.proob().arg("--json")), "check", "judge");
     assert_eq!(judge.code, 0, "{}\n{}", judge.stdout, judge.stderr);
     let rows = rows_by_id(&judge.json());
-    assert_eq!(rows[RA]["this_pr"], "passed 256 examples");
+    assert_eq!(rows[RA]["this_pr"], "passed 256 inputs");
     assert_eq!(rows[RA]["affected"], true);
     assert_eq!(rows[RB]["affected"], false);
 }
@@ -1230,7 +1249,7 @@ fn an_edited_statement_with_a_passing_check_only_asks_for_approval() {
         },
     );
     let row = &report["properties"][0];
-    assert_eq!(row["this_pr"], "passed 256 examples", "{report:#}");
+    assert_eq!(row["this_pr"], "passed 256 inputs", "{report:#}");
     assert_eq!((code, &row["reason"]), (0, &json!("statement amended")), "{row:#}");
 }
 
@@ -1467,7 +1486,7 @@ fn moving_and_renaming_the_check_and_the_code_passes() {
             edit(r, &property_path(RA), SORT, "src/order.rs");
         },
     );
-    assert_eq!(report["properties"][0]["this_pr"], "passed 256 examples", "{report:#}");
+    assert_eq!(report["properties"][0]["this_pr"], "passed 256 inputs", "{report:#}");
     assert_eq!((code, &report["unbound"], &report["deleted"]), (0, &Value::Null, &Value::Null), "{report:#}");
 }
 
@@ -1744,7 +1763,7 @@ fn repairing_an_invalid_scope_runs_the_check() {
     let invalid = |r: &TempRepo| edit(r, &property_path(RA), SORT, bad);
     let repair = |r: &TempRepo| edit(r, &property_path(RA), bad, SORT);
     let (code, report) = gate_after(invalid, repair);
-    assert_eq!((code, &report["properties"][0]["this_pr"]), (0, &json!("passed 256 examples")), "{report:#}");
+    assert_eq!((code, &report["properties"][0]["this_pr"]), (0, &json!("passed 256 inputs")), "{report:#}");
     let (code, report) = gate_after(invalid, |r| (repair(r), break_sort(r)).1);
     assert_eq!((code, &report["properties"][0]["this_pr"]), (1, &json!("counterexample")), "{report:#}");
     // Nobody can tell what it covered before, so a repair must find a file.

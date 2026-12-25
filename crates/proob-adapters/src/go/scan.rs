@@ -6,7 +6,8 @@
 //! token is a comment-only line `// proob:<text>`; it binds the `func` that
 //! follows with only blank lines and comments between, none of which declares
 //! another test.
-use crate::{TokenProblem, commented_out};
+use crate::go::rapid::MODULE;
+use crate::{TokenProblem, commented_out, declaration};
 use proob_facts::ulid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +52,17 @@ pub fn scan(text: &str) -> Vec<Token> {
         .collect()
 }
 
+/// Whether the test whose token is on `line` calls rapid itself, under the name its file imports it by.
+// shortcut: a dot import and a call in a helper function go unseen; the guide says so.
+pub fn calls_rapid(text: &str, line: usize) -> bool {
+    let import = format!("\"{MODULE}\"");
+    let name = text.lines().find_map(|l| l.split_once(&import)).map(|(before, _)| before.trim());
+    let name = name.map(|n| n.strip_prefix("import").unwrap_or(n).trim()).filter(|n| !n.is_empty()).unwrap_or("rapid");
+    let masked = mask(text);
+    let test = declaration(&masked, line);
+    ["Check", "MakeCheck"].iter().any(|f| test.contains(&format!("{name}.{f}(")))
+}
+
 /// The test a masked line declares: `func TestXxx(t *testing.T) {`.
 fn test_name(line: &str) -> Result<String, TokenProblem> {
     let Some(rest) = line.strip_prefix("func").filter(|r| r.starts_with([' ', '\t', '('])).map(str::trim_start) else {
@@ -90,7 +102,7 @@ fn word(text: &str) -> String {
 
 /// The text with strings, runes and comments replaced by spaces; newlines are
 /// kept so lines align, and a line comment keeps its `//`.
-fn mask(text: &str) -> String {
+pub(crate) fn mask(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -196,6 +208,22 @@ mod tests {
         assert_eq!(one(old), Ok("TestX".to_string()), "an old version of the same test");
         let after = "func TestX(t *testing.T) {\n}\n\n// func TestGone(t *testing.T) {\n";
         assert_eq!(one(after), Ok("TestX".to_string()), "a comment below the test");
+    }
+
+    #[test]
+    fn only_the_tests_own_source_says_that_it_calls_rapid() {
+        let calls = |import: &str, body: &str| {
+            let after = "func helper(t *testing.T) { rapid.Check(t, r.Check(t)) }";
+            calls_rapid(
+                &format!("import {import}\n// proob:{ID}\nfunc TestX(t *testing.T) {{\n{body}\n}}\n{after}\n"),
+                2,
+            )
+        };
+        let usual = "\"pgregory.net/rapid\"";
+        assert!(calls(usual, "\tif no() {\n\t\treturn\n\t}\n\trapid.Check(t, f)"));
+        assert!(calls(usual, "for _, c := range cs { t.Run(c, rapid.MakeCheck(f)) }"));
+        assert!(calls("(\n\tr \"pgregory.net/rapid\"\n)", "r.Check(t, f)"));
+        assert!(!calls(usual, "// rapid.Check(t, f)\n\thelper(t)\n\t_ = \"} rapid.Check(\""));
     }
 
     #[test]

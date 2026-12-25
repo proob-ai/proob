@@ -380,8 +380,8 @@ fn error_annotation(row: &Row) -> String {
     let message = format!(
         "{}: {} ({}); this PR: {}",
         row.title,
-        vocab::row_word(&row.verdict),
-        vocab::row_reason(&row.verdict, Some(row.kind)),
+        vocab::row_word(row),
+        vocab::row_reason(row),
         vocab::this_pr(row.this_pr.as_ref())
     );
     annotation(Level::Error, &[("file", &row.path), ("title", "proob gate")], &message)

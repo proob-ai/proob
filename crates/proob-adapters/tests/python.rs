@@ -509,6 +509,16 @@ fn errored(outcome: CheckOutcome) -> String {
     }
 }
 
+#[test]
+fn a_test_that_skips_itself_is_not_tested() {
+    let decorated = "@pytest.mark.skip\n@given(st.integers())\ndef test_bound(x):\n    pass\n";
+    let called = "@given(st.integers())\ndef test_bound(x):\n    pytest.skip()\n";
+    for body in [decorated, called] {
+        let why = errored(check_bound("", body, Cases::AtLeast(Budget(256))));
+        assert!(why.starts_with("not tested: the test skipped itself; "), "{why}");
+    }
+}
+
 /// A test's own `@settings(max_examples=1)` overrides proob's profile; the
 /// bug below needs an odd total, which one example rarely draws.
 #[test]
@@ -542,7 +552,7 @@ fn a_test_with_more_examples_than_the_minimum_runs_and_reports_its_own() {
 fn a_failure_beyond_the_minimum_carries_the_count_that_replays_it() {
     let rare = "@settings(max_examples=1000)\n@given(st.integers(0, 1100))\ndef test_bound(x):\n    assert x != 777\n";
     let found = check_bound("", rare, Cases::AtLeast(Budget(256)));
-    assert!(matches!(found, CheckOutcome::Counterexample { budget: Some(Budget(1000)), .. }), "{found:?}");
+    assert!(matches!(found, CheckOutcome::Counterexample { count: Count::Cases(Budget(1000)), .. }), "{found:?}");
     assert_eq!(check_bound("", rare, Cases::Exactly(Budget(1000))), found);
     assert_eq!(check_bound("", rare, Cases::Exactly(Budget(256))), passed(256), "the seed alone stops short of it");
 }

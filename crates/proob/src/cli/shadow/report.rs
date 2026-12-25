@@ -39,11 +39,12 @@ use crate::cli::adapters::{Discovered, discover};
 use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::hashes;
+use crate::cli::vocab::plural;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::Language;
 use proob_effects::github::{GITHUB, Origin, ssh_host};
 use proob_facts::config::Config;
-use proob_facts::evidence::{EvidenceKind, OutcomeRecord, Replay};
+use proob_facts::evidence::{EvidenceKind, OutcomeRecord, Replay, not_tested};
 use proob_facts::paths::RESULTS_DIR;
 use proob_facts::property::SeverityName;
 use proob_facts::results::{RESULTS_FILE, RunResultRecord, parse_results};
@@ -61,7 +62,7 @@ pub enum Outcome {
     /// A test is bound but has not run since the property or its test last changed.
     NotRun,
     Passes {
-        /// Absent when proob could not read the count, or the test generates no cases.
+        /// 0 when the test generates no cases; absent when proob could not read the count.
         #[serde(skip_serializing_if = "Option::is_none")]
         cases: Option<u64>,
         seed: String,
@@ -320,8 +321,12 @@ fn result_text(r: &Row) -> String {
         Outcome::NoTest => "not run yet: /proob:falsify".to_string(),
         Outcome::NotRun => format!("not run yet: proob --shadow run check {id}"),
         Outcome::Passes { cases, seed } => {
-            let cases = cases.map_or("without a case count".to_string(), |n| format!("{n} cases"));
-            format!("passes {cases} (seed {seed}) · {}", strength_text(id, &r.strength))
+            let passes = match cases {
+                Some(0) => "passes, fixed examples only".to_string(),
+                Some(n) => format!("passes {n} input{} (seed {seed})", plural(*n)),
+                None => format!("passes, input count unknown (seed {seed})"),
+            };
+            format!("{passes} · {}", strength_text(id, &r.strength))
         }
         Outcome::Checks { within_bounds: false } => {
             format!("the proof checks locally · {}", strength_text(id, &r.strength))
@@ -334,6 +339,9 @@ fn result_text(r: &Row) -> String {
             format!("fails: input {input} · replay: proob --shadow run check {id} --seed {s}{budget}")
         }
         Outcome::Fails { input, seed: None, .. } => format!("fails: {input} · rerun: proob --shadow run check {id}"),
+        Outcome::Errored { reason } if not_tested(reason).is_some() => {
+            format!("{reason} · retry: proob --shadow run check {id}")
+        }
         Outcome::Errored { reason } => format!("could not run: {reason} · retry: proob --shadow run check {id}"),
     }
 }
@@ -539,6 +547,16 @@ mod tests {
             text(r#"{"result":"verified","checks":13}"#).starts_with("verified locally within the harness's bounds")
         );
         assert!(text(r#"{"result":"verified","rlimit":10}"#).starts_with("the proof checks locally"));
+    }
+
+    #[test]
+    fn fixed_examples_and_a_test_that_tried_nothing_are_named() {
+        let text = |o: &str| result_text(&row(outcome_of(&record(o).outcome, None), Strength::NotScored));
+        assert!(text(r#"{"result":"no_counterexample","budget":0}"#).starts_with("passes, fixed examples only · "));
+        assert!(text(r#"{"result":"no_counterexample","budget":256}"#).starts_with("passes 256 inputs (seed "));
+        assert!(text(r#"{"result":"no_counterexample"}"#).starts_with("passes, input count unknown (seed "));
+        let skipped = text(r#"{"result":"errored","reason":"not tested: the test skipped itself; bound test"}"#);
+        assert!(skipped.starts_with("not tested: the test skipped itself; bound test · retry: "), "{skipped}");
     }
 
     fn row(outcome: Outcome, strength: Strength) -> Row {

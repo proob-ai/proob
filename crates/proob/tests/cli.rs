@@ -260,7 +260,7 @@ fn a_positive_result_from_this_pr_never_holds() {
     let out = run(k.check(Some(&results)).arg("--json"));
     assert_eq!(out.code, 0, "{}", out.stderr);
     let rows = rows_by_id(&out.json());
-    assert_eq!(rows[PROP_A]["this_pr"], "passed 256 examples");
+    assert_eq!(rows[PROP_A]["this_pr"], "passed 256 inputs");
     assert_ne!(rows[PROP_A]["verdict"]["word"], "holds");
     assert_eq!(rows[PROP_J]["this_pr"], "verified");
     assert_ne!(rows[PROP_J]["verdict"]["word"], "holds");

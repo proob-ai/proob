@@ -1,14 +1,14 @@
 //! The user-facing vocabulary: the plan's seven words, their modifiers, the
 //! reason column, and the "this PR" column. Both renderers (Markdown and
 //! JSON) read these, so the words agree everywhere they appear (R9).
-use crate::cli::report::{RowUnverified, RowVerdict};
+use crate::cli::report::{Row, RowUnverified, RowVerdict};
 use proob_core::preview::Remedy;
 use proob_core::types::{
     Approval, BrokenWhy, Ineligible, Kind, Known, NotCheckedWhy, ReApproveWhy, Secs, Sig, Source, UnreviewedReason,
     Verdict,
 };
 use proob_facts::date::Date;
-use proob_facts::evidence::OutcomeRecord;
+use proob_facts::evidence::{OutcomeRecord, not_tested};
 use proob_facts::results::RunResultRecord;
 
 /// The status column: the word with its modifiers.
@@ -118,9 +118,11 @@ fn source_words(source: Source) -> &'static str {
     }
 }
 
-/// The status column of a row that reached no verdict.
-pub fn row_word(v: &RowVerdict) -> String {
-    match v {
+/// The status column. A check that tried nothing found nothing wrong: the
+/// row blocks as a runner error does, but nothing is `Broken`.
+pub fn row_word(row: &Row) -> String {
+    match &row.verdict {
+        _ if row.not_tested() => "Not checked".to_string(),
         RowVerdict::Derived(d) => word(&d.verdict),
         RowVerdict::Proposal => "Proposed".to_string(),
         RowVerdict::Unverified(RowUnverified::RateLimited) => "Unverified (rate limited)".to_string(),
@@ -128,9 +130,10 @@ pub fn row_word(v: &RowVerdict) -> String {
     }
 }
 
-pub fn row_reason(v: &RowVerdict, kind: Option<Kind>) -> String {
-    match v {
-        RowVerdict::Derived(d) => reason(&d.verdict, kind),
+pub fn row_reason(row: &Row) -> String {
+    match &row.verdict {
+        _ if row.not_tested() => "not tested on this PR".to_string(),
+        RowVerdict::Derived(d) => reason(&d.verdict, Some(row.kind)),
         RowVerdict::Proposal => "never reviewed (not on the default branch)".to_string(),
         RowVerdict::Unverified(u) => u.reason(),
     }
@@ -140,14 +143,15 @@ pub fn row_reason(v: &RowVerdict, kind: Option<Kind>) -> String {
 pub fn this_pr(record: Option<&RunResultRecord>) -> String {
     match record.map(|r| &r.outcome) {
         None => "not run".to_string(),
-        Some(OutcomeRecord::NoCounterexample { budget: Some(n) }) => format!("passed {n} example{}", plural(*n)),
-        Some(OutcomeRecord::NoCounterexample { budget: None }) => "passed, no example count".to_string(),
+        Some(OutcomeRecord::NoCounterexample { budget: Some(0) }) => "passed, fixed examples only".to_string(),
+        Some(OutcomeRecord::NoCounterexample { budget: Some(n) }) => format!("passed {n} input{}", plural(*n)),
+        Some(OutcomeRecord::NoCounterexample { budget: None }) => "passed, input count unknown".to_string(),
         Some(OutcomeRecord::Counterexample { .. }) => "counterexample".to_string(),
         Some(OutcomeRecord::Verified { .. }) => "verified".to_string(),
         Some(OutcomeRecord::ProofFailed { .. }) => "proof failed".to_string(),
         Some(OutcomeRecord::NoViolation) => "no violation".to_string(),
         Some(OutcomeRecord::Violation { .. }) => "violation".to_string(),
-        Some(OutcomeRecord::Errored { .. }) => "runner error".to_string(),
+        Some(OutcomeRecord::Errored { reason }) => not_tested(reason).unwrap_or("runner error").to_string(),
         Some(OutcomeRecord::Scored { killed, survived, .. }) => format!("scored {killed} killed, {survived} survived"),
         Some(OutcomeRecord::NoMutants) => "no mutants".to_string(),
     }

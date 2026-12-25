@@ -163,11 +163,13 @@ Never run the check in a scratch copy, or with flags of your own, and report tha
 Quote the JSON `outcome` and `replay` fields. The wording per `outcome.result`:
 
 - `no_counterexample`: "passed locally (seed `replay.seed`, `outcome.budget` cases): unverified
-  until the default-branch run". When `outcome.budget` is absent, write "no case count".
+  until the default-branch run". When `outcome.budget` is absent, write "no case count". When it
+  is 0, write "passed locally, fixed examples only": the test generated no inputs, so it is no
+  property test yet, and there is no `replay`.
   Not "holds", not "verified", not "proven". A local pass is a reason to open the PR, nothing more.
 - `counterexample`: give `outcome.witness` and `replay.seed` verbatim, the replay command
   `proob run check <id> --seed <seed> --budget <replay.cases>` (no `--budget` when `replay.cases` is
-  absent), and exactly two exits for the human: fix the code, or amend
+  absent; without a `replay`, the test generated no inputs, so give the command with no seed), and exactly two exits for the human: fix the code, or amend
   the statement as a new PR to the property file, which re-enters review. Then stop. You do not
   pick an exit, do not edit the property file, do not loosen the generators or the assertion, and
   do not add `#[ignore]`. Until an exit is taken the gate will show this property as
@@ -179,7 +181,9 @@ Quote the JSON `outcome` and `replay` fields. The wording per `outcome.result`:
   the statement. Do not narrow the generator yourself: an unexpected input is exactly what a
   property test is for.
 - `errored`: quote `outcome.reason`. A missing tool, a wrong toolchain, or a test that did not
-  compile is an environment or syntax problem you may fix; the test's strength is not.
+  compile is an environment or syntax problem you may fix; the test's strength is not. A reason
+  that begins "not tested: …" means the test ran and tried nothing (a skip, `#[ignore]`, an early
+  return, an empty table): never report it as a pass; make the test generate inputs.
 
 For a Kani harness:
 

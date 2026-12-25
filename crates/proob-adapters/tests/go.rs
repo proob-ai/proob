@@ -136,13 +136,13 @@ fn a_property_that_holds_passes_with_the_count_rapid_printed() {
 
 #[test]
 fn a_counterexample_is_shrunk_replays_and_writes_nothing() {
-    let CheckOutcome::Counterexample { witness, budget, replay } = check(&fixture(), B, &[], DEFAULT).outcome else {
+    let CheckOutcome::Counterexample { witness, count, replay } = check(&fixture(), B, &[], DEFAULT).outcome else {
         panic!("Clamp forgets hi")
     };
     assert_eq!(witness.render(), "lo = 0, hi = 0, x = 1; Clamp(1, 0, 0) = 1");
-    assert_eq!((budget, replay), (Some(Budget::DEFAULT), Seed(42)));
+    assert_eq!((count, replay), (Count::Cases(Budget::DEFAULT), Seed(42)));
     let again = check(&fixture(), B, &[], Cases::Exactly(Budget::DEFAULT)).outcome;
-    assert_eq!(again, CheckOutcome::Counterexample { witness, budget, replay });
+    assert_eq!(again, CheckOutcome::Counterexample { witness, count, replay });
     assert!(!fixture().join("interval/testdata").exists(), "rapid left a failure file");
 }
 
@@ -166,11 +166,11 @@ fn a_test_that_did_not_run_to_a_pass_is_errored() {
         let why = errored(&[("x_test.go", &test_file(body, more))], &[]);
         assert!(why.contains(expected), "{expected}: {why}");
     };
-    says("t.Skip(\"not today\")", "", "was skipped, so it checked nothing");
+    says("t.Skip(\"not today\")", "", "not tested: the test skipped itself; bound test `x_test.go::TestX` was skipped");
     says(
         "t.Run(\"linux\", func(t *testing.T) { t.Skip() })",
         "",
-        "skipped its subtest `TestX/linux`, so that part was not checked; run it on a system",
+        "not tested: the test skipped a part of itself; bound test `x_test.go::TestX` skipped its subtest `TestX/linux`, so that part was not checked; run it on a system",
     );
     says(PASSES, "func TestMain(m *testing.M) { os.Exit(0) }", "go ran no test");
     says(PASSES, "func TestMain(m *testing.M) { m.Run(); os.Exit(1) }", "passed but its package failed (exit code 1)");
@@ -188,6 +188,18 @@ fn a_test_that_did_not_run_to_a_pass_is_errored() {
         "",
         "flaky test",
     );
+}
+
+#[test]
+fn a_test_that_calls_rapid_and_generates_nothing_is_not_tested() {
+    let guarded = format!("if os.Getenv(\"PROOB_NO_SUCH\") == \"\" {{ return }}; {PASSES}");
+    let empty = format!("for _, name := range []string{{}} {{ t.Run(name, func(t *testing.T) {{ {PASSES} }}) }}");
+    for body in [guarded.as_str(), &empty] {
+        let why = errored(&[("x_test.go", &test_file(body, ""))], &[]);
+        assert!(why.starts_with("not tested: the test generated no inputs; "), "{why}");
+    }
+    let helper = format!("func helper(t *testing.T) {{ if false {{ {PASSES} }} }}");
+    assert_eq!(ran(&[("x_test.go", &test_file("helper(t)", &helper))], &[], DEFAULT), Count::NoCases, "out of sight");
 }
 
 #[test]
