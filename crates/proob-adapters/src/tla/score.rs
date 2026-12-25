@@ -50,13 +50,16 @@ pub enum Fate {
 pub fn fate_of(class: &Class, code: Option<i32>, name: &str) -> Fate {
     match class {
         Class::InvariantViolated { invariant, .. } if invariant == name && code != Some(0) => Fate::Killed,
-        Class::TemporalViolated { .. } if code != Some(0) => Fate::Killed,
+        Class::PropertyViolated { property, .. } if property == name && code != Some(0) => Fate::Killed,
+        Class::ConjunctViolated { .. } | Class::TemporalViolated { .. } if code != Some(0) => Fate::Killed,
         Class::NoError if code == Some(0) => Fate::Survived,
         Class::OutOfMemory => Fate::Timeout,
         // A mutant that leaves no reachable state is checked against nothing: no verdict.
         Class::NoError
         | Class::NoStates
         | Class::InvariantViolated { .. }
+        | Class::PropertyViolated { .. }
+        | Class::ConjunctViolated { .. }
         | Class::TemporalViolated { .. }
         | Class::Deadlock { .. }
         | Class::ParseError { .. }
@@ -173,6 +176,13 @@ mod tests {
         assert_eq!(fate_of(&violated, Some(12), "Inv"), Fate::Killed);
         assert_eq!(fate_of(&violated, Some(12), "Other"), Fate::Unviable, "not the bound invariant");
         assert_eq!(fate_of(&Class::TemporalViolated { trace: Vec::new() }, Some(13), "P"), Fate::Killed);
+        let action = Class::PropertyViolated { property: "P".into(), trace: Vec::new() };
+        assert_eq!(fate_of(&action, Some(13), "P"), Fate::Killed);
+        assert_eq!(fate_of(&action, Some(13), "Other"), Fate::Unviable, "not the bound property");
+        assert_eq!(fate_of(&action, Some(0), "P"), Fate::Unviable, "the exit code must agree");
+        let conjunct =
+            Class::ConjunctViolated { at: "line 1, col 1 to line 1, col 2 of module M".into(), trace: Vec::new() };
+        assert_eq!(fate_of(&conjunct, Some(13), "P"), Fate::Killed);
         assert_eq!(fate_of(&Class::NoError, Some(0), "Inv"), Fate::Survived);
         assert_eq!(fate_of(&Class::NoError, Some(1), "Inv"), Fate::Unviable);
         assert_eq!(
