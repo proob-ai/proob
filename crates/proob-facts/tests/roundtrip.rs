@@ -160,6 +160,7 @@ fn language() -> impl Strategy<Value = Language> {
         Just(Language::Verus),
         Just(Language::Python),
         Just(Language::Tla),
+        Just(Language::Go),
         Just(Language::Kani)
     ]
 }

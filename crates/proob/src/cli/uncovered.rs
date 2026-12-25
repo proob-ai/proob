@@ -51,6 +51,7 @@ fn extensions_of(language: Language) -> &'static [&'static str] {
         Language::Rust | Language::Verus | Language::Kani => &["rs"],
         Language::Python => &["py"],
         Language::Tla => &["tla"],
+        Language::Go => &["go"],
     }
 }
 

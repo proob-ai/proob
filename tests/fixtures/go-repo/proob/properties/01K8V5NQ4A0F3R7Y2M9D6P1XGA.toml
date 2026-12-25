@@ -1,0 +1,7 @@
+id = "01K8V5NQ4A0F3R7Y2M9D6P1XGA"
+title = "Merged intervals are disjoint and lose nothing"
+statement = "Merging intervals yields sorted, pairwise-disjoint intervals that cover every point of the input and no other point."
+scope = ["interval/interval.go"]
+severity = "medium"
+rationale = "A schedule built from merged busy times double-books when a point is lost."
+kind = "test"

@@ -214,6 +214,7 @@ fn check_bindings(
                 Language::Rust | Language::Verus | Language::Kani => (".rs", root),
                 Language::Python => (".py", root),
                 Language::Tla => (".tla", root),
+                Language::Go => (".go", root),
             }
         })
         .collect()
@@ -224,7 +225,7 @@ pub fn proof_item(l: Language) -> &'static str {
     match l {
         Language::Kani => "a Kani harness",
         Language::Verus => "a verus! item",
-        Language::Rust | Language::Python | Language::Tla => "a proof",
+        Language::Rust | Language::Python | Language::Tla | Language::Go => "a proof",
     }
 }
 

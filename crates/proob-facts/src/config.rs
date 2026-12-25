@@ -167,6 +167,8 @@ pub enum Language {
     /// Kani harnesses in ordinary Rust crates: `runner = "kani"`,
     /// `mutation_tool = "cargo-mutants"`.
     Kani,
+    /// rapid tests: `runner = "go-test"`, `mutation_tool = "none"` (strength is not measured yet).
+    Go,
 }
 
 /// How much of a counterexample evidence records carry.

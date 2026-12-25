@@ -1,0 +1,197 @@
+//! What the adapter knows about rapid (pgregory.net/rapid), read from v1.3.0:
+//! the environment that sets a run's count and seed, and what it prints.
+use crate::{Budget, Cases, Count, Seed};
+
+pub const MODULE: &str = "pgregory.net/rapid";
+/// The first release that reads the environment; an older one ignores it without a word.
+pub const FIRST_WITH_ENV: (u32, u32) = (1, 3);
+pub const CHECKS: &str = "RAPID_CHECKS";
+pub const SEED: &str = "RAPID_SEED";
+/// Write no failure file under `testdata/rapid`.
+pub const NO_FAILFILE: &str = "RAPID_NOFAILFILE";
+pub const FAILFILE: &str = "RAPID_FAILFILE";
+
+const DRAW: &str = "draw ";
+const FLAKY: &str = "flaky test, can not reproduce a failure";
+const STARVED: &str = "only generated ";
+const REPRODUCE: &str = "To reproduce, specify";
+
+/// The count and seed a run asks rapid for, and the count a pass must show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ask {
+    pub checks: Budget,
+    pub seed: Seed,
+    /// A test's own count, set in its code, wins over [`CHECKS`]; it stands
+    /// when it is no lower than this.
+    pub least: Budget,
+}
+
+/// `inherited` is the count the user's own environment sets.
+pub fn ask(cases: Cases, seed: Seed, inherited: Option<&str>) -> Ask {
+    let own = inherited.and_then(|v| v.parse().ok()).map_or(Budget(0), Budget);
+    let (checks, least) = match cases {
+        Cases::Exactly(n) => (n, n.min(Budget::DEFAULT)),
+        Cases::AtLeast(n) => (n.max(own), n.min(Budget::DEFAULT).max(own)),
+    };
+    // rapid reads 0 as "a random seed".
+    Ask { checks, seed: Seed(seed.0.max(1)), least }
+}
+
+/// What follows `[rapid] ` on a line `testing` prefixed with its place (`x_test.go:11: `).
+// shortcut: a test can log such a line itself; it can only lower the count of a test that also runs rapid.
+fn said(line: &str) -> Option<&str> {
+    let (place, text) = line.trim_start().split_once(": [rapid] ")?;
+    let (file, n) = place.rsplit_once(':')?;
+    (file.ends_with(".go") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+}
+
+/// The cases a passing test ran: the fewest any of its `rapid.Check` calls passed.
+pub fn count(printed: &str) -> Count {
+    let said: Vec<&str> = printed.lines().filter_map(said).collect();
+    let passed = said.iter().filter_map(|t| t.strip_prefix("OK, passed "));
+    let counts: Option<Vec<u32>> = passed.map(|t| t.split_once(" tests")?.0.parse().ok()).collect();
+    match counts.map(|c| c.into_iter().min()) {
+        Some(Some(n)) => Count::Cases(Budget(n)),
+        Some(None) if said.is_empty() => Count::NoCases,
+        _ => Count::Unread,
+    }
+}
+
+/// Why a failed test is no counterexample: rapid gave up, or its failure did not come back.
+pub fn gave_up(printed: &str) -> Option<String> {
+    let said: Vec<&str> = printed.lines().filter_map(said).collect();
+    if said.iter().any(|t| headline(t).is_some()) {
+        return None;
+    }
+    said.iter().find_map(|t| match t {
+        t if t.starts_with(STARVED) => {
+            Some(format!("rapid {t}: too many inputs were skipped; generate valid ones instead of filtering"))
+        }
+        t if t.starts_with(FLAKY) => Some(format!(
+            "rapid says: {t}. The test gives different results for the same input, so there is no example to replay"
+        )),
+        _ => None,
+    })
+}
+
+/// The reason in `failed after 8 tests: big` or `panic after 0 tests: …`.
+fn headline(said: &str) -> Option<&str> {
+    let rest = said.strip_prefix("failed after ").or_else(|| said.strip_prefix("panic after "))?;
+    rest.split_once(" tests: ").map(|(_, why)| why)
+}
+
+/// The witness of a failed test: for rapid, the shrunk draws and the reason
+/// (`lo = 18, names = []string{"", ""}; lo too big: 18`), then a warning when
+/// the seed does not replay it; for any other failure, what it printed, up to
+/// the first goroutine trace.
+pub fn witness_text(printed: &str, seed: Seed) -> String {
+    let mut lines = printed.lines().skip_while(|l| said(l).and_then(headline).is_none());
+    let Some(first) = lines.next().and_then(said).and_then(headline) else { return plain_text(printed) };
+    let rest: Vec<&str> = lines.collect();
+    let more = rest.iter().map(|l| l.trim()).take_while(|l| !l.starts_with(REPRODUCE)).filter(|l| !l.is_empty());
+    let why = std::iter::once(first.trim()).chain(more).collect::<Vec<_>>().join("; ");
+    let draws: Vec<String> = rest
+        .iter()
+        .take_while(|l| said(l).and_then(headline).is_none())
+        .filter_map(|l| said(l)?.strip_prefix(DRAW)?.split_once(": "))
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    let example = [draws.join(", "), why].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
+    match rest.iter().find(|l| l.trim().starts_with(REPRODUCE)).and_then(|l| no_replay(l, seed)) {
+        Some(warning) => format!("{example} ({warning})"),
+        None => example,
+    }
+}
+
+/// Why the seed proob sent does not replay the failure `line` tells how to
+/// reproduce: it came from a stored failure file, or from another seed. rapid
+/// adds the number of the case to the seed before each one, so its own
+/// is the sent one plus 1 + 2 + … + k.
+fn no_replay(line: &str, sent: Seed) -> Option<String> {
+    let Some((_, own)) = line.split_once("-rapid.seed=") else {
+        let file = line.split_once("-rapid.failfile=").map_or("a failure file", |(_, f)| f.trim());
+        return Some(format!("replayed from {file}; the seed alone does not find it where that file is missing"));
+    };
+    let follows = own.trim().parse::<u64>().is_ok_and(|own| {
+        let twice = 2 * u128::from(own.wrapping_sub(sent.0));
+        let k = twice.isqrt();
+        k * (k + 1) == twice
+    });
+    (!follows).then(|| "rapid did not use proob's seed, so the replay command may not find it again".to_string())
+}
+
+fn plain_text(printed: &str) -> String {
+    let noise = ["=== ", "--- ", "goroutine "];
+    printed
+        .lines()
+        .map(str::trim)
+        .take_while(|l| !l.starts_with("goroutine "))
+        .filter(|l| !l.is_empty() && !noise.iter().any(|n| l.starts_with(n)))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAILED: &str = "=== RUN   TestFail\n    ev_test.go:15: [rapid] failed after 0 tests: lo too big: 18\n        To reproduce, specify -run=\"TestFail\" -rapid.seed=42\n        Failed test output:\n    ev_test.go:16: [rapid] draw lo: 18\n    ev_test.go:17: [rapid] draw names: []string{\"\", \"\"}\n    ev_test.go:19: lo too big: 18\n--- FAIL: TestFail (0.01s)\n";
+
+    #[test]
+    fn a_count_is_the_fewest_rapid_printed() {
+        let ok = |n: u32| format!("    x_test.go:11: [rapid] OK, passed {n} tests (114.084µs)\n");
+        assert_eq!(count(&ok(256)), Count::Cases(Budget(256)));
+        assert_eq!(count(&(ok(3000) + &ok(256))), Count::Cases(Budget(256)));
+        assert_eq!(count("--- PASS: TestX (0.00s)\n"), Count::NoCases);
+        assert_eq!(
+            count("[rapid] OK, passed 9999 tests (1s)\n"),
+            Count::NoCases,
+            "printed by the test, not logged by rapid"
+        );
+        assert_eq!(count("    x_test.go:11: [rapid] all 256 passed\n"), Count::Unread, "another wording");
+        assert_eq!(count("    x_test.go:11: [rapid] OK, passed many tests\n"), Count::Unread);
+    }
+
+    #[test]
+    fn the_count_asked_for_is_never_below_the_projects_own() {
+        let of = |cases, own| {
+            let a = ask(cases, Seed(0), own);
+            (a.checks.0, a.least.0, a.seed.0)
+        };
+        assert_eq!(of(Cases::AtLeast(Budget(256)), None), (256, 256, 1), "seed 0 would be a random one");
+        assert_eq!(of(Cases::AtLeast(Budget(256)), Some("1000")), (1000, 1000, 1));
+        assert_eq!(of(Cases::AtLeast(Budget(256)), Some("10")), (256, 256, 1));
+        assert_eq!(of(Cases::AtLeast(Budget(10_000)), None), (10_000, 256, 1), "a test's own 500 stands");
+        assert_eq!(of(Cases::Exactly(Budget(40)), Some("1000")), (40, 40, 1));
+    }
+
+    #[test]
+    fn a_failure_reads_as_its_draws_and_its_reason() {
+        assert_eq!(witness_text(FAILED, Seed(42)), "lo = 18, names = []string{\"\", \"\"}; lo too big: 18");
+        let panic = "    x_test.go:26: [rapid] panic after 0 tests: runtime error: index out of range [0] with length 0\n        To reproduce, specify -run=\"TestP\" -rapid.seed=42\n        Traceback:\n            /x_test.go:29 in p.TestP.func1\n        Failed test output:\n    x_test.go:28: [rapid] draw i: 0\n";
+        assert_eq!(witness_text(panic, Seed(42)), "i = 0; runtime error: index out of range [0] with length 0");
+        let plain = "=== RUN   TestE\n    x_test.go:23: plain error\n        second line\n--- FAIL: TestE (0.00s)\n";
+        assert_eq!(witness_text(plain, Seed(1)), "x_test.go:23: plain error; second line");
+        let boom = "=== RUN   TestP\n--- FAIL: TestP (0.00s)\npanic: boom [recovered, repanicked]\n\ngoroutine 19 [running]:\ntesting.x()\n";
+        assert_eq!(witness_text(boom, Seed(1)), "panic: boom [recovered, repanicked]");
+    }
+
+    #[test]
+    fn a_failure_the_seed_does_not_replay_says_so() {
+        let eighth = FAILED.replace("seed=42", "seed=78");
+        assert!(!witness_text(&eighth, Seed(42)).contains("replay"), "42 + (1 + … + 8)");
+        assert!(witness_text(&FAILED.replace("seed=42", "seed=79"), Seed(42)).contains("did not use proob's seed"));
+        assert!(!witness_text(&FAILED.replace("seed=42", "seed=2"), Seed(u64::MAX)).contains("replay"), "it wraps");
+        let stored = FAILED.replace("-rapid.seed=42", "-rapid.failfile=\"testdata/rapid/TestFail/a.fail\"");
+        assert!(witness_text(&stored, Seed(42)).contains("replayed from \"testdata/rapid/TestFail/a.fail\""));
+    }
+
+    #[test]
+    fn giving_up_is_not_a_counterexample() {
+        let starved = "    x_test.go:50: [rapid] only generated 22 valid tests from 2582 total (10.4ms)\n";
+        assert!(gave_up(starved).is_some_and(|w| w.contains("only generated 22 valid tests")));
+        assert!(gave_up("    x_test.go:56: [rapid] flaky test, can not reproduce a failure\n").is_some());
+        assert_eq!(gave_up(FAILED), None);
+        assert_eq!(gave_up(&(starved.to_string() + FAILED)), None, "a real failure beside it");
+    }
+}

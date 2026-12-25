@@ -1,0 +1,7 @@
+id = "01K8V5NQ4A0F3R7Y2M9D6P1XGB"
+title = "A clamped value stays in its range"
+statement = "Clamping a value to lo and hi, with lo not above hi, yields a value from lo to hi."
+scope = ["interval/interval.go"]
+severity = "medium"
+rationale = "A value past the limit is what the clamp exists to prevent."
+kind = "test"

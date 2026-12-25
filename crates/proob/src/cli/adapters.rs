@@ -130,6 +130,7 @@ pub fn adapter_error(e: AdapterError) -> CliError {
             second.to_string(),
             format!("binding token `proob:{id}` is already bound at {first}; a property binds one check"),
         ),
+        AdapterError::Unmeasured { .. } => CliError::Usage(e.to_string()),
         other => CliError::failed(format!("adapter: {other}")),
     }
 }

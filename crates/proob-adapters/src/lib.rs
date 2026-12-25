@@ -18,11 +18,12 @@
 //! closed grammar first (`argv.rs` is the one place both are built).
 //!
 //! The Rust adapter (`rust`), the Verus adapter (`verus`), the Kani adapter
-//! (`kani`), the Python adapter (`python`), and the TLA+ adapter (`tla`) are
-//! here. A language without an adapter yet would be left out by
+//! (`kani`), the Python adapter (`python`), the TLA+ adapter (`tla`), and the
+//! Go adapter (`go`, check only) are here. A language without an adapter yet would be left out by
 //! `adapters_for`, so every property in such a repository renders `Not
 //! checked (no adapter)` rather than failing or faking.
 pub mod argv;
+pub mod go;
 pub mod kani;
 pub mod mutation;
 pub mod python;
@@ -305,6 +306,12 @@ pub enum TokenProblem {
     NonAsciiName { function: String },
     /// Python: the token is in a file pytest does not collect (`test_*.py`, `*_test.py`).
     NotATestFile,
+    /// Go: no `func` follows the token before the next declaration.
+    NoGoFunction,
+    /// Go: a `func` follows that `go test` does not run as a test, or proob cannot name.
+    NotAGoTest { function: String, why: &'static str },
+    /// Go: the token is in a file `go test` does not read tests from.
+    NotAGoTestFile,
     /// TLA+: no definition without parameters (`Name == …`) follows the token.
     NoTlaDefinition,
     /// TLA+: the module has no `.cfg` of the same base name beside it.
@@ -361,6 +368,16 @@ impl fmt::Display for TokenProblem {
                     "binding token is in a file pytest does not collect; test files are named `test_*.py` or `*_test.py`"
                 )
             }
+            TokenProblem::NoGoFunction => write!(
+                f,
+                "binding token binds nothing: write it on the line directly above a `func TestXxx(t *testing.T)`"
+            ),
+            TokenProblem::NotAGoTest { function, why } => {
+                write!(f, "binding token sits above `func {function}`, which is not a test proob can bind: {why}")
+            }
+            TokenProblem::NotAGoTestFile => {
+                write!(f, "binding token is in a file `go test` reads no tests from; test files are named `*_test.go`")
+            }
             TokenProblem::NoTlaDefinition => write!(
                 f,
                 "binding token binds nothing: write `\\* proob:<ULID>` on the line directly above the definition of the invariant or property it checks (`Name == …`, no parameters)"
@@ -406,6 +423,10 @@ pub enum AdapterError {
     Temp {
         message: String,
     },
+    /// This proob does not measure the strength of this language's checks yet.
+    Unmeasured {
+        language: Language,
+    },
 }
 
 impl fmt::Display for AdapterError {
@@ -422,6 +443,11 @@ impl fmt::Display for AdapterError {
             }
             AdapterError::Binding { check_ref, message } => write!(f, "binding `{check_ref}`: {message}"),
             AdapterError::Unsafe { value, rule } => write!(f, "`{value}` cannot be passed to a tool: {rule}"),
+            AdapterError::Unmeasured { language } => write!(
+                f,
+                "this proob does not measure strength for {} yet; the property stays at strength pending",
+                language_name(*language)
+            ),
             AdapterError::Temp { message } => write!(f, "cannot create a temporary directory: {message}"),
         }
     }
@@ -495,7 +521,9 @@ pub enum Availability {
 
 pub fn availability(language: Language) -> Availability {
     match language {
-        Language::Rust | Language::Verus | Language::Python | Language::Kani | Language::Tla => Availability::Available,
+        Language::Rust | Language::Verus | Language::Python | Language::Kani | Language::Tla | Language::Go => {
+            Availability::Available
+        }
     }
 }
 
@@ -506,6 +534,7 @@ pub fn language_name(l: Language) -> &'static str {
         Language::Python => "python",
         Language::Tla => "tla",
         Language::Kani => "kani",
+        Language::Go => "go",
     }
 }
 
@@ -584,6 +613,7 @@ pub fn adapter_for(a: &AdapterConfig, witness: WitnessPolicy) -> Result<Option<B
         Language::Python => {
             python::PythonAdapter::configured(a, root, witness).map(|p| Some(Box::new(p) as Box<dyn Adapter>))
         }
+        Language::Go => go::GoAdapter::configured(a, root, witness).map(|g| Some(Box::new(g) as Box<dyn Adapter>)),
         Language::Kani => kani::KaniAdapter::configured(a, root).map(|k| Some(Box::new(k) as Box<dyn Adapter>)),
         Language::Tla => tla::TlaAdapter::configured(a, root).map(|t| Some(Box::new(t) as Box<dyn Adapter>)),
     }
