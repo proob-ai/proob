@@ -29,6 +29,8 @@ pub fn plan(go: &Path, dir: &Path, r: &CheckRef, ask: Ask, tool_env: &[(OsString
         // rapid divides its count by five under -short.
         .arg("-short=false")
         .arg("-timeout=25m")
+        // A -skip in GOFLAGS would drop a failing subtest without a word.
+        .arg("-skip=")
         .opt("-run", &Checked::exact_regex(r.test.as_str()))
         .arg(".")
         .cwd(dir)
@@ -138,10 +140,10 @@ pub fn outcome_of(
             said(&report.package)
         ),
         GoTestClass::RanTwice => format!(
-            "go ran more than one test for `{test}`: another file of the directory declares the same name in the other package (`foo` and `foo_test`), or GOFLAGS repeats the run; rename one"
+            "go ran more than one test for `{test}`: another file of the directory declares the same name in the other package (`foo` and `foo_test`), TestMain calls m.Run() twice, or GOFLAGS repeats the run; let one test run once"
         ),
         GoTestClass::NotRun => format!(
-            "go ran no test `{test}`: it was renamed or removed, GOFLAGS skips it, or TestMain exits before the tests; {}",
+            "go ran no test `{test}`: it was renamed or removed, or TestMain exits before the tests; {}",
             said(&report.package)
         ),
         GoTestClass::NotBuilt => format!("go could not build the package of `{test}`: {}", said(&report.package)),
@@ -156,7 +158,7 @@ fn enough(printed: &str, ask: Ask, module: Option<&GoModule>) -> Result<Count, S
     match (ran, old) {
         (Count::NoCases, _) => Ok(ran),
         (_, Some(m)) => Err(format!(
-            "ran under rapid {}, which ignores proob's seed and count: run `go get {}@v1.3.0` or later",
+            "ran under rapid {}, which ignores proob's seed and count: run `go get {}@v1.3.0` or later (a replace line in go.mod or go.work wins over it)",
             m.version,
             rapid::MODULE
         )),
@@ -167,7 +169,7 @@ fn enough(printed: &str, ask: Ask, module: Option<&GoModule>) -> Result<Count, S
         (Count::Cases(_), None) => Ok(ran),
         (Count::Unread, None) => Err(format!(
             "passed, but proob cannot read how many cases rapid{} ran from what it printed, `{}`: proob reads rapid v1.3.0's wording; use that version",
-            module.map_or(String::new(), |m| format!(" {}", m.version)),
+            module.map_or(String::new(), |m| format!(" ({})", m.version)),
             rapid::unread(printed).unwrap_or_default()
         )),
     }
@@ -182,7 +184,7 @@ mod tests {
         let report = GoTestReport { class, printed: printed.into(), package: String::new() };
         let r = parse_check_ref("x_test.go::TestX").expect("ref");
         let ask = rapid::ask(Cases::AtLeast(Budget::DEFAULT), Seed(7), None);
-        let module = GoModule { version: "v1.4.0".into(), replaced: false };
+        let module = GoModule { version: "v1.4.0".into() };
         let out = Output { code: Some(code), stdout: Vec::new(), stderr: Vec::new() };
         outcome_of(&report, &r, ask, Some(&module), WitnessPolicy::Full, &out, Path::new("/repo"))
     }
@@ -191,7 +193,7 @@ mod tests {
     fn a_pass_whose_count_cannot_be_read_is_errored() {
         let printed = "    x_test.go:11: [rapid] all 10 passed\n--- PASS: TestX (0.00s)\n";
         let CheckOutcome::Errored { reason } = outcome(GoTestClass::Passed, printed, 0) else { panic!("passed") };
-        assert!(reason.contains("rapid v1.4.0") && reason.contains("`all 10 passed`"), "{reason}");
+        assert!(reason.contains("rapid (v1.4.0)") && reason.contains("`all 10 passed`"), "{reason}");
     }
 
     #[test]

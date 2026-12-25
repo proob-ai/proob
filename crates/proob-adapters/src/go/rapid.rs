@@ -43,15 +43,20 @@ pub fn ask(cases: Cases, seed: Seed, inherited: Option<&str>) -> Ask {
 
 /// What a line `testing` prefixed with its place (`x_test.go:11: `) says.
 fn logged(line: &str) -> Option<&str> {
-    let (place, text) = line.trim_start().split_once(": ")?;
+    after_place(line, ": ")
+}
+
+fn after_place<'a>(line: &'a str, separator: &str) -> Option<&'a str> {
+    let (place, text) = line.trim_start().split_once(separator)?;
     let (file, n) = place.rsplit_once(':')?;
     (file.ends_with(".go") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(text)
 }
 
-/// What rapid itself says on such a line.
+/// What rapid itself says on such a line, also behind text the code under test
+/// printed without a newline (`progress: 50%    x_test.go:11: [rapid] OK, …`).
 // shortcut: a test can log such a line itself; it can only lower the count of a test that also runs rapid.
 fn said(line: &str) -> Option<&str> {
-    logged(line)?.strip_prefix("[rapid] ")
+    after_place(line, ": [rapid] ")
 }
 
 /// The number in `OK, passed 256 tests (1ms)`.
@@ -133,7 +138,7 @@ pub fn witness_text(printed: &str, seed: Seed, repo: &Path) -> String {
 /// A line `go test` prints about a test: `=== RUN   TestX`, `--- FAIL: TestX (0.00s)`.
 fn is_status(line: &str) -> bool {
     let line = line.trim_start_matches(' ');
-    line.starts_with("=== ") || line.starts_with("--- FAIL: ")
+    ["=== ", "--- FAIL: ", "--- PASS: ", "--- SKIP: "].iter().any(|s| line.starts_with(s))
 }
 
 /// Lines joined into one. Of a testify report (`\tError:      \t…`, its further
@@ -234,6 +239,17 @@ mod tests {
         );
         assert_eq!(count("    x_test.go:11: [rapid] all 256 passed\n"), Count::Unread, "another wording");
         assert_eq!(count("    x_test.go:11: [rapid] OK, passed many tests\n"), Count::Unread);
+    }
+
+    #[test]
+    fn rapids_line_is_found_behind_text_without_a_newline() {
+        let after = |said: &str| format!("progress: 50%    x_test.go:11: [rapid] {said}\n");
+        assert_eq!(count(&after("OK, passed 10 tests (1ms)")), Count::Cases(Budget(10)));
+        assert!(gave_up(&after("only generated 22 valid tests from 2582 total (10.4ms)")).is_some());
+        assert!(
+            witness_text(&FAILED.replace("    ev_test.go:15", "at: 1%    ev_test.go:15"), Seed(42))
+                .starts_with("lo = 18")
+        );
     }
 
     #[test]

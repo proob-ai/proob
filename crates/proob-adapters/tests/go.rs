@@ -174,6 +174,7 @@ fn a_test_that_did_not_run_to_a_pass_is_errored() {
     );
     says(PASSES, "func TestMain(m *testing.M) { os.Exit(0) }", "go ran no test");
     says(PASSES, "func TestMain(m *testing.M) { m.Run(); os.Exit(1) }", "passed but its package failed (exit code 1)");
+    says(PASSES, "func TestMain(m *testing.M) { m.Run(); os.Exit(m.Run()) }", "TestMain calls m.Run() twice");
     says("os.Exit(3)", "", "started and never finished");
     says("undefined()", "", "could not build the package");
     says("fmt.Printf(\"%d\", \"s\")", "", "could not build the package");
@@ -190,10 +191,22 @@ fn a_test_that_did_not_run_to_a_pass_is_errored() {
 }
 
 #[test]
-fn a_test_go_was_told_to_leave_out_is_errored() {
+fn a_skip_in_goflags_drops_neither_the_test_nor_a_subtest() {
     let test = test_file(PASSES, "");
-    let skipped = errored(&[("x_test.go", &test)], &[("GOFLAGS", "-skip=TestX")]);
-    assert!(skipped.contains("go ran no test"), "{skipped}");
+    assert_eq!(ran(&[("x_test.go", &test)], &[("GOFLAGS", "-skip=TestX")], DEFAULT), Count::Cases(Budget(256)));
+    let failing = format!("{PASSES}; t.Run(\"b\", func(t *testing.T) {{ t.Fatal(\"bug\") }})");
+    let dir = module(&[("x_test.go", &test_file(&failing, ""))]);
+    let done = check(dir.path(), A, &[("GOFLAGS", "-skip=TestX/b")], DEFAULT).outcome;
+    assert!(matches!(done, CheckOutcome::Counterexample { .. }), "{done:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn files_go_ignores_are_no_part_of_a_check() {
+    let test = test_file(PASSES, "");
+    let dir = module(&[("x_test.go", &test), ("_old_test.go", &test), (".x_test.go", &test)]);
+    std::os::unix::fs::symlink("me@host.123:456", dir.path().join(".#x_test.go")).expect("an editor's lock");
+    assert_eq!(bound(dir.path(), A).files, [PathBuf::from("x_test.go")]);
 }
 
 #[test]
@@ -217,6 +230,10 @@ fn a_rapid_that_ignores_the_environment_proves_nothing() {
     let go_sum = "pgregory.net/rapid v1.2.0 h1:keKAYRcjm+e1F0oAuU5F5+YPAWcyxNNRK2wud503Gnk=\npgregory.net/rapid v1.2.0/go.mod h1:PY5XlDGj0+V1FCq0o192FdRhpKHGTRIWBgqjDBTrq04=\n";
     let why = errored(&[("x_test.go", &test), ("go.mod", go_mod), ("go.sum", go_sum)], &[]);
     assert!(why.contains("rapid v1.2.0, which ignores proob's seed") && why.contains("rapid@v1.3.0"), "{why}");
+
+    let pinned = go_mod.replace("v1.2.0", "v1.3.0") + "\nreplace pgregory.net/rapid => pgregory.net/rapid v1.2.0\n";
+    let why = errored(&[("x_test.go", &test), ("go.mod", &pinned), ("go.sum", go_sum)], &[]);
+    assert!(why.contains("rapid v1.2.0, which ignores proob's seed"), "{why}");
 }
 
 #[test]

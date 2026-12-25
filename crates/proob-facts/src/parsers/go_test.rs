@@ -75,7 +75,14 @@ fn classify(events: &[Event], name: &str) -> GoTestClass {
     let skipped = events.iter().filter(|e| e.action == "skip").find_map(|e| {
         e.test.clone().filter(|t| t == name || t.strip_prefix(name).is_some_and(|rest| rest.starts_with('/')))
     });
-    let not_built = package("build-fail") || events.iter().any(|e| e.failed_build.is_some());
+    let not_built = package("build-fail")
+        || events.iter().any(|e| {
+            // Before Go 1.24 this line is all there is of a failed build.
+            let line = e.output.trim_end();
+            let says =
+                line.starts_with("FAIL\t") && [" [build failed]", " [setup failed]"].iter().any(|s| line.ends_with(s));
+            e.failed_build.is_some() || (e.test.is_none() && says)
+        });
     match (own("run"), own("pass"), own("fail"), skipped) {
         (0, 0, 0, None) if not_built => GoTestClass::NotBuilt,
         (0, ..) => GoTestClass::NotRun,
@@ -120,12 +127,14 @@ pub fn parse_package(text: &str) -> Result<GoPackage, ParseError> {
     serde_json::from_str(text).map_err(|e| ParseError::Schema(e.to_string()))
 }
 
+/// The version of a module replaced by a fork or a directory: its number would say nothing of the code.
+pub const REPLACED: &str = "replaced";
+
 /// A module the build uses, from `go list -m -e -json <path>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoModule {
+    /// `v1.3.0`, or [`REPLACED`].
     pub version: String,
-    /// Replaced by a fork or a directory: the version says nothing of its code.
-    pub replaced: bool,
 }
 
 impl GoModule {
@@ -133,7 +142,7 @@ impl GoModule {
     pub fn is_before(&self, (major, minor): (u32, u32)) -> bool {
         let mut parts = self.version.trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok());
         match (parts.next().flatten(), parts.next().flatten()) {
-            (Some(a), Some(b)) => !self.replaced && (a, b) < (major, minor),
+            (Some(a), Some(b)) => (a, b) < (major, minor),
             _ => false,
         }
     }
@@ -142,6 +151,47 @@ impl GoModule {
 /// `None` for a module the build does not use, which has no version.
 pub fn parse_module(text: &str) -> Option<GoModule> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let version = value.get("Version")?.as_str()?.to_string();
-    Some(GoModule { version, replaced: value.get("Replace").is_some() })
+    let version = |module: &serde_json::Value| module.get("Version")?.as_str().map(str::to_string);
+    let own = version(&value)?;
+    let version = match value.get("Replace") {
+        None => own,
+        // The same module at another version.
+        Some(other) if other.get("Path") == value.get("Path") => version(other).unwrap_or_else(|| REPLACED.into()),
+        Some(_) => REPLACED.into(),
+    };
+    Some(GoModule { version })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_build_is_known_without_its_own_event() {
+        let run = |line: &str| {
+            let text = format!(
+                "{{\"Action\":\"start\",\"Package\":\"p\"}}\n{{\"Action\":\"output\",\"Package\":\"p\",\"Output\":\"{line}\\n\"}}\n{{\"Action\":\"fail\",\"Package\":\"p\"}}\n"
+            );
+            parse_go_test(&text, "TestX").expect("reads").class
+        };
+        assert_eq!(run("FAIL\\tp [build failed]"), GoTestClass::NotBuilt);
+        assert_eq!(run("FAIL\\tp [setup failed]"), GoTestClass::NotBuilt);
+        assert_eq!(run("FAIL\\tp\\t0.2s"), GoTestClass::NotRun);
+    }
+
+    #[test]
+    fn a_replaced_module_has_the_version_that_is_built() {
+        let module = |replace: &str| {
+            let text = format!("{{\"Path\":\"r\",\"Version\":\"v1.3.0\"{replace}}}");
+            parse_module(&text).expect("a module")
+        };
+        assert_eq!(module("").version, "v1.3.0");
+        let pinned = module(",\"Replace\":{\"Path\":\"r\",\"Version\":\"v1.2.0\"}");
+        assert!(pinned.version == "v1.2.0" && pinned.is_before((1, 3)), "{pinned:?}");
+        for other in [",\"Replace\":{\"Path\":\"../r\"}", ",\"Replace\":{\"Path\":\"fork/r\",\"Version\":\"v1.2.0\"}"] {
+            let replaced = module(other);
+            assert!(replaced.version == REPLACED && !replaced.is_before((1, 3)), "{replaced:?}");
+        }
+        assert_eq!(parse_module("{\"Path\":\"r\",\"Error\":{}}"), None);
+    }
 }

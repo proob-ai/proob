@@ -1,5 +1,5 @@
 //! Discovery: every `.go` file under the adapter root is scanned for tokens,
-//! leaving out the directories Go's own `./...` leaves out, and
+//! leaving out the files and directories Go itself ignores, and
 //! `node_modules/`. The binding set is every `_test.go` file of the test's
 //! directory: Go compiles them together, so a helper, a generator or a
 //! `TestMain` in any of them can change what the test means. A file a build
@@ -48,8 +48,13 @@ pub fn bindings(adapter: &GoAdapter, repo: &Path) -> Result<Vec<Binding>, Adapte
     Ok(bindings)
 }
 
+/// Go ignores a name that starts with `.` or `_`: an editor's lock link, a parked file.
+fn is_go_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".go") && !n.starts_with(['.', '_']))
+}
+
 fn is_test_file(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(TEST_SUFFIX))
+    is_go_file(path) && path.to_str().is_some_and(|p| p.ends_with(TEST_SUFFIX))
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), AdapterError> {
@@ -58,7 +63,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), AdapterError> {
             if !skip_dir(&path) {
                 walk(&path, out)?;
             }
-        } else if path.extension().is_some_and(|e| e == "go") {
+        } else if is_go_file(&path) {
             out.push(path);
         }
     }

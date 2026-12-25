@@ -312,9 +312,11 @@ it, and say so in the PR. One `rapid.Check` per bound test. Name every draw: the
 lists them by name. A test without `rapid.Check` runs once and proob records no count for it.
 
 Not a bound test: a method (testify suites), `FuzzXxx`, `TestMain`, a helper. Forbidden inside
-one: `t.Skip` (also in a subtest), `flag.Set("rapid.checks", …)`. Inside `rapid.Check`, build
-valid inputs instead of skipping bad ones: rapid gives up when too many are skipped, and the
-check ends as `errored`. When the scoped code is behind a build tag, the test file needs the same
+one: `t.Skip` (also in a subtest), `flag.Set("rapid.checks", …)`, and `flag.Set("rapid.seed", …)`:
+with a fixed seed every run repeats the same cases, and the seed proob prints was not used.
+Inside `rapid.Check`, use the inner `t` for everything, also for testify (`require.Equal(t, …)`):
+with the outer one rapid neither shrinks nor prints the example. Build valid inputs there instead
+of skipping bad ones: rapid gives up when too many are skipped, and the check ends as `errored`. When the scoped code is behind a build tag, the test file needs the same
 tag, and `run check` needs `GOFLAGS=-tags=<tag>`; say so in the PR, since the workflows need it too.
 
 Binding set: every `_test.go` file of the test's directory. Helpers in another package are not in
