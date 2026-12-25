@@ -9,8 +9,11 @@
 //! passes. On Unix the child leads its own process group, and the kill takes
 //! the whole group: a runner's own children (CBMC under `cargo kani`, a test
 //! binary under `cargo test`) would otherwise outlive it, keep its pipes open
-//! so the timeout never returns, and keep their memory. SIGINT, SIGTERM, or
-//! SIGHUP sent to proob kills every live group the same way before proob dies.
+//! so the timeout never returns, and keep their memory. cargo-nextest puts
+//! each test in a group of its own, and cargo-mutants each nextest, where only
+//! they can stop it: the group gets SIGTERM first, and SIGKILL once its leader
+//! has exited or `GRACE` has passed. SIGINT, SIGTERM, or SIGHUP sent to proob
+//! stops every live group the same way before proob dies.
 //! Environment variables are inherited and `env` is added on top: a runner
 //! needs `PATH` and `HOME`, and the caller names what else it sets.
 //!
@@ -271,11 +274,17 @@ fn io_error(program: &Path, message: &str) -> SpawnError {
     SpawnError::Io { program: program.to_path_buf(), message: message.to_string() }
 }
 
-/// Kills and waits, so no zombie outlives the call. Errors here are moot: the
+/// How long a child has to stop its own children after SIGTERM. nextest gives
+/// a test 10 s before it kills it, so this must be longer; only a child that
+/// is slow to stop uses it up.
+#[cfg(unix)]
+const GRACE: Duration = Duration::from_secs(13);
+
+/// Stops, kills and waits, so no zombie outlives the call. Errors here are moot: the
 /// caller already has the error it will report.
 fn reap(child: &mut Child) {
     #[cfg(unix)]
-    group::kill(child.id());
+    group::stop(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -284,7 +293,7 @@ fn reap(child: &mut Child) {
 mod group {
     //! Each child leads a process group whose id is its pid. The live groups
     //! sit in a fixed table of atomics, the only state a signal handler may
-    //! touch, so an interrupted proob can kill them before it dies.
+    //! touch, so an interrupted proob can stop them before it dies.
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::sync::Once;
@@ -303,11 +312,41 @@ mod group {
         HANDLERS.call_once(install);
     }
 
-    /// Kills every process in the group `pid` leads.
-    pub fn kill(pid: u32) {
+    /// Stops the group `pid` leads: SIGTERM, then SIGKILL once the leader has
+    /// exited or `GRACE` has passed. The caller still has to reap the leader.
+    pub fn stop(pid: u32) {
         if let Ok(pgid) = i32::try_from(pid) {
-            // SAFETY: kill(2) with a negative pid signals that process group; no memory is touched.
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            send(pgid, libc::SIGTERM);
+            until_exited(|| std::iter::once(pgid));
+            send(pgid, libc::SIGKILL);
+        }
+    }
+
+    fn send(pgid: i32, signal: libc::c_int) {
+        // SAFETY: kill(2) with a negative pid signals that process group; no memory is touched.
+        unsafe { libc::kill(-pgid, signal) };
+    }
+
+    /// Waits until every leader has exited, at most `GRACE`. Async-signal-safe.
+    fn until_exited<I: Iterator<Item = i32>>(leaders: impl Fn() -> I) {
+        const STEP_MS: libc::c_int = 50;
+        for _ in 0..super::GRACE.as_millis() / STEP_MS as u128 {
+            if !leaders().any(running) {
+                return;
+            }
+            // SAFETY: poll(2) of no descriptors only sleeps.
+            unsafe { libc::poll(std::ptr::null_mut(), 0, STEP_MS) };
+        }
+    }
+
+    /// Whether our child `pid` has yet to exit. It is not reaped (`WNOWAIT`),
+    /// so its id cannot pass to a stranger before the SIGKILL.
+    fn running(pid: i32) -> bool {
+        // SAFETY: an all-zero siginfo_t is valid, and waitid(2) writes only to it.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) == 0 && info.si_signo == 0
         }
     }
 
@@ -334,7 +373,8 @@ mod group {
 
     fn install() {
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            // SAFETY: `on_signal` is async-signal-safe: atomic loads, kill(2), signal(2), raise(3).
+            // SAFETY: `on_signal` is async-signal-safe: atomic loads and kill, waitid, poll, signal and raise,
+            // all on POSIX.1-2024's list (XSH 2.4.3).
             let previous =
                 unsafe { libc::signal(signal, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
             if previous == libc::SIG_IGN {
@@ -344,14 +384,15 @@ mod group {
         }
     }
 
+    /// The live groups' ids. Only atomic loads, so a signal handler may call it.
+    fn live() -> impl Iterator<Item = i32> {
+        LIVE.iter().map(|slot| slot.load(Ordering::SeqCst)).filter(|pgid| *pgid > 0)
+    }
+
     extern "C" fn on_signal(signal: libc::c_int) {
-        for slot in &LIVE {
-            let pgid = slot.load(Ordering::SeqCst);
-            if pgid > 0 {
-                // SAFETY: as in `kill`.
-                unsafe { libc::kill(-pgid, libc::SIGKILL) };
-            }
-        }
+        live().for_each(|pgid| send(pgid, libc::SIGTERM));
+        until_exited(live);
+        live().for_each(|pgid| send(pgid, libc::SIGKILL));
         // SAFETY: restore the default action and re-raise, so proob dies of the signal as before.
         unsafe {
             libc::signal(signal, libc::SIG_DFL);

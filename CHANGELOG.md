@@ -90,6 +90,10 @@ version as a comment.
   as unviable; they are now killed. The same goes for an invariant or a property
   the initial state breaks, and for a property of several conjuncts, where TLC
   gives the line of the broken conjunct instead of the property's name.
+- Rust: stopping proob, or a run that reached its time or memory limit, left
+  the bound test running, because cargo-nextest starts each test in a process
+  group of its own and proob killed only nextest. proob now asks the tool to
+  stop first, waits up to 13 seconds for it to end its tests, then kills it.
 
 ### Security
 
