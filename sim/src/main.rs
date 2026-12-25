@@ -218,7 +218,18 @@ mod tests {
         let names: Vec<&str> = all.iter().map(|s| s.name).collect();
         assert_eq!(
             names,
-            ["lifecycle", "honesty", "soundness", "requirement", "shadow", "go", "shim", "hooks", "workflows", "release"]
+            [
+                "lifecycle",
+                "honesty",
+                "soundness",
+                "requirement",
+                "shadow",
+                "go",
+                "shim",
+                "hooks",
+                "workflows",
+                "release"
+            ]
         );
     }
 
