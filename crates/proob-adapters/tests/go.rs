@@ -116,6 +116,26 @@ fn a_helper_file_changes_the_hash_and_the_code_under_test_does_not() {
 }
 
 #[test]
+fn what_the_program_prints_is_no_part_of_the_example() {
+    let print = "fmt.Println(\"key=s3cret\\n        s3cret\"); fmt.Fprint(os.Stderr, \"s3cret\")";
+    let body = format!(
+        "rapid.Check(t, func(t *rapid.T) {{ n := rapid.IntRange(0, 9).Draw(t, \"n\"); {print}; t.Log(\"a\\n b\"); {print}; t.Fatalf(\"bad\\n%d\", n) }})"
+    );
+    let witness = |body: &str| {
+        let dir = module(&[("x_test.go", &test_file(body, ""))]);
+        match check(dir.path(), A, &[], DEFAULT).outcome {
+            CheckOutcome::Counterexample { witness, .. } => witness.render().to_string(),
+            other => panic!("no counterexample: {other:?}"),
+        }
+    };
+    let note = "(what the program itself printed is left out)";
+    assert_eq!(witness(&body), format!("n = 0; a; b; bad; 0 {note}"));
+    assert_eq!(witness(&format!("{print}; t.Fail()")), format!("the test failed and logged no reason {note}"));
+    let panic = witness(&format!("{print}; panic(\"boom\")"));
+    assert!(panic.starts_with("panic: boom") && panic.ends_with(note) && !panic.contains("s3cret"), "{panic}");
+}
+
+#[test]
 fn a_label_on_what_go_test_does_not_run_is_a_problem() {
     let label = |rest: &str| format!("package p\n\n// proob:{A}\n{rest}\n");
     let method = token_problem(&[("x_test.go", &label("func (s *Suite) TestX() {}"))]);
