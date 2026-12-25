@@ -309,9 +309,12 @@ journals changed since the last run (2026-12-24, a1b2c3d):
 
 A journal that is new is listed too, as informational. The property's verdict carries the notice
 (`Checked (traced, journals changed)`), so it never reads as a quiet pass. One case is stronger:
-a journal that **diverged** in the last record and is missing now keeps the property `Broken`
-(`Broken (diverging journal missing: queue/run-07.sqlite)`) until a run reads it again and it
-conforms, or the binding is re-approved. That closes the case the old design put journals in the
+a journal that **diverged** in the last record and is missing now keeps the property `Broken`.
+This run's record lists the journal as `missing`, with no outcome for it, and writes no
+`Violation`: nothing was measured on it. The property stays `Broken` because the latest
+measurement of that journal is the earlier divergence, and the verdict cites that record (its id
+and commit). It renders `Broken (diverging journal missing: queue/run-07.sqlite)`, and clears when
+a run reads the journal again and it conforms, or when the binding is re-approved. That closes the case the old design put journals in the
 binding for: deleting the one journal that diverges.
 
 What this does **not** catch: a journal deleted, or never handed over, before any run saw it; a
@@ -347,8 +350,8 @@ kind. A `diverged` record makes the property `Broken`. Journals do not arrive th
 requests, and pull-request checks do not run traces, so a divergence is found by the scheduled
 run that first reads the journal; from then on the existing `broken_affected` row blocks pull
 requests that touch the property's scope. A diverging journal that is missing from a later run
-keeps the property `Broken` (see "Every record lists its journals"); the judge reads that from
-the last record's journal list, so the core still sees a `Violation`. The alternative, mapping trace to
+keeps the property `Broken` (see "Every record lists its journals"): the verdict rests on the
+earlier record that measured the divergence, and the later record writes no `Violation`. The alternative, mapping trace to
 `Kind::Test` with no core change, is rejected: the type would then say a trace is a test, and the
 score below is not a test's score.
 
