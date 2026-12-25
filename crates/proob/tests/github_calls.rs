@@ -187,3 +187,83 @@ fn a_cache_in_the_checkout_is_ignored_in_actions() {
     assert!(github.take_asked().keys().any(|q| q.contains("/pulls/7/reviews")), "GitHub was asked");
     assert_eq!(files_under(&facts), planted, "and the planted cache is as it was");
 }
+
+/// `check` on a laptop, where only `origin` says which repository to ask.
+/// The GitHub it is set up for is the local one, on 127.0.0.1.
+fn check_by_origin(repo: &TempRepo, github: &Served, tmp: &Path, origin: &str) -> Run {
+    repo.git(&["config", "remote.origin.url", origin]);
+    run(check(repo, github, tmp, false).env_remove("GITHUB_REPOSITORY"))
+}
+
+/// A repository of the same name on another server is somebody else's: GitHub
+/// is not asked, and what it said before is not used either.
+#[test]
+fn an_origin_on_another_server_never_reaches_github() {
+    let (repo, scenario) = many_rules();
+    let (github, tmp) = (Served::new(scenario), tmp());
+    let before = check_by_origin(&repo, &github, tmp.path(), "https://127.0.0.1/acme/widgets.git");
+    assert_eq!(before.json()["properties"][0]["status"]["decl"]["sig"], "team", "approved, and now cached");
+    github.take_asked();
+
+    for origin in ["https://git.example.com/acme/widgets.git", "https://127.0.0.1@git.example.com/acme/widgets"] {
+        let out = check_by_origin(&repo, &github, tmp.path(), origin);
+        let report = out.json();
+        assert_eq!(github.take_asked(), BTreeMap::new(), "{origin}");
+        assert_eq!(out.code, 1, "as without a remote: {}", report["headline"]);
+        assert_eq!(report["verification"]["state"], "unverified");
+        assert_eq!(report["verification"]["reason"], "not_on_github");
+        assert_eq!(report["footer"]["approvals_verified"], "no");
+        assert_eq!(report["inputs"]["repository"], Value::Null);
+        let note = "origin is on git.example.com, and proob reads approvals only from GitHub (127.0.0.1), so it can verify none here; `proob run` still works";
+        assert!(report["notes"].as_array().expect("notes").contains(&json!(note)), "{}", report["notes"]);
+        for row in report["properties"].as_array().expect("rows") {
+            assert_eq!((&row["verification"], &row["verdict"]), (&json!("not_on_github"), &Value::Null), "{row}");
+        }
+        let status = run(repo.proob().args(["status"]).env("GITHUB_API_URL", &github.url));
+        assert_eq!(status.code, 0, "{}", status.stderr);
+        assert!(status.stdout.contains("[unverified: origin is on git.example.com, not on GitHub (127.0.0.1)]"));
+        assert!(status.stdout.contains(note), "{}", status.stdout);
+        assert!(!status.stdout.contains("no GitHub token"), "a token would not help: {}", status.stdout);
+    }
+}
+
+/// `GITHUB_REPOSITORY` decides over `origin`, and every form of the output names what was asked.
+#[test]
+fn the_report_names_the_repository_it_asked() {
+    let (repo, scenario) = many_rules();
+    let (github, tmp) = (Served::new(scenario), tmp());
+    repo.git(&["remote", "add", "origin", "https://git.example.com/other/name.git"]);
+    let report = run(&mut check(&repo, &github, tmp.path(), false)).json();
+    assert_eq!(report["inputs"]["repository"], "127.0.0.1/acme/widgets");
+    assert!(github.take_asked().keys().all(|q| q.starts_with("/repos/acme/widgets/")));
+    let status = run(repo
+        .proob()
+        .arg("status")
+        .env("GITHUB_TOKEN", "ghp_simulatedsimulatedsimulatedsimula")
+        .env("GITHUB_REPOSITORY", "acme/widgets")
+        .env("GITHUB_API_URL", &github.url));
+    assert!(status.stdout.contains("- GitHub repository: 127.0.0.1/acme/widgets\n"), "{}", status.stdout);
+}
+
+/// An ssh alias is GitHub when ssh's own config says so, and `insteadOf` is
+/// applied as git applies it.
+#[cfg(unix)]
+#[test]
+fn an_ssh_alias_and_instead_of_are_resolved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, scenario) = many_rules();
+    let (github, tmp) = (Served::new(scenario), tmp());
+    let ssh = repo.gh_config.path().join("bin/ssh");
+    let script = "#!/bin/sh\ncase \"$1 $2\" in\n'-G work-alias') echo 'user git'; echo 'hostname 127.0.0.1';;\n'-G other') echo 'hostname git.example.com';;\n*) exit 1;;\nesac\n";
+    std::fs::write(&ssh, script).expect("ssh");
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    repo.git(&["config", "url.git@work-alias:.insteadOf", "gh:"]);
+    for origin in ["git@work-alias:acme/widgets.git", "gh:acme/widgets.git"] {
+        let report = check_by_origin(&repo, &github, tmp.path(), origin).json();
+        assert_eq!(report["inputs"]["repository"], "127.0.0.1/acme/widgets", "{origin}: {}", report["headline"]);
+        assert!(!github.take_asked().is_empty(), "{origin}");
+    }
+    let report = check_by_origin(&repo, &github, tmp.path(), "git@other:acme/widgets.git").json();
+    assert_eq!(report["verification"]["reason"], "not_on_github");
+    assert_eq!(github.take_asked(), BTreeMap::new());
+}

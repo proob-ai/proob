@@ -54,6 +54,8 @@ impl std::error::Error for GitError {}
 pub enum ApiError {
     /// `GITHUB_TOKEN` is unset and `gh auth token` gave none.
     NoToken,
+    /// `origin` is on a server proob does not ask.
+    NotOnGitHub,
     /// The per-run call budget is spent, or GitHub's rate limit is.
     RateLimited,
     /// 401, or a 403 that is not a rate limit.
@@ -81,6 +83,7 @@ impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApiError::NoToken => write!(f, "no GitHub token: set GITHUB_TOKEN or sign in with `gh auth login`"),
+            ApiError::NotOnGitHub => write!(f, "origin is not on GitHub"),
             ApiError::RateLimited => write!(f, "GitHub call budget spent or rate limit reached"),
             ApiError::Unauthorized { path } => write!(f, "GitHub refused {path}: the token lacks access"),
             ApiError::NotFound { path } => write!(f, "GitHub has no {path}"),

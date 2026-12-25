@@ -105,6 +105,15 @@ impl Git {
         if out.success() { Ok(out.stdout) } else { Err(failed(args, &out)) }
     }
 
+    /// The URL git fetches `remote` from, with `url.<base>.insteadOf` applied,
+    /// which `Repo::remote_url` leaves out. Not part of `Repo`: only the choice
+    /// of the repository to ask needs it. It can hold a credential: never print it.
+    pub fn fetch_url(&self, remote: &str) -> Result<Option<String>, GitError> {
+        let out = self.run_any(&["remote", "get-url", checked_rev(remote)?])?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((out.success() && !text.is_empty()).then_some(text))
+    }
+
     /// `git fetch <remote> <ref>`: brings a base branch into a checkout that
     /// lacks it. Not part of `Repo`: fixtures never fetch, and the judge and
     /// execute jobs reach it only when `fetch-depth: 0` was not honoured.

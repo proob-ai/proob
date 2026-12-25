@@ -40,7 +40,7 @@ use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::hashes;
 use crate::cli::workspace::{LoadedProperty, Workspace};
-use proob_effects::github::RepoId;
+use proob_effects::github::{GITHUB, Origin, ssh_host};
 use proob_facts::config::Config;
 use proob_facts::evidence::{EvidenceKind, OutcomeRecord, Replay};
 use proob_facts::paths::RESULTS_DIR;
@@ -412,12 +412,12 @@ pub fn push(n: &Next, branch: &str) -> String {
 
 fn require(n: &Next) -> String {
     let base = format!("make the `proob gate` check required on {}", n.default_branch);
-    match n.origin.as_deref().filter(|u| u.contains("github")).and_then(RepoId::from_remote_url) {
-        Some(id) => format!(
+    match n.origin.as_deref().map(|url| Origin::of(url, GITHUB, ssh_host)) {
+        Some(Origin::GitHub(id)) => format!(
             "{base}: https://github.com/{}/{}/settings/branches → Require status checks → proob gate",
             id.owner, id.name
         ),
-        None => format!("{base} in your host's branch rules"),
+        _ => format!("{base} in your host's branch rules"),
     }
 }
 

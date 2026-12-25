@@ -41,6 +41,8 @@ pub enum UnverifiedReason {
     NoToken { cache_age: Option<Secs> },
     /// No GitHub remote could be named for this repository.
     NoRemote { cache_age: Option<Secs> },
+    /// `origin` is on `host`, a server proob does not ask; it asks only `asks`.
+    NotOnGitHub { host: String, asks: String },
     /// GitHub answered with something other than facts.
     GitHubUnreachable { message: String },
     /// The call budget or GitHub's rate limit stopped the run before any
@@ -69,6 +71,7 @@ impl Verification {
 pub enum RowUnverified {
     RateLimited,
     NoToken,
+    NotOnGitHub,
     Unreachable { message: String },
 }
 
@@ -78,6 +81,7 @@ impl RowUnverified {
         match self {
             RowUnverified::RateLimited => "rate limited".to_string(),
             RowUnverified::NoToken => "no GitHub token".to_string(),
+            RowUnverified::NotOnGitHub => "origin is not on GitHub".to_string(),
             RowUnverified::Unreachable { message } => format!("GitHub unreachable: {}", shorten(message, 72)),
         }
     }
@@ -189,6 +193,9 @@ pub enum DefaultsWhy {
 pub struct Report {
     pub mode: Mode,
     pub verification: Verification,
+    /// `host/owner/name` of the GitHub repository the facts are about; `None`
+    /// when there is none to ask, or it was not consulted.
+    pub repository: Option<String>,
     pub default_branch: String,
     pub default_head: Option<Oid>,
     pub config: ConfigInForce,

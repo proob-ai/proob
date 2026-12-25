@@ -17,6 +17,7 @@ use proob_facts::github::{
     WorkflowRun, WorkflowRuns,
 };
 use proob_facts::paths::CODEOWNERS;
+use reqwest::Url;
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue, USER_AGENT};
 use serde::de::DeserializeOwned;
@@ -82,56 +83,56 @@ pub trait GitHubApi {
 }
 
 // ---------------------------------------------------------------------------
-// No token
+// Offline
 // ---------------------------------------------------------------------------
 
-/// The API of a run without a token: every call answers `NoToken`. Behind a
-/// `CachedApi` it makes a cache-only run, whose view is `Unverified`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Offline;
+/// The API of a run that cannot ask GitHub: every call answers with the reason.
+/// Behind a `CachedApi` it makes a cache-only run, whose view is `Unverified`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offline(pub ApiError);
 
 impl GitHubApi for Offline {
     fn pulls_for_commit(&self, _sha: &str) -> Result<Vec<PullRequest>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn pull(&self, _number: u64) -> Result<PullRequest, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn reviews(&self, _number: u64) -> Result<Vec<Review>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn user(&self, _login: &str) -> Result<User, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn permission(&self, _login: &str) -> Result<Permission, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn pull_commits(&self, _number: u64) -> Result<Vec<Commit>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn commit(&self, _sha: &str) -> Result<Commit, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn blob_at(&self, _path: &str, _git_ref: &str) -> Result<Option<String>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn workflow_runs(&self, _workflow_file: &str, _filter: &RunFilter<'_>) -> Result<Vec<WorkflowRun>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn artifacts(&self, _run_id: u64) -> Result<Vec<Artifact>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn download_artifact(&self, _run_id: u64, _artifact_id: u64) -> Result<Vec<u8>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn branch(&self, _name: &str) -> Result<Branch, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn branch_rules(&self, _name: &str) -> Result<Vec<BranchRule>, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
     fn issue(&self, _number: u64) -> Result<Issue, ApiError> {
-        Err(ApiError::NoToken)
+        Err(self.0.clone())
     }
 }
 
@@ -243,17 +244,84 @@ impl RepoId {
         }
         Some(RepoId { owner: owner.to_string(), name: name.to_string() })
     }
+}
 
-    /// From a remote URL: `https://github.com/o/r.git`, `git@github.com:o/r.git`,
-    /// `ssh://git@github.com/o/r`. The host is not checked here.
-    pub fn from_remote_url(url: &str) -> Option<RepoId> {
-        let url = url.trim().trim_end_matches('/');
-        let path = match url.split_once("://") {
-            Some((_, rest)) => rest.split_once('/')?.1,
-            None => url.split_once(':')?.1,
-        };
-        RepoId::parse(path)
+/// GitHub's own server, as `server` and `Origin::of` name it.
+pub const GITHUB: &str = "github.com";
+
+/// The host whose repositories the API at `api_base` serves: github.com for
+/// api.github.com, `x.ghe.com` for `api.x.ghe.com`, else the API's own host
+/// (GitHub Enterprise Server).
+pub fn server(api_base: &str) -> String {
+    let host = Url::parse(api_base).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    match host.strip_prefix("api.") {
+        Some(web) if web == GITHUB || web.ends_with(".ghe.com") => web.to_string(),
+        _ => host,
     }
+}
+
+/// Where a remote URL points, seen from the one server proob asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    GitHub(RepoId),
+    /// Another server, whose repository of the same name is somebody else's.
+    Elsewhere {
+        host: String,
+    },
+    /// No server at all (a local path), or no `owner/name` on it.
+    Nowhere,
+}
+
+impl Origin {
+    /// `ssh_host` resolves a host alias of the user's ssh config. A host that
+    /// is GitHub's by name is taken as it is, whatever the config makes of it.
+    pub fn of(url: &str, server: &str, ssh_host: impl Fn(&str) -> Option<String>) -> Origin {
+        let Some((ssh, named, path)) = split_remote(url.trim()) else { return Origin::Nowhere };
+        let ours =
+            |host: &str| host == server || (server == GITHUB && matches!(host, "www.github.com" | "ssh.github.com"));
+        let lower = named.to_ascii_lowercase();
+        let host = if ssh && !ours(&lower) && is_plain_host(&named) {
+            ssh_host(&named).map_or(lower, |h| h.to_ascii_lowercase())
+        } else {
+            lower
+        };
+        if !ours(&host) {
+            return Origin::Elsewhere { host };
+        }
+        RepoId::parse(path.trim_matches('/')).map_or(Origin::Nowhere, Origin::GitHub)
+    }
+}
+
+/// Whether ssh is the transport, the host, and the path of a remote URL, in
+/// the forms git reads: `scheme://host/path` and `[user@]host:path`.
+fn split_remote(url: &str) -> Option<(bool, String, String)> {
+    if url.contains("://") {
+        let url = Url::parse(url).ok()?;
+        let ssh = matches!(url.scheme(), "ssh" | "git+ssh" | "ssh+git");
+        let host = url.host_str().filter(|h| !h.is_empty())?;
+        let known = ssh || matches!(url.scheme(), "https" | "http" | "git");
+        return known.then(|| (ssh, host.to_string(), url.path().to_string()));
+    }
+    let (place, path) = url.split_once(':')?;
+    let host = place.rsplit_once('@').map_or(place, |(_, host)| host);
+    // As git reads them, a slash before the colon and a Windows drive are local paths.
+    let local = place.contains('/') || (cfg!(windows) && place.len() == 1);
+    (!local && !host.is_empty()).then(|| (true, host.to_string(), path.to_string()))
+}
+
+/// Neither an option to ssh nor anything a command in its config could trip over.
+fn is_plain_host(host: &str) -> bool {
+    !host.starts_with('-') && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+const SSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The host ssh would connect to for `alias`, by the user's own ssh config
+/// (`ssh -G` prints it and connects to nothing); `None` when ssh cannot say.
+pub fn ssh_host(alias: &str) -> Option<String> {
+    let args = [OsString::from("-G"), OsString::from(alias)];
+    let out = proob_spawn::run(Path::new("ssh"), &args, None, &[], SSH_TIMEOUT).ok().filter(|o| o.success())?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("hostname ")).map(|h| h.trim().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +332,12 @@ const DEFAULT_API: &str = "https://api.github.com";
 const PER_PAGE: usize = 100;
 const MAX_PAGES: usize = 10;
 const API_VERSION: &str = "2022-11-28";
+
+/// `GITHUB_API_URL` when set (GitHub Enterprise, and Actions sets it), else
+/// api.github.com.
+pub fn api_base() -> String {
+    std::env::var("GITHUB_API_URL").ok().filter(|b| !b.trim().is_empty()).unwrap_or(DEFAULT_API.into())
+}
 
 /// The REST client. Every request carries the token in an `Authorization`
 /// header and nothing else; redirects to another host (artifact downloads)
@@ -277,11 +351,9 @@ pub struct GitHubClient<'b> {
 }
 
 impl<'b> GitHubClient<'b> {
-    /// Against `GITHUB_API_URL` when set (GitHub Enterprise, and Actions sets
-    /// it), else api.github.com.
+    /// Against `api_base()`.
     pub fn new(repo: RepoId, token: Token, budget: &'b CallBudget) -> Result<GitHubClient<'b>, ApiError> {
-        let base = std::env::var("GITHUB_API_URL").ok().filter(|b| !b.trim().is_empty()).unwrap_or(DEFAULT_API.into());
-        GitHubClient::with_base(&base, repo, token, budget)
+        GitHubClient::with_base(&api_base(), repo, token, budget)
     }
 
     pub fn with_base(

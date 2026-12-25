@@ -384,12 +384,14 @@ fn status_without_token_and_cache_is_unverified_and_still_lists_proposals() {
 #[test]
 fn an_old_cache_prints_its_age_in_the_marker() {
     let repo = offline_repo();
-    repo.write("proob/.cache/facts/last-write", &(NOW - 3 * DAY).to_string());
+    let cache = proob_effects::cache::Cache::in_repo(repo.root(), "github.com/acme/widgets");
+    cache.write("user", "alice", NOW - 3 * DAY, &"any").expect("cache");
     let out = run(repo.proob().arg("status"));
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.contains("[unverified: no GitHub token; cached facts from 3 days ago]"), "{}", out.stdout);
     let report = run(repo.proob().args(["status", "--json"])).json();
     assert_eq!(report["verification"]["cache_age_secs"], 3 * DAY);
+    assert_eq!(report["inputs"]["repository"], "github.com/acme/widgets");
 }
 
 #[test]
@@ -400,6 +402,7 @@ fn a_repository_without_a_github_remote_is_unverified_too() {
     repo.commit("introduce proob", NOW - DAY);
     let report = run(repo.proob().args(["status", "--json"])).json();
     assert_eq!(report["verification"]["reason"], "no_remote");
+    assert_eq!(report["inputs"]["repository"], Value::Null);
 }
 
 // ---------------------------------------------------------------------------
