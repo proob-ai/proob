@@ -195,6 +195,7 @@ fn init_on_a_go_repository_with_several_modules_writes_one_adapter() {
     let out = run(repo.proob().args(["init", "--project", "go:tools"]));
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.contains("detected adapters: go\n"), "{}", out.stdout);
+    assert!(out.stdout.contains("go get pgregory.net/rapid@"), "{}", out.stdout);
     let config = repo.read("proob/config.toml");
     assert!(config.contains("runner = \"go-test\"\nmutation_tool = \"none\""), "{config}");
     assert_eq!(adapters(&repo), [(Language::Go, ".".to_string())], "a second one would bind tools' labels twice");
@@ -250,6 +251,7 @@ fn init_without_an_adapter_says_so_and_keeps_existing_files() {
     let out = run(repo.proob().arg("init"));
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.contains("detected adapters: none"), "{}", out.stdout);
+    assert!(out.stdout.contains("proob init --project go:<dir>") && !out.stdout.contains("go get"), "{}", out.stdout);
     assert!(repo.read("proob/config.toml").starts_with("# mine"), "an existing config is the team's");
     assert_eq!(repo.read(".gitignore"), "target/\nproob/.cache/\n");
     let gate = repo.read(".github/workflows/proob-gate.yml");
@@ -623,4 +625,36 @@ fn the_build_probe_builds_with_the_kani_rows_cargo_features() {
         &config.replace("language = \"kani\"\n", "language = \"kani\"\nfeatures = [\"db\"]\n"),
     );
     assert_eq!(probed(&repo), "kani_probe = \"passed\"\n", "a rerun probes with the row's features");
+}
+
+#[test]
+fn init_writes_no_github_workflow_when_origin_is_on_another_server() {
+    let workflows = [".github/workflows/proob-gate.yml", ".github/workflows/proob-evidence.yml"];
+    let repo = TempRepo::new();
+    repo.write("Cargo.toml", "[package]\nname = \"x\"\n");
+    repo.git(&["remote", "add", "origin", "https://user:s3cret@git.example.com/acme/widgets.git"]);
+    let out = run(repo.proob().arg("init"));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for wf in workflows {
+        assert!(!repo.root().join(wf).exists(), "{wf}");
+        assert!(out.stdout.contains(&format!("not written  {wf}\n")), "{}", out.stdout);
+    }
+    assert!(out.stdout.contains("origin is on git.example.com, not on GitHub"), "{}", out.stdout);
+    assert!(!out.stdout.contains("s3cret") && !out.stdout.contains("the gate takes effect"), "{}", out.stdout);
+    assert!(repo.read("proob/config.toml").contains("language = \"rust\""), "the rest is written");
+
+    // Once that server is the GitHub proob asks, they are.
+    let out = run(repo.proob().env("GITHUB_API_URL", "https://git.example.com/api/v3").arg("init"));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(workflows.iter().all(|wf| repo.root().join(wf).is_file()), "{}", out.stdout);
+}
+
+#[test]
+fn init_says_that_the_claude_code_settings_can_be_left_out() {
+    let repo = TempRepo::new();
+    let note = "note: .claude/settings.json recommends the proob plugin to teammates who use Claude Code. Nothing else reads it, so you can leave that change out.\n";
+    let first = run(repo.proob().arg("init")).stdout;
+    assert!(first.contains(note), "{first}");
+    let second = run(repo.proob().arg("init")).stdout;
+    assert!(!second.contains(note), "nothing changed: {second}");
 }

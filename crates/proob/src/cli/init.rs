@@ -6,7 +6,9 @@
 //! shape, and the SHA-pinned action; `.claude/settings.json` with the plugin
 //! recommendation merged into whatever is there; and `proob/.cache/` in
 //! `.gitignore`. Idempotent: a file that exists is kept as it is, the
-//! settings merge adds nothing twice, so a second run changes no byte.
+//! settings merge adds nothing twice, so a second run changes no byte. When
+//! `origin` is on a server that is not GitHub, the workflows could never run
+//! and are not written.
 //!
 //! With `--project <language>:<dir>` (repeatable): a Rust, Python or Go project
 //! below the repository root gets its adapter block and its setup steps too.
@@ -26,6 +28,7 @@
 //! workflows' setup steps, the pinned tla2tools.jar checked against its
 //! SHA-256 with `PROOB_TLA2TOOLS` set to it; a kept workflow without them is
 //! given the steps to add.
+use crate::cli::backend::other_server;
 use crate::cli::error::CliError;
 use crate::cli::workspace::Workspace;
 use proob_adapters::argv::Checked;
@@ -205,6 +208,8 @@ pub enum Change {
     Kept,
     Merged,
     Unchanged,
+    /// Not there and not written: `origin` is on another server than GitHub.
+    Skipped,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -217,6 +222,9 @@ pub struct Outcome {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects_to_add: Vec<(String, String)>,
     pub files: Vec<(String, Change)>,
+    /// The server `origin` is on when it is not GitHub: no workflow is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_server: Option<String>,
     pub action_pin: String,
     pub action_pinned_by_sha: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -697,16 +705,15 @@ pub fn run(ws: &Workspace, default_branch: &str, opts: Options, named: &[Project
     };
     let tla = if opts.tla { Some(TlaOutcome { to_add: tla_to_add(ws)? }) } else { None };
     let projects_to_add = projects_to_add(ws, named)?;
+    let other_server = other_server(ws)?;
+    let workflow = |path: &str, template: &str| match (&other_server, ws.read_optional(path)?) {
+        (Some(_), None) => Ok(Change::Skipped),
+        _ => write_new(ws, path, &render_workflow(template, default_branch, &projects, opts)),
+    };
     let files = vec![
         (CONFIG.to_string(), write_new(ws, CONFIG, &config)?),
-        (
-            GATE_WORKFLOW.to_string(),
-            write_new(ws, GATE_WORKFLOW, &render_workflow(GATE_TEMPLATE, default_branch, &projects, opts))?,
-        ),
-        (
-            EVIDENCE_WORKFLOW.to_string(),
-            write_new(ws, EVIDENCE_WORKFLOW, &render_workflow(EVIDENCE_TEMPLATE, default_branch, &projects, opts))?,
-        ),
+        (GATE_WORKFLOW.to_string(), workflow(GATE_WORKFLOW, GATE_TEMPLATE)?),
+        (EVIDENCE_WORKFLOW.to_string(), workflow(EVIDENCE_WORKFLOW, EVIDENCE_TEMPLATE)?),
         (SETTINGS.to_string(), write_settings(ws, &settings, settings_change)?),
         (GITIGNORE.to_string(), gitignore(ws)?),
     ];
@@ -719,6 +726,7 @@ pub fn run(ws: &Workspace, default_branch: &str, opts: Options, named: &[Project
         projects: named.to_vec(),
         projects_to_add,
         files,
+        other_server,
         action_pin: format!("{ACTION_PIN} {ACTION_PIN_COMMENT}"),
         action_pinned_by_sha: ACTION_PIN_COMMENT.starts_with("# v"),
         kani,
@@ -878,12 +886,16 @@ pub fn text(o: &Outcome) -> String {
     for p in &o.projects {
         out.push_str(&format!("named project: {} at {}\n", word(&p.detected), p.root));
     }
+    if o.detected.is_empty() && o.projects.is_empty() {
+        out.push_str("note: there is no Rust, Python or Go project at the repository root; for one below it, run `proob init --project go:<dir>` (or rust:<dir>, python:<dir>)\n");
+    }
     for (path, change) in &o.files {
         let word = match change {
             Change::Written => "written",
             Change::Kept => "kept (exists)",
             Change::Merged => "merged",
             Change::Unchanged => "unchanged",
+            Change::Skipped => "not written",
         };
         out.push_str(&format!("{word:>14}  {path}\n"));
     }
@@ -891,8 +903,15 @@ pub fn text(o: &Outcome) -> String {
         let what = if path == CONFIG { "this adapter block" } else { "these steps to its execute job" };
         out.push_str(&format!("project: {path} exists and was kept; add {what}:\n\n{text}\n"));
     }
-    out.push_str(&format!("action pin: {}\n", o.action_pin));
-    if !o.action_pinned_by_sha {
+    if o.files.iter().any(|(path, change)| path == SETTINGS && *change != Change::Unchanged) {
+        out.push_str(&format!("note: {SETTINGS} recommends the proob plugin to teammates who use Claude Code. Nothing else reads it, so you can leave that change out.\n"));
+    }
+    if let Some(host) = &o.other_server {
+        out.push_str(&format!("note: origin is on {host}, not on GitHub, and proob's two workflows run only on GitHub. In a git hook or your own CI, `proob run check --all` checks every property. If {host} is a GitHub Enterprise server, set GITHUB_API_URL and run `proob init` again.\n"));
+    } else {
+        out.push_str(&format!("action pin: {}\n", o.action_pin));
+    }
+    if !o.action_pinned_by_sha && o.other_server.is_none() {
         out.push_str("note: this proob was built without a release commit; the workflows pin a version tag. Replace it with the release's commit SHA before relying on the gate.\n");
     }
     if let Some(k) = &o.kani {
@@ -903,15 +922,21 @@ pub fn text(o: &Outcome) -> String {
             let what = if path == CONFIG { "this adapter block" } else { "these steps to its execute job" };
             out.push_str(&format!("tla: {path} exists and was kept; add {what}:\n\n{text}\n"));
         }
+        let installed = if o.other_server.is_none() { "the workflows install TLC" } else { "proob drives TLC" };
         out.push_str(&format!(
-            "tla: the workflows install TLC (TLA+ {}); here, TLC runs on Java with {} set to the path of that tla2tools.jar: `proob doctor` says what is missing, /proob:setup installs it\n",
+            "tla: {installed} (TLA+ {}); here, TLC runs on Java with {} set to the path of that tla2tools.jar: `proob doctor` says what is missing, /proob:setup installs it\n",
             tla::tools::PIN.version,
             tla::tools::JAR_ENV
         ));
     }
-    out.push_str(
-        "next: review proob/config.toml, commit, and open the pull request; the gate takes effect after it merges.\n",
-    );
+    if o.detected.iter().chain(o.projects.iter().map(|p| &p.detected)).any(|d| matches!(d, Detected::Go { .. })) {
+        out.push_str("go: a property's test uses rapid v1.3.0 or later; where go.mod lacks it, run `go get pgregory.net/rapid@v1.3.0` there\n");
+    }
+    out.push_str("next: `proob doctor` names the tools that are missing; `proob new` writes a property file to fill in, or /proob:declare in Claude Code proposes some.\n");
+    out.push_str(match o.other_server {
+        None => "then: review proob/config.toml, commit, and open the pull request; the gate takes effect after it merges.\n",
+        Some(_) => "then: review proob/config.toml and commit it.\n",
+    });
     out
 }
 
