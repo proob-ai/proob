@@ -87,7 +87,7 @@ Run `/proob:declare` on the branch where you build the feature. It works out wha
 - If your change breaks an existing property because the requirement itself changed, it writes a replacement property and says which one it supersedes. The reviewer approves the new one. Deleting the old file is a separate change the gate blocks; merge it the way your branch rules allow any other blocked change (see [Team use](#team-use)). If the code is wrong instead, it says so and proposes nothing.
 - Given text, an issue number, or a URL, as in `/proob:declare refunds never exceed the original charge`, it proposes properties for that requirement.
 
-You do not have to remember to run it. When a pull request adds code that no property covers, the proob gate check lists it under "New code without a property" and suggests `/proob:declare`; it never blocks. The session line says the same while you work. To leave paths out of that list, add globs to `uncovered_ignore` in `proob/config.toml`.
+You do not have to remember to run it. When a pull request adds code that no property covers, the proob gate check lists it under "New code without a property" and suggests `/proob:declare`; it never blocks. Go test files (`_test.go`) are not listed. The session line says the same while you work. To leave paths out of that list, add globs to `uncovered_ignore` in `proob/config.toml`.
 
 ### Proofs on ordinary Rust (Kani)
 
