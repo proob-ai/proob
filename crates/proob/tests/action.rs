@@ -248,7 +248,7 @@ fn check_judge_says_what_a_check_really_ran() {
     let (_, fixed, _) = judged(json!({ "result": "no_counterexample", "budget": 0 }));
     assert_eq!(fixed["this_pr"], "passed, fixed examples only");
     let (_, unknown, _) = judged(json!({ "result": "no_counterexample" }));
-    assert_eq!(unknown["this_pr"], "passed, input count unknown", "a record of v0.2.5");
+    assert_eq!(unknown["this_pr"], "passed, input count unknown", "older records");
 }
 
 /// The judge with a token and a GitHub that refuses connections.

@@ -82,7 +82,7 @@ pub enum Algo {
 pub enum OutcomeRecord {
     NoCounterexample {
         /// The cases that ran: 0 for a test that generates none (fixed examples only), absent when
-        /// the count could not be read. v0.2.5 left it absent in both cases.
+        /// the count could not be read. Older records leave it absent in both cases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         budget: Option<u64>,
     },
