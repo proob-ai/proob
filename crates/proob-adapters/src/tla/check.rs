@@ -110,7 +110,12 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
         Class::NoStates => errored(format!(
             "TLC explored 0 reachable states (0 distinct states found), so `{name}` held vacuously: `Init` or a CONSTRAINT admits no state; fix the spec or the cfg's constants"
         )),
-        Class::InvariantViolated { .. } | Class::TemporalViolated { .. } if code == Some(0) => {
+        Class::InvariantViolated { .. }
+        | Class::PropertyViolated { .. }
+        | Class::ConjunctViolated { .. }
+        | Class::TemporalViolated { .. }
+            if code == Some(0) =>
+        {
             errored("unrecognised TLC output: a violation but exit code 0".to_string())
         }
         Class::InvariantViolated { invariant, trace } if invariant == name => {
@@ -119,6 +124,14 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
         Class::InvariantViolated { invariant, .. } => {
             errored(format!("TLC reported invariant `{invariant}` violated, but only `{name}` was checked"))
         }
+        Class::PropertyViolated { property, trace } if property == name => {
+            violation(format!("Property {name} is violated."), trace)
+        }
+        Class::PropertyViolated { property, .. } => {
+            errored(format!("TLC reported property `{property}` violated, but only `{name}` was checked"))
+        }
+        // No name to compare, as for a temporal property: the cfg lists only `name`.
+        Class::ConjunctViolated { at, trace } => violation(format!("Property {name} is violated ({at})."), trace),
         Class::TemporalViolated { trace } => violation(format!("Temporal property {name} is violated."), trace),
         Class::Deadlock { trace: states } => {
             let why = format!(

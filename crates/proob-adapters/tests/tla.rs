@@ -195,6 +195,17 @@ fn each_row_of_the_outcome_table() {
     assert!(reason(&judged("invariant_violated", "MutualExclusion")).contains("only `MutualExclusion` was checked"));
     let CheckOutcome::Violation { trace } = judged("temporal_violated", "SomeoneEnters") else { panic!() };
     assert!(trace.contains("Stuttering"), "{trace}");
+    let CheckOutcome::Violation { trace } = judged("action_violated", "StaysLocked") else { panic!() };
+    assert!(trace.starts_with("Property StaysLocked is violated.\nState 1: <Initial predicate>"), "{trace}");
+    assert!(trace.contains("State 3: <Release"), "{trace}");
+    assert!(reason(&judged("action_violated", "MutualExclusion")).contains("only `MutualExclusion` was checked"));
+    let CheckOutcome::Violation { trace } = judged("action_violated_at_a_line", "StartsFree") else { panic!() };
+    assert!(trace.starts_with("Property StartsFree is violated (line 37, col 24"), "{trace}");
+    for (case, what) in [("invariant_violated_initially", "Invariant"), ("property_violated_initially", "Property")] {
+        let CheckOutcome::Violation { trace } = judged(case, "CountBelowTwo") else { panic!("{case}") };
+        assert!(trace.starts_with(&format!("{what} CountBelowTwo is violated.\nState 1: <Initial")), "{trace}");
+        assert!(trace.ends_with("/\\ count = 2"), "{trace}");
+    }
     assert!(reason(&judged("deadlock", "MutualExclusion")).starts_with("deadlock reached"));
     assert!(reason(&judged("deadlock", "MutualExclusion")).contains("CHECK_DEADLOCK FALSE"));
     assert!(reason(&judged("parse_error", "MutualExclusion")).starts_with("TLC could not parse the spec"));
@@ -351,6 +362,39 @@ fn an_init_that_admits_no_state_is_errored_not_a_pass() {
         .expect("bound");
     let out = adapter.check(copy.path(), &b, Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs");
     assert!(reason(&out.outcome).contains("0 reachable states"), "{:?}", out.outcome);
+}
+
+/// `[][A]_v` under `PROPERTY`: TLC names the property, or the line of one conjunct.
+#[test]
+fn a_broken_action_property_is_a_violation_and_kills_its_mutants() {
+    if !tlc_here() {
+        return;
+    }
+    let repo = tempfile::tempdir().expect("tempdir");
+    let (up, down, starts) = ("01K8V5NQ4A0F3R7Y2M9D6P1XTD", "01K8V5NQ4A0F3R7Y2M9D6P1XTE", "01K8V5NQ4A0F3R7Y2M9D6P1XTF");
+    let spec = format!(
+        "---- MODULE Counter ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\n\
+         Spec == Init /\\ [][Next]_x\n\
+         \\* proob:{up}\nOnlyUp == [][x' > x]_x\n\\* proob:{down}\nOnlyDown == [][x' < x]_x\n\
+         \\* proob:{starts}\nZeroThenDown == x = 0 /\\ [][x' < x]_x\n====\n"
+    );
+    write(repo.path(), "Counter.tla", &spec);
+    let cfg = "SPECIFICATION Spec\nPROPERTIES OnlyUp OnlyDown ZeroThenDown\nCHECK_DEADLOCK FALSE\n";
+    write(repo.path(), "Counter.cfg", cfg);
+    let adapter = TlaAdapter::at(".");
+    let bindings = adapter.discover(repo.path()).expect("discovery succeeds");
+    let bound = |text: &str| bindings.iter().find(|b| b.id == id(text)).expect("bound");
+    let check =
+        |text| adapter.check(repo.path(), bound(text), Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs").outcome;
+    assert_eq!(check(up), CheckOutcome::NoViolation);
+    for (text, what) in [(down, "Property OnlyDown is violated."), (starts, "Property ZeroThenDown is violated (line ")]
+    {
+        let CheckOutcome::Violation { trace } = check(text) else { panic!("{:?}", check(text)) };
+        assert!(trace.starts_with(what) && trace.ends_with("x = 1"), "{trace}");
+    }
+    let score = adapter.score(repo.path(), bound(up), &[]).expect("runs");
+    let ScoreOutcome::Scored { killed, .. } = score.outcome else { panic!("{:?}", score.outcome) };
+    assert!(killed >= 1, "`x' = x - 1` breaks OnlyUp: {:?}", score.outcome);
 }
 
 #[test]

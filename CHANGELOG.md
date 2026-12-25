@@ -84,6 +84,12 @@ version as a comment.
   `call_budget` of 200, and the rest read `Unverified (rate limited)`, which
   blocks. Each run now asks once and keeps the answers in a temporary directory
   of its own until it ends. A cache in the checkout is still ignored there.
+- TLA+: a broken action property (`[][A]_v` under `PROPERTY`) is a violation
+  with its trace. It was `errored: unrecognised TLC output`, which blamed the
+  tool, and `proob run score` left the mutants that broke one out of the score
+  as unviable; they are now killed. The same goes for an invariant or a property
+  the initial state breaks, and for a property of several conjuncts, where TLC
+  gives the line of the broken conjunct instead of the property's name.
 
 ### Security
 

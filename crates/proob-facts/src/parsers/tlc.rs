@@ -3,10 +3,14 @@
 //!
 //! TLC prints everything that decides the class on stdout: `Model checking
 //! completed. No error has been found.` for a run that explored the whole
-//! state space, `Error: Invariant <name> is violated.`, `Error: Temporal
-//! properties were violated.`, or `Error: Deadlock reached.` followed by the
-//! error trace (`State <n>: <action>` blocks), `***Parse Error***` or
-//! `Semantic errors:` before `Error: Parsing or semantic analysis failed.`
+//! state space, `Error: Invariant <name> is violated.`, `Error: Action
+//! property <name> is violated.`, `Error: Temporal properties were violated.`,
+//! or `Error: Deadlock reached.` followed by the error trace (`State <n>:
+//! <action>` blocks), `Error: Invariant <name> is violated by the initial
+//! state:` (or `Property <name>`) followed by that state alone, `***Parse
+//! Error***` or `Semantic errors:` before `Error: Parsing or semantic analysis
+//! failed.` When only one conjunct of a property is violated, `<name>` is the
+//! conjunct's position: `line 9, col 5 to line 9, col 20 of module M`.
 //!
 //! Classification fails closed: `NoError` needs the completion line, no
 //! `Error:` line at all, and at least one distinct state in TLC's
@@ -27,6 +31,18 @@ pub enum Class {
     /// of the error trace, in order, one string each (render with `trace`).
     InvariantViolated {
         invariant: String,
+        trace: Vec<String>,
+    },
+    /// A step violates the action property `property` (`[][A]_v`), or the
+    /// initial state violates it; `trace` as above.
+    PropertyViolated {
+        property: String,
+        trace: Vec<String>,
+    },
+    /// One conjunct of a property is violated, and TLC says where the
+    /// conjunct is (`at`) instead of naming the property; `trace` as above.
+    ConjunctViolated {
+        at: String,
         trace: Vec<String>,
     },
     /// A behaviour violates a temporal property; `trace` as above.
@@ -54,7 +70,12 @@ pub enum Class {
 }
 
 const NO_ERROR: &str = "Model checking completed. No error has been found.";
-const INVARIANT: (&str, &str) = ("Error: Invariant ", " is violated.");
+const INVARIANT: &str = "Error: Invariant ";
+const PROPERTIES: [&str; 2] = ["Error: Action property ", "Error: Property "];
+const VIOLATED: &str = " is violated.";
+const VIOLATED_INITIALLY: &str = " is violated by the initial state:";
+/// TLC prints a violating initial state without the header it has in a trace.
+const INITIAL_STATE: &str = "State 1: <Initial predicate>";
 const TEMPORAL: &str = "Error: Temporal properties were violated.";
 const DEADLOCK: &str = "Error: Deadlock reached.";
 const PARSE: &str = "***Parse Error***";
@@ -122,8 +143,19 @@ fn violation(lines: &[&str], at: usize, line: &str) -> Class {
     if line == FRONT_END {
         return unrecognised("parsing or semantic analysis failed with no parse or semantic error printed", lines);
     }
-    match line.strip_prefix(INVARIANT.0).and_then(|r| r.strip_suffix(INVARIANT.1)) {
-        Some(name) if is_name(name) => Class::InvariantViolated { invariant: name.to_string(), trace: trace() },
+    let (said, trace) = match line.strip_suffix(VIOLATED_INITIALLY) {
+        Some(said) => {
+            let state = [&[INITIAL_STATE], &lines[at + 1..]].concat();
+            (Some(said), states(&state).iter().map(|b| b.join("\n")).collect())
+        }
+        None => (line.strip_suffix(VIOLATED), trace()),
+    };
+    let invariant = said.and_then(|s| s.strip_prefix(INVARIANT));
+    let property = said.and_then(|s| PROPERTIES.iter().find_map(|p| s.strip_prefix(p)));
+    match (invariant, property) {
+        (Some(name), _) if is_name(name) => Class::InvariantViolated { invariant: name.to_string(), trace },
+        (_, Some(name)) if is_name(name) => Class::PropertyViolated { property: name.to_string(), trace },
+        (Some(at), _) | (_, Some(at)) if is_position(at) => Class::ConjunctViolated { at: at.to_string(), trace },
         _ => Class::Unrecognised { detail: line.to_string() },
     }
 }
@@ -136,6 +168,11 @@ fn unrecognised(why: &str, lines: &[&str]) -> Class {
 
 fn is_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// `line 9, col 5 to line 9, col 20 of module M`.
+fn is_position(s: &str) -> bool {
+    s.starts_with("line ") && s.rsplit_once(" of module ").is_some_and(|(_, module)| is_name(module))
 }
 
 /// Up to `DETAIL_LINES` non-blank lines after the `marker` line, before TLC
@@ -275,6 +312,30 @@ mod tests {
     }
 
     #[test]
+    fn an_action_property_violation_names_the_property_or_its_conjunct_and_keeps_every_state() {
+        let Class::PropertyViolated { property, trace } = captured("action_violated") else {
+            panic!("{:?}", captured("action_violated"))
+        };
+        assert_eq!((property.as_str(), trace.len()), ("StaysLocked", 3));
+        assert!(trace[2].starts_with("State 3: <Release") && trace[2].ends_with("/\\ count = 1"), "{trace:?}");
+        let Class::ConjunctViolated { at, trace } = captured("action_violated_at_a_line") else {
+            panic!("{:?}", captured("action_violated_at_a_line"))
+        };
+        assert_eq!((at.as_str(), trace.len()), ("line 37, col 24 to line 37, col 37 of module Mutex", 3));
+    }
+
+    #[test]
+    fn a_violating_initial_state_is_the_whole_trace() {
+        let state = "State 1: <Initial predicate>\n/\\ lock = FALSE\n/\\ pc = (p1 :> \"idle\" @@ p2 :> \"idle\")\n/\\ count = 2";
+        let (name, trace) = ("CountBelowTwo".to_string(), vec![state.to_string()]);
+        assert_eq!(
+            captured("invariant_violated_initially"),
+            Class::InvariantViolated { invariant: name.clone(), trace: trace.clone() }
+        );
+        assert_eq!(captured("property_violated_initially"), Class::PropertyViolated { property: name, trace });
+    }
+
+    #[test]
     fn front_end_errors_say_where() {
         let Class::ParseError { detail } = captured("parse_error") else { panic!("{:?}", captured("parse_error")) };
         assert!(detail.contains("line 34, column 18"), "{detail}");
@@ -305,6 +366,8 @@ mod tests {
         let two = "Error: Invariant A is violated.\nError: Deadlock reached.\n";
         assert!(matches!(classify(two, ""), Class::Unrecognised { .. }));
         assert!(matches!(classify("Error: Invariant a b is violated.\n", ""), Class::Unrecognised { .. }));
+        assert!(matches!(classify("Error: Action property a b is violated.\n", ""), Class::Unrecognised { .. }));
+        assert!(matches!(classify("Error: Evaluating action property P failed.\n", ""), Class::Unrecognised { .. }));
         // Not captured: a JVM out of memory, whatever else it printed.
         assert_eq!(
             classify(NO_ERROR, "Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space"),

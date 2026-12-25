@@ -7,6 +7,10 @@ Captured on 2026-11-02 from `tla2tools.jar` (TLC2 Version 2.19 of 08 August
 directory); the pid by `1`. TLC wrote nothing to stderr but in `unrecognised`, whose
 Java exception is all it printed.
 
+Four cases were added on 2026-12-25 from the same jar: `action_violated`,
+`action_violated_at_a_line`, `invariant_violated_initially` and
+`property_violated_initially`.
+
 Each case is `<case>.stdout.txt` (`<case>.stderr.txt` for `unrecognised`) and
 `<case>.exit` (the exit code). The spec is
 `tests/fixtures/tla-spec` (`Mutex.tla`, `Bounds.tla`); each run is
@@ -20,6 +24,10 @@ with a cfg of `SPECIFICATION Spec`, `CONSTANT Procs = {p1, p2}`, and one line:
 | `no_error` | `INVARIANT MutualExclusion` | as is |
 | `invariant_violated` | `INVARIANT CountBelowTwo` | as is |
 | `temporal_violated` | `PROPERTY SomeoneEnters` | as is (no fairness: stuttering) |
+| `action_violated` | `PROPERTY StaysLocked` | `StaysLocked == [][lock']_lock` added |
+| `action_violated_at_a_line` | `PROPERTY StartsFree` | `StartsFree == ~lock /\ [][lock']_lock` added: TLC names the conjunct's line, not the property |
+| `invariant_violated_initially` | `INVARIANT CountBelowTwo` | `Init == ... /\ count = 2` |
+| `property_violated_initially` | `PROPERTY CountBelowTwo` | `Init == ... /\ count = 2` |
 | `deadlock` | `INVARIANT MutualExclusion` | `Next == \E p \in Procs : Acquire(p)` (no `Release`) |
 | `parse_error` | `INVARIANT MutualExclusion` | `CountBelowTwo == count < ` |
 | `semantic_error` | `INVARIANT MutualExclusion` | `CountBelowTwo == cnt < 2` |
