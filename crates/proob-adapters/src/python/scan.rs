@@ -8,8 +8,9 @@
 //! and reads token lines from the original text. A token is a comment-only
 //! line `# proob:<text>`; it binds the first `def` that follows with only
 //! blank lines, comments, and decorators between (a decorator's open
-//! brackets are tracked, so a multi-line `@given(...)` is one decorator).
-use crate::TokenProblem;
+//! brackets are tracked, so a multi-line `@given(...)` is one decorator),
+//! none of the comments declaring another test.
+use crate::{TokenProblem, commented_out};
 use proob_facts::ulid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub enum Bound {
 
 pub fn scan(text: &str) -> Scan {
     let masked = mask(text);
-    let mut state = State::default();
+    let mut state = State { text, masked: &masked, ..State::default() };
     for (i, (orig, m)) in text.lines().zip(masked.lines()).enumerate() {
         state.line(i + 1, orig, m);
     }
@@ -119,14 +120,16 @@ struct Pending {
 }
 
 #[derive(Debug, Default)]
-struct State {
+struct State<'a> {
+    text: &'a str,
+    masked: &'a str,
     pending: Option<Pending>,
     tokens: Vec<Token>,
 }
 
 const TOKEN_PREFIX: &str = "proob:";
 
-impl State {
+impl State<'_> {
     fn line(&mut self, n: usize, orig: &str, masked: &str) {
         let m = masked.trim();
         if let Some(p) = self.pending.as_mut().filter(|p| p.open > 0) {
@@ -141,7 +144,7 @@ impl State {
                     p.open = depth(0, m);
                 }
             }
-            _ => self.statement(orig, m),
+            _ => self.flush(Some((n, orig, m))),
         }
     }
 
@@ -153,16 +156,19 @@ impl State {
         self.pending = Some(Pending { line: n, text: text.trim_end().to_string(), open: 0 });
     }
 
-    fn statement(&mut self, orig: &str, masked: &str) {
-        self.flush(Some((orig, masked)));
-    }
-
-    /// Resolves the pending token against the statement that follows it.
-    fn flush(&mut self, statement: Option<(&str, &str)>) {
+    /// Resolves the pending token against the statement that follows it: its line, as written and masked.
+    fn flush(&mut self, statement: Option<(usize, &str, &str)>) {
         let Some(p) = self.pending.take() else { return };
         let bound = match ulid::decode(&p.text) {
             Err(error) => Bound::Problem(TokenProblem::NotUlid { text: p.text, error }),
-            Ok(id) => bind(id, statement),
+            Ok(id) => bind(id, statement.map(|(_, orig, masked)| (orig, masked))),
+        };
+        let declared = |line: &str| def_name(line).filter(|name| name.starts_with("test"));
+        let bound = match (&bound, statement) {
+            (Bound::Test { function, .. }, Some((n, ..))) => {
+                commented_out(self.text, self.masked, p.line..n - 1, function, declared).map_or(bound, Bound::Problem)
+            }
+            _ => bound,
         };
         self.tokens.push(Token { line: p.line, bound });
     }
@@ -279,6 +285,24 @@ def test_café():
             bound[6]
         );
         assert!(matches!(bound[7], (44, Bound::Problem(TokenProblem::NoDef))), "{:?}", bound[7]);
+    }
+
+    #[test]
+    fn a_label_whose_test_is_commented_out_is_a_problem() {
+        let one = |text: &str| scan(&format!("# proob:01K8V5NQ4A0F3R7Y2M9D6P1XHA\n{text}")).tokens.remove(0).bound;
+        for text in [
+            "# @given(st.integers())\n# def test_gone(x):\n#     assert x\n\n@given(st.integers())\ndef test_next(x):",
+            "#async def test_gone():\ndef test_next():",
+            "@given(\n    st.integers(),\n)\n# def test_gone(x):\ndef test_next(x):",
+            "@given(test_next=st.integers())\n# def test_gone(x):\ndef test_next(test_next):",
+        ] {
+            let problem = TokenProblem::CommentedOut { removed: "test_gone".into(), next: "test_next".into() };
+            assert_eq!(one(text), Bound::Problem(problem), "{text}");
+        }
+        for comment in ["# test_gone is now part of this test", "# def helper(): ...", "# def test_next(old): ..."] {
+            let bound = one(&format!("{comment}\n\ndef test_next():"));
+            assert!(matches!(&bound, Bound::Test { function, .. } if function == "test_next"), "{comment}: {bound:?}");
+        }
     }
 
     #[test]

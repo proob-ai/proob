@@ -7,6 +7,8 @@ each. `proob validate` is the authority on the token's grammar and placement; th
 The token is `proob:<ULID>`: the 26-character id from the property file name, nothing after it.
 `proob:<ULID>:v2`, a truncated id, and an id that names no property are all `validate` errors.
 Each property binds at most one check and each check carries at most one token.
+When you comment a test out or delete it, its token goes with it: a commented-out test between a
+token and the next test is a `validate` error, because the token would bind that next test.
 
 ## Rust: proptest through cargo-nextest
 

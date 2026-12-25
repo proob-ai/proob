@@ -7,14 +7,15 @@
 //! A token is a comment-only line `// proob:<text>` at item position: at the
 //! brace depth where the enclosing file, `verus!` block, inline `mod`, or
 //! `impl`/`trait` block holds its items. It binds the first item that follows
-//! with only blank lines, comments, and attributes between. The item must be
+//! with only blank lines, comments, and attributes between, none of the
+//! comments declaring another `fn`. The item must be
 //! a `fn` (exec by default, or `proof fn`, or `spec fn`) and must sit inside
 //! a `verus! { … }` block: outside one, Verus does not verify it, so there is
 //! nothing a proof could be evidence of. A `// proob:` comment inside a
 //! function body is not above an item and is left alone (proob's own
 //! `// verify-negative-anchor` in `proob-core` is one, and so would a `proob:` one be).
-use crate::TokenProblem;
-use crate::rust::scan::{ModShape, mask, mod_decl};
+use crate::rust::scan::{ModShape, declared_fn, mask, mod_decl};
+use crate::{TokenProblem, commented_out};
 use proob_facts::ulid;
 
 /// What Verus makes of a `fn`: executable code (proof obligations from its
@@ -73,7 +74,15 @@ pub fn scan(text: &str) -> Scan {
     for (i, (orig, m)) in text.lines().zip(masked.lines()).enumerate() {
         state.line(i + 1, orig, m);
     }
-    state.finish()
+    let mut scan = state.finish();
+    for token in &mut scan.tokens {
+        if let Bound::Item { item, .. } = &token.bound
+            && let Some(problem) = commented_out(text, &masked, token.line..item.line - 1, &item.name, declared_fn)
+        {
+            token.bound = Bound::Problem(problem);
+        }
+    }
+    scan
 }
 
 const TOKEN_PREFIX: &str = "proob:";
@@ -337,6 +346,21 @@ pub fn versioned() {}
         assert!(matches!(bound[6], Bound::Problem(TokenProblem::NoVerusItem)));
         assert_eq!(s.tokens.len(), 7, "the comment inside clamp's body is not a token");
         assert_eq!(s.tokens[1].line, 10);
+    }
+
+    #[test]
+    fn a_label_whose_item_is_commented_out_is_a_problem() {
+        let one = |comment: &str| {
+            let text = format!("verus! {{\n// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHA\n{comment}\npub fn next() {{}}\n}}");
+            scan(&text).tokens.remove(0).bound
+        };
+        for gone in
+            ["// pub fn gone(x: u8)\n//     ensures x == x,\n// {}\n", "// pub open spec fn gone() -> bool { true }"]
+        {
+            let problem = TokenProblem::CommentedOut { removed: "gone".into(), next: "next".into() };
+            assert_eq!(one(gone), Bound::Problem(problem), "{gone}");
+        }
+        assert!(matches!(one("/// The proof fn below (a lemma)."), Bound::Item { .. }));
     }
 
     /// verusfmt's layout of a long `assert forall … by {`: the continuation

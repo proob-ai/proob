@@ -105,7 +105,7 @@ enum Command {
         /// The property's ULID.
         id: String,
         /// Cases for the property-based test (check only), whatever the test sets; default: the test's own count, and at least 256.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         budget: Option<u32>,
         /// RNG seed to replay (check only; default: fresh).
         #[arg(long)]

@@ -19,6 +19,19 @@ version as a comment.
   yet whether a Go test can fail, so a Go property reads `Checked (tested,
   strength pending)` at best, and `proob run score` says so.
 
+### Fixed
+
+- **A commented-out test no longer hands its label to the next test.** With
+  the label left above it, `proob` ran the next test and reported that result
+  for the rule. In every language, a label is now refused when a comment
+  between it and its test declares another test, and the message names both.
+  Remove the label together with its test, or move it to the test that checks
+  the rule. Other comments, blank lines and an old version of the same test
+  may stay. A deleted test that leaves only its label behind is not noticed.
+- **A run of no cases is refused.** `proob run check --budget 0` passed with
+  "no counterexample in 0 cases"; it is now a usage error, and
+  `scheduled_cases = 0` in `proob/config.toml` is refused.
+
 ## v0.2.5 (2026-12-25)
 
 Upgrade from v0.2.4 if your team relies on the `proob gate` check. v0.2.4 can
