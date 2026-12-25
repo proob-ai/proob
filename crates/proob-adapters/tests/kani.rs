@@ -6,7 +6,7 @@
 //! the pinned toolchain (`cargo-kani` on `PATH` and its bundle); when it does
 //! not resolve they say so and return.
 use proob_adapters::argv::Checked;
-use proob_adapters::kani::check::{judge, outcome, plan, stopped};
+use proob_adapters::kani::check::{Built, judge, outcome, plan, stopped};
 use proob_adapters::kani::score::{Fate, OPERATOR_SET, fate, fate_of, harness_code, list_plan, patch};
 use proob_adapters::kani::tools::{Resolution, resolve};
 use proob_adapters::kani::{KaniAdapter, parse_check_ref};
@@ -169,8 +169,17 @@ fn a_file_module_harness_binds_its_cfg_kani_tree_the_manifests_and_the_lock() {
     // The multi-package argv names its package.
     let r = parse_check_ref(&found[0].check_ref).expect("parses");
     let args = strs(
-        plan(Path::new("cargo-kani"), root, Path::new("/t"), Path::new("/s"), &r, &Features::default(), Duration::ZERO)
-            .args(),
+        plan(
+            Path::new("cargo-kani"),
+            root,
+            Path::new("/t"),
+            Path::new("/s"),
+            &r,
+            &Built::Lib,
+            &Features::default(),
+            Duration::ZERO,
+        )
+        .args(),
     );
     assert_eq!(&args[..3], ["kani", "-p", "a"]);
 }
@@ -192,6 +201,7 @@ fn the_argv_names_one_harness_exactly_and_never_quiets_or_drops_unwinding_checks
         Path::new("/t/proob-kani"),
         Path::new("/s/k.sarif"),
         &r,
+        &Built::Lib,
         &Features::default(),
         Duration::ZERO,
     );
@@ -201,12 +211,17 @@ fn the_argv_names_one_harness_exactly_and_never_quiets_or_drops_unwinding_checks
             "kani",
             "-p",
             "kani-crate",
+            "--lib",
             "--tests",
             "--harness",
             "verification::clamp_stays_within_bounds",
             "--exact",
             "--sarif",
             "/s/k.sarif",
+            "-Z",
+            "unstable-options",
+            "--export-json",
+            "/s/k.export",
             "--target-dir",
             "/t/proob-kani"
         ]
@@ -247,8 +262,16 @@ fn cargo_features_go_identically_on_every_cargo_invocation_each_name_after_its_f
     let features = Features { names, all: true, no_default: true };
     let flags = ["--all-features", "--no-default-features", "--features", "sqlite", "--features", "serde/std"];
     // The check's, the probe's, and every score run's `cargo kani` is this one plan (`Lab::harness`).
-    let kani =
-        plan(Path::new("cargo-kani"), &fixture(), Path::new("/t"), Path::new("/s"), &r, &features, Duration::ZERO);
+    let kani = plan(
+        Path::new("cargo-kani"),
+        &fixture(),
+        Path::new("/t"),
+        Path::new("/s"),
+        &r,
+        &Built::Lib,
+        &features,
+        Duration::ZERO,
+    );
     let listing = list_plan(Path::new("cargo"), &fixture(), &r.package, &features, &files);
     for (what, command) in [("cargo kani", &kani), ("listing", &listing)] {
         let args = strs(command.args());
@@ -534,6 +557,184 @@ fn a_planted_bug_fails_the_proof_with_kanis_failed_check() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// One harness: `mark` is the lines above its `fn`, `assert` its last line.
+fn in_bounds(mark: &str, assert: &str) -> String {
+    format!(
+        "{mark}\n#[kani::proof]\nfn in_bounds() {{\n    let (x, lo, hi): (i32, i32, i32) = (kani::any(), kani::any(), kani::any());\n    kani::assume(lo <= hi);\n    let y = clamp(x, lo, hi);\n    {assert}\n}}\n"
+    )
+}
+
+/// Kani finds a harness by name, so another of that name stands in for a
+/// labelled one that is not compiled. Each `mod` here holds one way to get there.
+#[test]
+fn a_harness_that_stands_in_for_the_labelled_one_is_errored_and_an_honest_pair_is_not() {
+    if !kani_present() {
+        return;
+    }
+    const OFF: &str = "#[cfg(feature = \"slow\")]";
+    const ON: &str = "#[cfg(not(feature = \"slow\"))]";
+    const REAL: &str = "assert!(lo <= y && y <= hi);";
+    const WEAK: &str = "assert!(lo <= hi);";
+    let ids: Vec<String> = "ABCDEFGHJKMNPQRSTV".chars().map(|c| format!("01K8V5NQ4A0F3R7Y2M9D6P1XW{c}")).collect();
+    let label = |i: usize, cfg: &str| format!("// proob:{}\n{cfg}", ids[i]);
+    let pair = |i, off: &str, on: &str| in_bounds(&label(i, off), REAL) + &in_bounds(on, WEAK);
+    let used = |text: String, from: &str| format!("use {from}::clamp;\n{text}");
+
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let root = tmp.path();
+    let lib = |hi: &str| {
+        let mods = "#[cfg(kani)]\n#[macro_use]\nmod checks;\n#[cfg(kani)]\nmod feature;\n#[cfg(kani)]\nmod os;\n#[cfg(kani)]\nmod in_tests;\n#[cfg(kani)]\nmod in_bin;\n#[cfg(any())]\nmod swapped;\n#[cfg(kani)]\n#[path = \"weak.rs\"]\nmod swapped;\n#[cfg(kani)]\n#[cfg_attr(kani, path = \"weak.rs\")]\nmod attr;\n#[cfg(kani)]\nmod one_line;\n#[cfg(kani)]\nmod built;\n#[cfg(kani)]\nmod by_macro;\n#[cfg(kani)]\nmod by_its_own_macro;\n#[cfg(kani)]\nmod by_include;\n#[cfg(kani)]\nmod whole_macro;\n#[cfg(kani)]\nmod byte;\n#[cfg(kani)]\nmod honest_byte;\n#[cfg(any())]\nmod built_by_test;\n#[cfg(any())]\nmod built_by_main;\n";
+        format!(
+            "pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {{\n    if x < lo {{ lo }} else if x > hi {{ {hi} }} else {{ x }}\n}}\n{mods}"
+        )
+    };
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"kc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n[features]\nslow = []\n[lints.rust]\nunexpected_cfgs = \"allow\"\n",
+    );
+    write(
+        root,
+        "src/checks.rs",
+        "macro_rules! inside {\n    ($e:expr) => {\n        assert!($e)\n    };\n}\nmacro_rules! between {\n    ($e:expr) => {\n        inside!($e)\n    };\n}\n",
+    );
+    let twins = [
+        ("feature", pair(0, OFF, ON)),
+        ("os", pair(1, "#[cfg(target_os = \"windows\")]", "#[cfg(not(target_os = \"windows\"))]")),
+        ("in_tests", in_bounds(&label(2, OFF), REAL)),
+        ("in_bin", in_bounds(&label(3, OFF), REAL)),
+        ("swapped", in_bounds(&label(4, ""), REAL)),
+        ("attr", in_bounds(&label(5, ""), REAL)),
+        // The one that runs starts on the line the labelled one ends on.
+        ("one_line", {
+            let twin = in_bounds("", WEAK).replace('\n', " ");
+            in_bounds(&label(6, OFF), REAL).trim_end().to_string()
+                + &format!(" #[cfg(not(feature = \"slow\"))]{twin}\n")
+        }),
+    ];
+    let twins = twins.into_iter().chain([
+        // Nothing closes the brace of the labelled body but a later one.
+        (
+            "byte",
+            format!(
+                "mod inner {{\nuse super::clamp;\n{}{}}}\n",
+                in_bounds(&label(10, OFF), &format!("let _b = b'{{'; {REAL}")),
+                in_bounds(ON, WEAK)
+            ),
+        ),
+        // The labelled file itself, but only in another crate, around a right `clamp`.
+        ("built_by_test", in_bounds(&label(11, ""), REAL)),
+        ("built_by_main", in_bounds(&label(12, ""), REAL)),
+    ]);
+    let twins: Vec<(&str, String)> = twins.collect();
+    let honest = [
+        ("honest_byte", in_bounds(&label(13, ""), &format!("let _b = [b'}}', b'\"', b'\\'']; {REAL}"))),
+        ("by_include", in_bounds(&label(14, ""), "include!(\"asserts.in\");")),
+        (
+            "whole_macro",
+            format!("macro_rules! made {{\n() => {{\n{}}};\n}}\nmade!();\n", in_bounds(&label(15, ""), REAL)),
+        ),
+        ("built", in_bounds(OFF, WEAK) + &in_bounds(&label(7, ON), REAL)),
+        ("by_macro", in_bounds(&label(8, ""), "between!(lo <= y && y <= hi);")),
+        (
+            "by_its_own_macro",
+            format!(
+                "macro_rules! ordered {{ ($a:expr, $b:expr) => {{ assert!($a <= $b, \"ordered\") }}; }}\n{}",
+                in_bounds(&label(9, ""), "ordered!(lo, y); ordered!(y, hi);")
+            ),
+        ),
+    ];
+    for (name, text) in twins.iter().chain(&honest) {
+        write(root, &format!("src/{name}.rs"), &used(text.clone(), "super"));
+    }
+    write(root, "src/asserts.in", "assert!(lo <= y && y <= hi)\n");
+    write(root, "src/weak.rs", &used(in_bounds("", WEAK), "super"));
+    let weak_mod = |name: &str| format!("#[cfg(kani)]\nmod {name} {{\n{}}}\n", used(in_bounds("", WEAK), "kc"));
+    const RIGHT: &str = "#[cfg(kani)]\npub fn clamp(x: i32, lo: i32, hi: i32) -> i32 { x.max(lo).min(hi) }\n";
+    write(
+        root,
+        "tests/t.rs",
+        &format!(
+            "{RIGHT}#[cfg(kani)]\n#[path = \"../src/built_by_test.rs\"]\nmod built_by_test;\n{}",
+            weak_mod("in_tests")
+        ),
+    );
+    // On one line, so the scan does not see this `mod`.
+    write(
+        root,
+        "src/main.rs",
+        &format!(
+            "fn main() {{}}\n{RIGHT}#[cfg(kani)]\nmacro_rules! hidden {{ () => {{ mod built_by_main; }} }}\n#[cfg(kani)]\nhidden!();\n{}",
+            weak_mod("in_bin")
+        ),
+    );
+
+    let adapter = copy_adapter();
+    // The right code, then code that only the labelled assertion refutes.
+    for (hi, right) in [("hi", true), ("hi.wrapping_add(1)", false)] {
+        write(root, "src/lib.rs", &lib(hi));
+        let found = adapter.discover(root).expect("discovery succeeds");
+        assert_eq!(found.len(), twins.len() + honest.len());
+        for b in &found {
+            let outcome = adapter.check(root, b, Cases::Exactly(Budget(1)), Seed(1)).expect("check runs").outcome;
+            let stood_in = twins.iter().any(|(name, _)| b.token.path.ends_with(format!("{name}.rs")));
+            match outcome {
+                CheckOutcome::Errored { reason } if stood_in => {
+                    let ran = match b.token.path.to_str() {
+                        // Only in another crate, which this run does not build.
+                        Some("src/in_tests.rs" | "src/in_bin.rs" | "src/built_by_test.rs" | "src/built_by_main.rs") => {
+                            assert!(reason.starts_with("harness not found"), "{reason}");
+                            continue;
+                        }
+                        Some("src/swapped.rs" | "src/attr.rs") => "src/weak.rs:",
+                        other => other.expect("UTF-8"),
+                    };
+                    assert!(reason.contains("not the labelled one"), "{reason}");
+                    assert!(reason.contains(&b.token.to_string()) && reason.contains(ran), "both places: {reason}");
+                }
+                CheckOutcome::Verified { .. } if !stood_in && right => {}
+                CheckOutcome::ProofFailed { .. } if !stood_in && !right => {}
+                other => panic!("{} with `{hi}`: {other:?}", b.token),
+            }
+        }
+    }
+    // The baseline of a score asks the same question.
+    write(root, "src/lib.rs", &lib("hi"));
+    let b =
+        adapter.discover(root).expect("discovery succeeds").into_iter().find(|b| b.token.path.ends_with("feature.rs"));
+    let score = adapter.score(root, &b.expect("bound"), &paths(&["src/lib.rs"])).expect("score runs").outcome;
+    assert!(matches!(&score, ScoreOutcome::Errored { reason } if reason.contains("not the labelled one")), "{score:?}");
+}
+
+/// Builds inside the checked tree, so its build is deleted with it.
+fn copy_adapter() -> KaniAdapter {
+    KaniAdapter::at(".").with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), OsString::from("target"))])
+}
+
+/// Kani names a file from the workspace root also when the run starts in a member.
+#[test]
+fn an_honest_harness_verifies_from_an_adapter_root_inside_a_workspace() {
+    if !kani_present() {
+        return;
+    }
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let root = tmp.path();
+    write(root, "Cargo.toml", "[workspace]\nmembers = [\"sub/kc\"]\nresolver = \"2\"\n");
+    write(root, "sub/kc/Cargo.toml", "[package]\nname = \"kc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let harness = in_bounds(&format!("// proob:{PASSING}"), "assert!(lo <= y && y <= hi);");
+    write(
+        root,
+        "sub/kc/src/lib.rs",
+        &format!(
+            "pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {{ x.max(lo).min(hi) }}\n#[cfg(kani)]\nmod proofs {{\nuse super::clamp;\n{harness}}}\n"
+        ),
+    );
+    let adapter = KaniAdapter::at("sub/kc").with_tool_env(copy_adapter().tool_env().to_vec());
+    let b = adapter.discover(root).expect("discovery succeeds").remove(0);
+    let outcome = adapter.check(root, &b, Cases::Exactly(Budget(1)), Seed(1)).expect("check runs").outcome;
+    assert!(matches!(outcome, CheckOutcome::Verified { .. }), "{outcome:?}");
 }
 
 #[test]

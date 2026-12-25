@@ -1,7 +1,7 @@
 //! `score` for a Verus binding: mutation-under-proof. The bound item's
 //! executable body is mutated one operator at a time (`mutate`), each mutant
 //! is written into a temporary copy of the adapter root and verified there
-//! exactly as `check` attributes the item (`cargo verus focus` with
+//! alone (`cargo verus focus` with
 //! `--verify-function`, after cleaning the package), and the verdicts are
 //! counted:
 //!
@@ -21,7 +21,8 @@
 //! Only an exec `fn` has an implementation to mutate: a binding to a
 //! `proof fn` or `spec fn` scores `NoMutants`, which never satisfies the
 //! kill floor; bind the exec function whose `ensures` states the property.
-use crate::verus::check::{Judged, clean, judge, lock, partial_dir, plan_item, target_dir};
+use crate::label::Label;
+use crate::verus::check::{Judged, clean, judge, lock, missing, partial_dir, plan_item, target_dir};
 use crate::verus::mutate::{Mutant, OPERATOR_SET, apply, mutants};
 use crate::verus::scan::{Bound, Mode, scan};
 use crate::verus::tools::{Resolution, Toolchain, resolve};
@@ -111,8 +112,12 @@ pub fn run(adapter: &VerusAdapter, repo: &Path, binding: &Binding) -> Result<Sco
     let (sample, rest) = all.split_at(all.len().min(adapter.max_mutants() as usize));
     let under_root = binding.token.path.strip_prefix(adapter.root()).unwrap_or(&binding.token.path).to_path_buf();
     let lab = Lab::new(adapter, &tc, &root, &r)?;
+    let label = Label { file: lab.copy.path().join(&under_root), shown: &binding.token };
     let baseline = match lab.verify(&under_root, &text, BASELINE_TIMEOUT) {
-        Ok((Judged::Verified, took)) => took,
+        Ok((Judged::Verified, took)) => match missing(lab.log.path(), lab.copy.path(), &r, &label, &lab.env) {
+            Some(reason) => return Ok(errored(format!("baseline failed: {reason}"), versions)),
+            None => took,
+        },
         Ok((judged, _)) => {
             return Ok(errored(
                 format!("baseline failed: the bound item does not verify before any mutation ({judged:?})"),
@@ -159,6 +164,8 @@ fn read(path: &Path) -> Result<String, AdapterError> {
 /// A temporary copy of the adapter root where mutants are verified.
 struct Lab<'a> {
     copy: tempfile::TempDir,
+    /// Where each run logs what it read.
+    log: tempfile::TempDir,
     tc: &'a Toolchain,
     target: PathBuf,
     r: &'a CheckRef,
@@ -168,10 +175,11 @@ struct Lab<'a> {
 
 impl<'a> Lab<'a> {
     fn new(adapter: &VerusAdapter, tc: &'a Toolchain, root: &Path, r: &'a CheckRef) -> Result<Lab<'a>, AdapterError> {
-        let copy = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
+        let temp = || tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() });
+        let (copy, log) = (temp()?, temp()?);
         copy_tree(root, copy.path())?;
         let env = tc.env(adapter.tool_env());
-        Ok(Lab { copy, tc, target: target_dir(root, adapter.tool_env())?, r, env, rlimit: adapter.rlimit() })
+        Ok(Lab { copy, log, tc, target: target_dir(root, adapter.tool_env())?, r, env, rlimit: adapter.rlimit() })
     }
 
     /// Writes `text` at `under_root` in the copy and verifies the item there.
@@ -181,8 +189,9 @@ impl<'a> Lab<'a> {
         let _held = lock(&self.target).map_err(|e| e.to_string())?;
         clean(self.copy.path(), &partial_dir(&self.target), self.r, &self.env);
         let started = Instant::now();
-        let out =
-            plan_item(self.tc, self.copy.path(), &self.target, self.r, self.rlimit, timeout).envs(&self.env).run();
+        let out = plan_item(self.tc, self.copy.path(), &self.target, self.r, self.rlimit, self.log.path(), timeout)
+            .envs(&self.env)
+            .run();
         let took = started.elapsed();
         match out {
             Ok(out) => Ok((judge(&out), took)),
@@ -196,8 +205,9 @@ impl<'a> Lab<'a> {
         std::fs::write(&path, apply(text, m)).map_err(|e| format!("{}: {e}", path.display()))?;
         let _held = lock(&self.target).map_err(|e| e.to_string())?;
         clean(self.copy.path(), &partial_dir(&self.target), self.r, &self.env);
-        let out =
-            plan_item(self.tc, self.copy.path(), &self.target, self.r, self.rlimit, timeout).envs(&self.env).run();
+        let out = plan_item(self.tc, self.copy.path(), &self.target, self.r, self.rlimit, self.log.path(), timeout)
+            .envs(&self.env)
+            .run();
         fate(out.as_ref())
     }
 }

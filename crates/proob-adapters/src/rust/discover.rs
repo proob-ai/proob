@@ -39,7 +39,7 @@ pub(crate) struct Harness {
 #[derive(Debug)]
 pub(crate) struct Crate {
     pub(crate) kind: CrateKind,
-    binary_id: String,
+    pub(crate) binary_id: String,
     pub(crate) files: Vec<FileNode>,
     /// (file index, token line, id, test path)
     tests: Vec<(usize, usize, u128, String)>,

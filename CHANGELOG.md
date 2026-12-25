@@ -116,6 +116,41 @@ version as a comment.
   `no-assert-overrides` are refused too. A harness that needs one of those, or
   `loop-contracts`, `function-contracts` or `stubbing`, cannot back a proof in
   proob; bind a test instead. No approval is reopened.
+- **Kani and Verus: another proof of the same name stood in for the labelled
+  one.** Both tools pick a proof by name. When the labelled harness or function
+  was not compiled (behind a `cfg` that is off, or replaced by a second `mod`
+  line with another `path`), another one of that name ran instead, and its pass
+  counted: broken code passed. For Verus a function whose name only contains the
+  labelled one (`clamp_wide` for `clamp`) could stand in too. proob now compares
+  the place of what ran with the place of the label. If they differ, or proob
+  cannot tell, the check is errored and blocks, and names both places: rename
+  one of the two, or move the label to the one that is built. A pair behind
+  opposite `cfg`s stays green while the label is on the built one.
+
+  A Kani run now builds only the crate the label is in, the library or one
+  binary. Before, a harness of the same name in `tests/` or `src/main.rs` could
+  stand in, or the labelled file itself, built there around other code. If the
+  label's own crate does not build it, the check says `harness not found`.
+
+  Kani gives a line and no column, so nothing else may start on the lines from
+  the label to its `fn`: a second item there is errored too. Put each on lines of
+  its own, as rustfmt does.
+
+  This rests on the refused Kani settings above: proob now passes
+  `-Z unstable-options`, with which Kani takes more settings from `Cargo.toml`.
+
+  Labelling one of several Verus methods of the same name no longer fails with
+  "more than one match found". Its score still does, so such a property cannot
+  reach `Holds` yet.
+- **Rust, Kani and Verus: a byte literal could hide a label.** proob read the
+  quote in `b'"'` as the start of a string, and the brace in `b'{'` or `b'}'` as
+  code. After a quote, labels and `mod` lines could go unseen, so a check there
+  never ran, and a label written inside a later string could count. After a
+  brace, a check could get the wrong module name, and a file the wrong place in
+  the tree. In a project that has such a literal, a property can newly have a
+  check, which blocks if it fails, or lose one that sat in a string. A binding
+  whose files were found wrongly covers more files or fewer now, and needs one
+  new approval. No other approval is reopened.
 
 ## v0.2.5 (2026-12-25)
 

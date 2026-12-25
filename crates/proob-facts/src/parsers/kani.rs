@@ -228,6 +228,36 @@ fn judge(stdout: &str, successful: bool, sarif: Option<Result<Vec<String>, Strin
     }
 }
 
+/// Where a harness is written.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Source {
+    /// As rustc names the file: from the workspace root, or absolute.
+    pub file: String,
+    /// The first line of the `fn`, its attributes left out.
+    #[serde(rename = "start_line")]
+    pub line: usize,
+}
+
+/// Where the one harness a run took is written, from the file `--export-json`
+/// writes for that run.
+pub fn harness_source(json: &str, harness: &str) -> Result<Source, String> {
+    #[derive(Deserialize)]
+    struct Export {
+        harness_metadata: Vec<Harness>,
+    }
+    #[derive(Deserialize)]
+    struct Harness {
+        pretty_name: String,
+        source: Source,
+    }
+    let export: Export = serde_json::from_str(json).map_err(|e| format!("Kani's --export-json: {e}"))?;
+    match <[Harness; 1]>::try_from(export.harness_metadata) {
+        Ok([h]) if h.pretty_name == harness => Ok(h.source),
+        Ok([h]) => Err(format!("Kani's --export-json names the harness `{}`", h.pretty_name)),
+        Err(all) => Err(format!("Kani's --export-json lists {} harnesses", all.len())),
+    }
+}
+
 /// The checks with `status`.
 fn with<'a>(checks: &'a [CheckResult], status: &'a str) -> impl Iterator<Item = &'a CheckResult> {
     checks.iter().filter(move |c| c.status == status)
@@ -323,6 +353,18 @@ pub fn sarif_rules(text: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_export_says_where_the_one_harness_is() {
+        let one = r#"{"pretty_name": "m::h", "crate_name": "c", "source": {"file": "a/src/lib.rs", "start_line": 9, "end_line": 12}}"#;
+        let export =
+            |all: &str| harness_source(&format!("{{\"project\": {{}}, \"harness_metadata\": [{all}]}}"), "m::h");
+        assert_eq!(export(one), Ok(Source { file: "a/src/lib.rs".into(), line: 9 }));
+        assert!(export("").is_err());
+        assert!(export(&format!("{one},{one}")).is_err());
+        assert!(export(&one.replace("m::h", "m::g")).is_err());
+        assert!(harness_source("", "m::h").is_err());
+    }
 
     fn read(name: &str) -> Option<String> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/kani");

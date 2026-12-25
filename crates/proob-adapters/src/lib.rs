@@ -25,6 +25,7 @@
 pub mod argv;
 pub mod go;
 pub mod kani;
+pub mod label;
 pub mod mutation;
 pub mod python;
 pub mod rust;

@@ -136,6 +136,9 @@ pub fn mask(text: &str) -> String {
             i = blank_string(&chars, i, &mut out);
         } else if (c == 'r' || c == 'b' || c == 'c') && !prev_ident && raw_or_byte_string_at(&chars, i) {
             i = blank_prefixed_string(&chars, i, &mut out);
+        } else if c == 'b' && !prev_ident && next == Some('\'') {
+            out.push(' ');
+            i = blank_char_literal(&chars, i + 1, &mut out);
         } else if c == '\'' && !prev_ident && char_literal_at(&chars, i) {
             i = blank_char_literal(&chars, i, &mut out);
         } else {
@@ -546,23 +549,83 @@ pub(crate) fn mod_decl(masked: &str) -> Option<(String, ModShape)> {
     }
 }
 
+/// The place of the `fn` keyword the token at `token_line` binds: on the first
+/// line after it that is no comment, blank, or attribute, as in `State::line`.
+/// `None` when an attribute's line holds a fn too: the scan reads past that one.
+pub fn fn_after(text: &str, token_line: usize) -> Option<(usize, usize)> {
+    let masked = mask(text);
+    let (i, header) = masked.lines().enumerate().skip(token_line).find(|(_, l)| {
+        let attribute = l.trim().starts_with("#[") || l.trim().starts_with("#![");
+        !matches!(l.trim(), "" | "//") && (!attribute || fn_keyword(l).is_some())
+    })?;
+    let at = fn_keyword(header).filter(|_| !header.trim().starts_with('#'))?;
+    Some((i + 1, header[..at].chars().count() + 1))
+}
+
+/// The line of the fn `fn_after` finds, when no other item can start on it or
+/// between it and the token: a tool that gives a line and no column cannot
+/// tell two apart. Before the `fn` only attributes and its qualifiers may
+/// stand, and after its closing brace only braces that close what is around it.
+pub fn lone_fn_after(text: &str, token_line: usize) -> Option<usize> {
+    let (line, column) = fn_after(text, token_line)?;
+    let masked = mask(text);
+    let mut above = masked.lines().skip(token_line).take(line - 1 - token_line);
+    let header: Vec<char> = masked.lines().nth(line - 1)?.chars().collect();
+    let (before, from) = header.split_at(column - 1);
+    let qualifiers = !before.iter().any(|c| "#!;{}".contains(*c));
+    (above.all(only_attributes) && qualifiers && nothing_after_the_body(from)).then_some(line)
+}
+
+/// Whether a masked line holds whole attributes, a comment, and nothing else.
+fn only_attributes(line: &str) -> bool {
+    let mut rest = line.trim();
+    while let Some(inner) = rest.strip_prefix("#![").or_else(|| rest.strip_prefix("#[")) {
+        let mut depth = 1usize;
+        let close = inner.char_indices().find(|(_, c)| {
+            depth = match c {
+                '[' => depth + 1,
+                ']' => depth - 1,
+                _ => depth,
+            };
+            depth == 0
+        });
+        let Some((at, _)) = close else { return false };
+        rest = inner[at + 1..].trim_start();
+    }
+    matches!(rest, "" | "//")
+}
+
+/// `from` runs from a `fn` keyword to the end of its line.
+fn nothing_after_the_body(from: &[char]) -> bool {
+    let mut depth = 0usize;
+    let close = from.iter().position(|c| {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 1 => return true,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        false
+    });
+    let rest: String = close.map_or(&[][..], |at| &from[at..]).iter().collect();
+    matches!(rest.trim_matches(|c: char| c == '}' || c.is_whitespace()), "" | "//")
+}
+
 /// The name after the `fn` keyword on an item line, if any.
 fn fn_name(masked: &str) -> Option<String> {
+    let after = masked[fn_keyword(masked)? + 2..].trim_start();
+    Some(after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
+}
+
+/// The byte offset of the first `fn` keyword with a name after it.
+fn fn_keyword(masked: &str) -> Option<usize> {
     let bytes = masked.as_bytes();
-    let mut from = 0;
-    while let Some(i) = masked[from..].find("fn") {
-        let at = from + i;
+    masked.match_indices("fn").map(|(at, _)| at).find(|&at| {
         let before_ok = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
         let after = &masked[at + 2..];
-        if before_ok && after.starts_with(char::is_whitespace) {
-            let name: String = after.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if !name.is_empty() && !name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                return Some(name);
-            }
-        }
-        from = at + 2;
-    }
-    None
+        let named = after.trim_start().chars().next().is_some_and(|c| c.is_alphabetic() || c == '_');
+        before_ok && after.starts_with(char::is_whitespace) && named
+    })
 }
 
 #[cfg(test)]
@@ -734,6 +797,41 @@ fn unwound_only() {}
         // Another Kani attribute alone does not make a harness.
         assert!(matches!(&bound[4], Bound::Problem(TokenProblem::NotATest { function }) if function == "unwound_only"));
         assert_eq!(bound.len(), 5);
+    }
+
+    #[test]
+    fn a_label_binds_the_first_fn_after_its_attributes() {
+        assert_eq!(fn_after("// proob:X\n#[cfg(any())]\n\n  /* é */ pub fn h() {}\n", 1), Some((4, 15)));
+        assert_eq!(fn_after("// proob:X\n", 1), None);
+        assert_eq!(fn_after("// proob:X\n#[cfg(any())] fn h() {}\nfn h() {}\n", 1), None, "read past");
+    }
+
+    #[test]
+    fn a_line_is_a_harnesss_own_only_when_no_other_item_can_start_there() {
+        let line = |text: &str| lone_fn_after(&format!("// proob:X\n{text}\n"), 1);
+        // The three ways of the second review, and a macro given `pub` instead of `fn`.
+        assert_eq!(line("#[cfg(any())]\nfn h() { a(); } #[cfg(all())] #[kani::proof] fn r#h() { b(); }"), None);
+        assert_eq!(line("#[cfg(any())]\nfn h() { a(); } #[cfg(all())] #[kani::proof] fn\nh() { b(); }"), None);
+        assert_eq!(line("#[cfg(all())] twin!(fn);\n#[cfg(any())]\nfn h() {\n}"), None);
+        assert_eq!(line("#[cfg(any())]\nfn h() { a(); } twin!(pub);"), None);
+        // Honest ones: attributes, qualifiers, a one-line body with a fn pointer, a closing module.
+        assert_eq!(
+            line("#[a([1])] #[b] // c\n#[kani::proof]\npub(crate) async fn h() {\n    a();\n} fn g() {}"),
+            Some(4)
+        );
+        assert_eq!(line("fn h() { let f: fn(u8) = g; { f(1) } } } // end"), Some(2));
+    }
+
+    /// A quote or brace in a byte literal is no code. Read as code, `b'"'`
+    /// turned the rest of the file inside out: what was code read as a string.
+    #[test]
+    fn a_byte_literal_is_blanked_like_a_char_literal() {
+        assert_eq!(mask("[b'{', b'\\'', b'\"', b'x'] b\"}\" ab'c"), "[    ,      ,     ,     ]      ab'c");
+        let text = "fn q() -> u8 { b'\"' }\nmod late;\n// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHA\n#[test]\nfn t() {}\nconst S: &str = \"\n// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHB\n#[test]\nfn no() {}\n\";\n";
+        let s = scan(text);
+        let bound: Vec<&Bound> = s.tokens.iter().map(|t| &t.bound).collect();
+        assert!(matches!(bound[..], [Bound::Test { function, .. }] if function == "t"), "{bound:?}");
+        assert_eq!(s.mods.len(), 1);
     }
 
     #[test]

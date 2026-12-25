@@ -55,9 +55,9 @@
 //!
 //! `check` locates the toolchain (`tools`), runs `cargo verus verify` on the
 //! whole crate under `--no-cheating` with the fixed `--rlimit`, and, when the
-//! crate verifies, attributes the bound item with `cargo verus focus` and
-//! `--verify-function`, so the outcome names the item. Both read Verus's
-//! `--output-json`; a failure's diagnostics come from stderr. `score` is
+//! crate verifies, looks in that run's log for a function at the label's
+//! place, so an item of the same name never stands in for the labelled one.
+//! It reads Verus's `--output-json`; a failure's diagnostics come from stderr. `score` is
 //! mutation-under-proof (`mutate`, `score`): the operator set
 //! `mutants-under-proof-v2` (operator swaps, and the structural arm swap,
 //! branch swap, return drop, and result negation that reach dispatch

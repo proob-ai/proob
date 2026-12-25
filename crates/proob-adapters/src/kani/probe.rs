@@ -10,7 +10,7 @@
 //! build once with the score's), and run as `check` runs a harness, so the
 //! reason a probe fails is the one a check would give.
 use crate::argv::Checked;
-use crate::kani::check::{TIMEOUT, judge, stopped};
+use crate::kani::check::{Built, TIMEOUT, judge, stopped};
 use crate::kani::score::Lab;
 use crate::kani::settings::refusal;
 use crate::kani::tools::{Resolution, resolve};
@@ -60,9 +60,9 @@ pub fn run(adapter: &KaniAdapter, repo: &Path) -> Probe {
         Ok(Some(reason)) => return Probe::Failed { reason },
         Err(e) => return Probe::Failed { reason: e.to_string() },
     }
-    let ran = target(&root).and_then(|(package, file)| {
+    let ran = target(&root).and_then(|(package, built, file)| {
         let r = CheckRef { package, harness: Checked::rust_path(HARNESS)? };
-        let lab = Lab::new(adapter, &tc, &root, &r).map_err(|e| e.to_string())?;
+        let lab = Lab::new(adapter, &tc, &root, &r, built).map_err(|e| e.to_string())?;
         append(&lab.copy().join(file))?;
         let (out, sarif, _) = lab.harness(TIMEOUT)?;
         Ok(match out {
@@ -85,17 +85,18 @@ pub fn run(adapter: &KaniAdapter, repo: &Path) -> Probe {
 /// The package and its crate root the harness goes in (module doc), the
 /// file relative to the adapter root.
 // shortcut: probes one crate of a workspace; probe each package if members differ in what Kani can build.
-fn target(root: &Path) -> Result<(Checked, PathBuf), String> {
+fn target(root: &Path) -> Result<(Checked, Built, PathBuf), String> {
     let pkgs = packages(root, Path::new("")).map_err(|e| e.to_string())?;
     let found = pkgs.iter().find_map(|pkg| {
         let roots = crate_roots(pkg).ok()?;
         let lib = roots.iter().find(|r| r.kind == CrateKind::Lib);
-        let file = lib.or_else(|| roots.iter().find(|r| r.kind == CrateKind::Bin))?.file.clone();
-        Some((pkg.name.clone(), file))
+        let at = lib.or_else(|| roots.iter().find(|r| r.kind == CrateKind::Bin))?.clone();
+        Some((pkg.name.clone(), at))
     });
-    let (name, file) = found.ok_or("no library or binary crate under the adapter root for Kani to build")?;
-    let file = file.strip_prefix(root).map_err(|e| e.to_string())?.to_path_buf();
-    Ok((Checked::package(&name)?, file))
+    let (name, at) = found.ok_or("no library or binary crate under the adapter root for Kani to build")?;
+    let built = Built::of(at.kind, &at.binary_id).map_err(|e| e.to_string())?;
+    let file = at.file.strip_prefix(root).map_err(|e| e.to_string())?.to_path_buf();
+    Ok((Checked::package(&name)?, built, file))
 }
 
 fn append(file: &Path) -> Result<(), String> {

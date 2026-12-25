@@ -6,8 +6,9 @@
 //! Verus. Tests that edit files work on a copy; every copy shares one
 //! build directory through `CARGO_TARGET_DIR`, so `vstd` is built once.
 use proob_adapters::argv::Checked;
+use proob_adapters::label::Label;
 use proob_adapters::rust::RustAdapter;
-use proob_adapters::verus::check::{Judged, judge, partial_dir, plan_clean, plan_crate, plan_item};
+use proob_adapters::verus::check::{Judged, judge, missing, partial_dir, plan_clean, plan_crate, plan_item};
 use proob_adapters::verus::discover::verified_packages;
 use proob_adapters::verus::mutate::{OPERATOR_SET, Operator, mutants};
 use proob_adapters::verus::scan::{Bound, scan};
@@ -265,7 +266,7 @@ fn tc() -> Toolchain {
 #[test]
 fn the_verify_argv_forwards_no_cheating_after_the_separator() {
     let r = parse_check_ref("clamp clamp").expect("check ref");
-    let command = plan_crate(&tc(), &fixture(), Path::new("/t/proob-verus"), &r, 10);
+    let command = plan_crate(&tc(), &fixture(), Path::new("/t/proob-verus"), &r, 10, Path::new("/l"));
     let args = strs(command.args());
     assert_eq!(command.program(), Path::new("/opt/verus/cargo-verus"));
     assert_eq!(args[..4], ["verus", "verify", "--locked", "-p"]);
@@ -273,13 +274,17 @@ fn the_verify_argv_forwards_no_cheating_after_the_separator() {
     assert!(args.windows(2).any(|w| w == ["--fwd-verus-args-to", "roots"]));
     assert!(args.windows(2).any(|w| w == ["--target-dir", "/t/proob-verus"]));
     let sep = command.separator_index().expect("a separator");
-    assert_eq!(&args[sep..], ["--", "--no-cheating", "--rlimit", "10", "--output-json"]);
+    assert_eq!(
+        &args[sep..],
+        ["--", "--no-cheating", "--rlimit", "10", "--output-json", "--log", "vir", "--log-dir", "/l"]
+    );
 }
 
 #[test]
 fn the_attribution_argv_names_the_module_and_the_function_after_the_separator() {
     let nested = parse_check_ref("proob-core scope_hash::combine_sorted").expect("check ref");
-    let command = plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &nested, 10, Duration::from_secs(1));
+    let command =
+        plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &nested, 10, Path::new("/l"), Duration::from_secs(1));
     let args = strs(command.args());
     assert_eq!(args[..2], ["verus", "focus"]);
     let sep = command.separator_index().expect("a separator");
@@ -291,6 +296,10 @@ fn the_attribution_argv_names_the_module_and_the_function_after_the_separator() 
             "--rlimit",
             "10",
             "--output-json",
+            "--log",
+            "vir",
+            "--log-dir",
+            "/l",
             "--verify-only-module",
             "scope_hash",
             "--verify-function",
@@ -298,12 +307,26 @@ fn the_attribution_argv_names_the_module_and_the_function_after_the_separator() 
         ]
     );
     let root = parse_check_ref("clamp clamp").expect("check ref");
-    let command = plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &root, 10, Duration::from_secs(1));
+    let command =
+        plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &root, 10, Path::new("/l"), Duration::from_secs(1));
     let args = strs(command.args());
     let sep = command.separator_index().expect("a separator");
     assert_eq!(
         &args[sep..],
-        ["--", "--no-cheating", "--rlimit", "10", "--output-json", "--verify-root", "--verify-function", "clamp"]
+        [
+            "--",
+            "--no-cheating",
+            "--rlimit",
+            "10",
+            "--output-json",
+            "--log",
+            "vir",
+            "--log-dir",
+            "/l",
+            "--verify-root",
+            "--verify-function",
+            "clamp"
+        ]
     );
     let clean = plan_clean(Path::new("cargo"), &fixture(), &partial_dir(Path::new("/t/proob-verus")), &root);
     assert_eq!(
@@ -527,6 +550,132 @@ fn a_type_error_is_errored_not_a_failed_proof() {
         CheckOutcome::Errored { reason } => assert!(reason.contains("mismatched types"), "{reason}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// The place alone is not enough, and a line break in the log hides nothing.
+#[test]
+fn an_item_is_found_in_the_log_by_its_module_and_its_place_however_the_lines_break() {
+    let copy = copy_fixture();
+    let log = tempfile::tempdir().expect("tempdir");
+    let b = binding(copy.path(), A);
+    let label = Label { file: copy.path().join(&b.token.path), shown: &b.token };
+    let missing_from = |vir: &str| {
+        std::fs::write(log.path().join("crate.vir"), vir).expect("log");
+        missing(log.path(), copy.path(), &parse_check_ref(&b.check_ref).expect("ref"), &label, &[])
+    };
+    let entry = |path: &str, module: &str, gap: &str| {
+        format!(
+            "(@ \"clamp/src/lib.rs:11:1: 11:51 (#0)\" (Function\n :name (Fun :path{gap}clamp::{path}) :proxy None :owning_module{gap}clamp::{module}\n))\n"
+        )
+    };
+    assert_eq!(missing_from(&entry("clamp", "", " ")), None);
+    assert_eq!(missing_from(&entry("clamp", "", "\n  ")), None, "wrapped");
+    let other = missing_from(&entry("n::clamp", "n", " ")).expect("the file built as another module");
+    assert!(other.starts_with("bound item not found"), "{other}");
+}
+
+/// Verus picks an item by name, or by a part of it, so another item can stand
+/// in for a labelled one that is not compiled. One tree, so `vstd` is built once.
+#[test]
+fn an_item_that_stands_in_for_the_labelled_one_is_errored_and_an_honest_pair_is_not() {
+    if toolchain().is_none() {
+        return;
+    }
+    const OFF: &str = "#[cfg(any())]\n";
+    const ON: &str = "#[cfg(not(any()))]\n";
+    let label = format!("// proob:{A}\n");
+    let clamp = |mark: &str, name: &str, hi: &str| {
+        format!(
+            "{mark}pub fn {name}(x: i32, lo: i32, hi: i32) -> (r: i32)\n    requires lo <= hi,\n    ensures lo <= r <= hi,\n{{\n    if x < lo {{ lo }} else if x > hi {{ {hi} }} else {{ x }}\n}}\n"
+        )
+    };
+    let source = |items: &str| format!("use vstd::prelude::*;\nverus! {{\n{items}\n}}\n");
+    let impls = |a: &str, b: &str| format!("pub struct A;\npub struct B;\nimpl A {{\n{a}}}\nimpl B {{\n{b}}}\n");
+    let off = format!("{label}{OFF}");
+
+    let copy = copy_fixture();
+    let set = |text: String| edit(copy.path(), "clamp/src/lib.rs", |_| text);
+    let run = || {
+        let out = copy_adapter()
+            .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(1)), Seed(1))
+            .expect("check runs")
+            .outcome;
+        eprintln!("{out:?}");
+        out
+    };
+    // The labelled body is wrong in each, and is not what Verus verifies.
+    let same_name = clamp(&off, "clamp", "x") + &clamp(ON, "clamp", "hi");
+    let forged = format!(
+        "{}pub fn log() {{ let _s = \"\n(@ \\\"clamp/src/lib.rs:5:1: 5:58 (#0)\\\" (Function\n :name (Fun :path clamp::clamp) \"; }}\n",
+        clamp(&off, "clamp", "x")
+    );
+    let stand_ins = [
+        (same_name.clone(), "is not the labelled one"),
+        (impls(&clamp(&off, "run", "x"), &clamp("", "run", "hi")), "is not the labelled one"),
+        (
+            impls(&clamp(&format!("{label}#[verifier::external]\n"), "run", "x"), &clamp("", "run", "hi")),
+            "is not the labelled one",
+        ),
+        // No item of the name, but `--verify-function clamp` would take this one.
+        (clamp(&off, "clamp", "x") + &clamp("", "clamp_wide", "hi"), "bound item not found"),
+        (forged, "bound item not found"),
+    ];
+    for (items, why) in stand_ins {
+        set(source(&items));
+        let CheckOutcome::Errored { reason } = run() else { panic!("{items}") };
+        assert!(reason.contains(why) && reason.contains("clamp/src/lib.rs:"), "{reason}");
+    }
+    // A second `mod` line with another path.
+    std::fs::write(copy.path().join("clamp/src/weak.rs"), source(&clamp("", "clamp", "hi"))).expect("write");
+    std::fs::write(copy.path().join("clamp/src/m.rs"), source(&clamp(&label, "clamp", "x"))).expect("write");
+    set("#[cfg(any())]\nmod m;\n#[path = \"weak.rs\"]\npub mod m;\n".to_string());
+    let CheckOutcome::Errored { reason } = run() else { panic!("the other file was verified for the labelled one") };
+    assert!(reason.contains("clamp/src/m.rs:3") && reason.contains("clamp/src/weak.rs:3"), "both places: {reason}");
+
+    // The labelled file itself, but built as another module, where `super::` may be other code.
+    // Of two `mod` lines for a file, the label takes its module from the last.
+    std::fs::write(copy.path().join("clamp/src/m.rs"), source(&clamp(&label, "clamp", "hi"))).expect("write");
+    let (built, off) = ("#[path = \"m.rs\"]\npub mod n;\n", "#[cfg(any())]\nmod m;\n");
+    set(format!("{built}{off}"));
+    let CheckOutcome::Errored { reason } = run() else { panic!("another module was verified for the labelled one") };
+    assert!(reason.starts_with("bound item not found: the verifier has no function `m::clamp`"), "{reason}");
+    set(format!("{off}{built}"));
+    assert!(matches!(run(), CheckOutcome::Verified { .. }), "`n::clamp` is the labelled one, and it is built");
+
+    // Verus breaks the lines of its log when a path gets this long.
+    const LONG: &str = "a_module_with_a_name_that_is_long_enough_to_break_the_line_in_the_log";
+    set(source(&format!(
+        "pub mod {LONG} {{ pub mod {LONG} {{\nuse vstd::prelude::*;\n{}}} }}",
+        clamp(&label, "clamp", "hi")
+    ))
+    .replace(&format!("{{ pub mod {LONG}"), &format!("{{\npub mod {LONG}")));
+    assert!(matches!(run(), CheckOutcome::Verified { .. }));
+
+    // The label on the version that is built, and on one of two methods of a name.
+    let on = format!("{label}{ON}");
+    for (hi, right) in [("hi", true), ("x", false)] {
+        for items in [
+            clamp(OFF, "clamp", "x") + &clamp(&on, "clamp", hi),
+            impls(&clamp(&label, "run", hi), &clamp("", "run", "hi")),
+            clamp(&label, "clamp", hi) + &clamp("", "clamp_wide", "hi"),
+            // Quotes the log must not lose its place over.
+            "pub fn quote() -> char { let _s = \"\\\"é\"; '\"' }\n".to_string() + &clamp(&label, "clamp", hi),
+        ] {
+            set(source(&items));
+            match run() {
+                CheckOutcome::Verified { .. } if right => {}
+                CheckOutcome::ProofFailed { .. } if !right => {}
+                other => panic!("{items}\n{other:?}"),
+            }
+        }
+    }
+    // The baseline of a score asks the same question.
+    set(source(&same_name));
+    let score = copy_adapter().score(copy.path(), &binding(copy.path(), A), &[]).expect("score runs").outcome;
+    assert!(
+        matches!(&score, ScoreOutcome::Errored { reason } if reason.contains("is not the labelled one")),
+        "{score:?}"
+    );
 }
 
 /// Mutation-under-proof on both items: the weak specification kills nothing,

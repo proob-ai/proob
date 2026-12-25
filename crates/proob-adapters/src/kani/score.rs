@@ -36,10 +36,11 @@
 //! copied file keeps its old mtime, which would let cargo reuse an earlier
 //! mutant's build as fresh.
 use crate::argv::{Checked, Command};
-use crate::kani::check::{judge, out_of_memory, plan, restore};
+use crate::kani::check::{Built, export_beside, judge_labelled, out_of_memory, plan, restore};
 use crate::kani::settings::refusal;
 use crate::kani::tools::{Resolution, Toolchain, resolve};
 use crate::kani::{CheckRef, KaniAdapter, parse_check_ref};
+use crate::label::Label;
 use crate::mutation::sample;
 use crate::rust::Features;
 use crate::rust::discover::crates;
@@ -282,8 +283,10 @@ pub fn run(
     }
     let names: Vec<String> = kept.iter().map(|m| m.name.clone()).collect();
     let chosen = sample(&names, adapter.max_mutants(), Seed::for_scoring(binding.id));
-    let lab = Lab::new(adapter, &tc, &root, &r)?;
-    let baseline = match lab.baseline() {
+    let lab = Lab::new(adapter, &tc, &root, &r, Built::holding(adapter, repo, binding)?)?;
+    let under_root = binding.token.path.strip_prefix(adapter.root()).unwrap_or(&binding.token.path);
+    let label = Label { file: lab.copy().join(under_root), shown: &binding.token };
+    let baseline = match lab.baseline(&label) {
         Ok(took) => took,
         Err(reason) => return Ok(errored(reason, versions)),
     };
@@ -328,6 +331,7 @@ pub(crate) struct Lab<'a> {
     cargo_kani: &'a Path,
     target: PathBuf,
     r: &'a CheckRef,
+    built: Built,
     features: Features,
     env: Vec<(OsString, OsString)>,
     /// The target's lock, held for the lab's life: another lab of the same
@@ -342,6 +346,7 @@ impl<'a> Lab<'a> {
         tc: &'a Toolchain,
         root: &Path,
         r: &'a CheckRef,
+        built: Built,
     ) -> Result<Lab<'a>, AdapterError> {
         let dir = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
         let copy = dir.path().join("crate");
@@ -355,6 +360,7 @@ impl<'a> Lab<'a> {
             cargo_kani: &tc.cargo_kani,
             target,
             r,
+            built,
             features: adapter.features().clone(),
             env: Toolchain::env(adapter.tool_env()),
             _held,
@@ -369,24 +375,33 @@ impl<'a> Lab<'a> {
     /// One run of the harness in the copy: its result, its SARIF, its time.
     pub(crate) fn harness(&self, timeout: Duration) -> Result<Ran, String> {
         let sarif = self.dir.path().join("kani.sarif");
-        let _ = std::fs::remove_file(&sarif);
+        // An earlier run's file is never read for this one's.
+        for old in [&sarif, &export_beside(&sarif)] {
+            let _ = std::fs::remove_file(old);
+        }
         let started = Instant::now();
-        let out = plan(self.cargo_kani, &self.copy(), &self.target, &sarif, self.r, &self.features, timeout)
-            .envs(&self.env)
-            .run();
+        let out =
+            plan(self.cargo_kani, &self.copy(), &self.target, &sarif, self.r, &self.built, &self.features, timeout)
+                .envs(&self.env)
+                .run();
         Ok((out, std::fs::read_to_string(&sarif).ok(), started.elapsed()))
     }
 
-    /// The unmutated copy must verify; how long it took, or why it did not.
-    fn baseline(&self) -> Result<Duration, String> {
+    /// The unmutated copy must verify the labelled harness; how long it took,
+    /// or why it did not. A mutant changes no `cfg`, so its run is not asked again.
+    fn baseline(&self, label: &Label) -> Result<Duration, String> {
         let (out, sarif, took) = self.harness(BASELINE_TIMEOUT).map_err(|e| format!("baseline did not run: {e}"))?;
+        let export = std::fs::read_to_string(export_beside(&self.dir.path().join("kani.sarif"))).ok();
         let why = match out {
-            Ok(out) => match judge(&out, sarif.as_deref(), self.r) {
-                CheckOutcome::Verified { .. } => return Ok(took),
-                CheckOutcome::ProofFailed { diagnostics } => diagnostics,
-                CheckOutcome::Errored { reason } => reason,
-                other => format!("{other:?}"),
-            },
+            Ok(out) => {
+                match judge_labelled(&out, sarif.as_deref(), export.as_deref(), self.r, &self.copy(), label, &self.env)
+                {
+                    CheckOutcome::Verified { .. } => return Ok(took),
+                    CheckOutcome::ProofFailed { diagnostics } => diagnostics,
+                    CheckOutcome::Errored { reason } => reason,
+                    other => format!("{other:?}"),
+                }
+            }
             Err(SpawnError::TimedOut { after, .. }) => format!("Kani timed out after {} minutes", after.as_secs() / 60),
             Err(SpawnError::OutOfMemory { limit_bytes, .. }) => out_of_memory(limit_bytes),
             Err(e) => return Err(format!("baseline did not run: {e}")),
