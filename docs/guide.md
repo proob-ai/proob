@@ -203,25 +203,14 @@ These rules live in `.github/workflows/proob-gate.yml`, which a new version of t
 
 ## proob on itself
 
-proob on itself, rendered live from this repository's review records and default-branch runs:
+proob guards its own code with the rules in [`proob/properties/`](../proob/properties/). This page keeps no copy of their status, because a copy goes stale. To see the current one:
 
-| Property | Status | Reason | This PR |
-|---|---|---|---|
-| A statement nobody else approved never holds `01M622RQ71P6ZXCKVVTRCA4DSE` | Re-approve | _check amended_ | not run |
-| An unapproved check, config, or workflow never holds `01M622RQ72HFMBG9RTQBMB7YBE` | Re-approve | _check amended_ | not run |
-| Stale evidence never holds `01M622RQ73XGJ3PRRVCY53FECA` | Re-approve | _check amended_ | not run |
-| A self-signed merge never holds `01M622RQ74SFCQ8Y800YE3XNS9` | Re-approve | _check amended_ | not run |
-| A waiver lapses with its issue or its window `01M622RQ75T3CFHXPNAAHR3PPD` | Re-approve | _check amended_ | not run |
-| Approval comes only from an eligible review `01M622RQ76XZBSVRNHW3PC3Z5S` | Re-approve | _check amended_ | not run |
-| The scope hash ignores file order `01M622RQ778BXGXXT6ZQ54EJFR` | Re-approve | _check amended_ | not run |
-| The gate blocks only a broken property this change affects `01M622RQ781KT06FB0MKKCZNPF` | Re-approve | _check amended_ | not run |
-| Evidence comes only from the approved workflow on the default branch `01M622RQ791MXW80SMN13TWVSY` | Re-approve | _check amended_ | not run |
-| Property files survive a round trip `01M622RQ7AM90T2YNQHJ6P58PW` | Checked (tested, strength pending, self-signed) | _tested on sampled inputs, not proved; strength not yet measured; no second reviewer_ | not run |
-| The fact cache cannot write a verdict `01M622RQ7BGJ75BQ4B0JARP2KC` | Checked (tested, strength pending, self-signed) | _tested on sampled inputs, not proved; strength not yet measured; no second reviewer_ | not run |
-| A run off the default branch is not evidence `01M622RQ7C066YFA9NDMB7EG6K` | Checked (tested, strength pending, self-signed) | _tested on sampled inputs, not proved; strength not yet measured; no second reviewer_ | not run |
-| Property-derived arguments follow the separator `01M622RQ7D1NN8MNXJA62ABZNB` | Checked (tested, strength pending, self-signed) | _tested on sampled inputs, not proved; strength not yet measured; no second reviewer_ | not run |
+- open the latest run of [the evidence workflow](https://github.com/proob-ai/proob/actions/workflows/proob-evidence.yml) on `master`: its summary shows every rule as it stood when that run ended;
+- or run `proob status` in a clone of this repository, signed in to GitHub (`gh auth login`), to derive it now.
 
-The four test-backed properties read `Checked (tested, strength pending, self-signed)`: tested on the default branch, which is as far as a test goes, approved without a second reviewer because this repository has one maintainer, and waiting for their first nightly strength score. The nine proof-backed properties read `Re-approve` because a commit changed files their proofs depend on without going through a reviewed pull request. That is the rule working: a change nobody reviewed cannot keep an approval. `Holds` needs a second maintainer, and no row here will read it until one exists.
+This repository has one maintainer, so every approval here is self-signed: the maintainer's own merge, with no second reviewer. The rules checked by a proof can therefore read `Checked (self-signed)` at best, and those checked by a test `Checked (tested, self-signed)`; a rule whose strength has no fresh nightly score also says `strength pending`. `Holds` needs a second maintainer, and no rule here reads it until one exists. An approved rule still blocks: a pull request that breaks one it affects cannot merge.
+
+Only a merged pull request approves a rule. A commit pushed straight to `master` approves nothing, and a rule nobody has approved reads `Proposed` and does not block.
 
 ## Why a verdict can be trusted
 

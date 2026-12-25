@@ -1,7 +1,8 @@
 # proob/config.toml: proob's own declaration (U14). This file is governed: it
-# takes effect only once the pull request that introduced it merges with an
-# eligible review; until then the built-in defaults apply and the headline
-# reads Re-approve (config amended).
+# takes effect only once the pull request that introduced it merges, with an
+# eligible review or, as `allow_self_signed` below permits, without one; until
+# then the built-in defaults apply and the headline reads Re-approve (config
+# amended).
 schema_version = 1
 
 # proob has one maintainer, so no merge into this repository can carry an
@@ -26,7 +27,8 @@ kill_floor = 1
 proposal_cap = 5
 # Scope commits since approval above which guard proposes re-affirmation.
 drift_threshold = 10
-# GitHub calls per run; files beyond it render Unverified (rate limited).
+# GitHub calls per run; properties beyond it render Unverified (rate limited),
+# which blocks a pull request that affects them.
 call_budget = 200
 # How much of a counterexample evidence carries: "full" or "seed_only".
 witness = "full"
@@ -59,8 +61,11 @@ mutation_tool = "mutants-under-proof"
 # known.
 max_mutants = 12
 
-# The gate policy, total over the verdicts. Only broken_affected may block: a
-# pull request is blocked only by a Broken property it affects.
+# The gate policy: what the gate does for each verdict. Of these rows only
+# broken_affected may block, for a Broken property the pull request affects.
+# Whatever this table says, the gate also blocks when it could not read GitHub's
+# records for an affected property, and when a pull request deletes a property,
+# a property's check, or this file.
 [policy]
 holds = "pass"
 checked = "pass"

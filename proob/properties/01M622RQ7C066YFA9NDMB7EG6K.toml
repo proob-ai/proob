@@ -1,3 +1,6 @@
+# Checked by the test
+# `rejected_runs_yield_nothing` in
+# crates/proob-effects/tests/runs.rs.
 id = "01M622RQ7C066YFA9NDMB7EG6K"
 title = "A run off the default branch is not evidence"
 statement = "A run on any branch other than the default branch is never accepted as evidence."

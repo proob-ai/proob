@@ -1,3 +1,6 @@
+# Checked by the test
+# `a_hand_written_verdict_in_the_cache_changes_nothing` in
+# crates/proob-effects/tests/cache.rs.
 id = "01M622RQ7BGJ75BQ4B0JARP2KC"
 title = "The fact cache cannot write a verdict"
 statement = "A hand-written file in the fact cache never changes a verified view."

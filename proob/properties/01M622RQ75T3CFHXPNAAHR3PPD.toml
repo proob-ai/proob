@@ -1,3 +1,5 @@
+# Checked by the proof of `verdict_scoped` in
+# crates/proob-core/src/verdict.rs.
 id = "01M622RQ75T3CFHXPNAAHR3PPD"
 title = "A waiver lapses with its issue or its window"
 statement = "A waiver passes the gate only while its issue is open and its window has not expired."
