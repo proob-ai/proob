@@ -47,5 +47,6 @@ Every change to proob is measured against the previous version on the bug set's 
 | v0.2.2 ([results](../bench/results/v0.2.2.md)) | `--project` for a project below the repository root; `proob shadow open` sets up the Python environment | not rerun | not rerun |
 | v0.2.3 ([results](../bench/results/v0.2.3.md)) | TLA+ trace, jar pin and dropped-check names; parametrized and symlinked-root pytest binding; `--version` names its commit | not rerun | not rerun |
 | v0.2.4 ([results](../bench/results/v0.2.4.md)) | fail-closed: short Hypothesis runs and plain tests, TLC over no state, deleted properties, JUnit `<error>` | not rerun | not rerun |
+| v0.2.5 ([results](../bench/results/v0.2.5.md)) | the gate ends red when it cannot judge or a check is removed; a test runs its own number of cases; approvals only from the repository `origin` names | not rerun | not rerun |
 
 The [v0.1.0-rc1 results](../bench/results/v0.1.0-rc1.md) add a second, stricter test: **10 real bugs fixed after the agent model's training cutoff, so it cannot have seen them. proob caught 9, one trial each.** Across every held-out bug, 18 of 20 trials caught their bug (90%, 95% interval 70% to 97%). On 260 generated verdicts, scored the SV-COMP way, proob never said `Holds` where the code did not hold. A strength score on indexmap now takes 66 seconds instead of 700.

@@ -8,6 +8,131 @@ version as a comment.
 
 ## Unreleased
 
+## v0.2.5 (2026-12-25)
+
+Upgrade from v0.2.4 if your team relies on the `proob gate` check. v0.2.4 can
+pass where it should not:
+
+- **The gate.** It could end green or be skipped, which GitHub counts as
+  passed. This happened when the job that runs the checks failed, when a check
+  left no result, when a pull request removed a check or edited its property,
+  and when GitHub could not be read.
+- **Too few cases.** A test that asks for more than 256 cases could run only
+  256, so a bug that shows later was missed.
+- **Approvals from the wrong repository.** On your machine, with `origin` on
+  another server, `proob status` and `proob check` could read the approvals of a
+  GitHub repository that only has the same name.
+
+More fixes to the gate follow in v0.2.6.
+
+### How to upgrade
+
+**A new version of the Action does not change the workflow files you already
+have.** Make these edits by hand, all in one pull request. They are for the
+files that `proob init` of v0.2.4 wrote.
+
+**1. Pin the new version in both workflow files.** There are four
+`uses: proob-ai/proob@…` lines: two in `.github/workflows/proob-gate.yml` and two
+in `.github/workflows/proob-evidence.yml`. Change all four to
+
+```yaml
+        uses: proob-ai/proob@<commit> # v0.2.5
+```
+
+This command prints the commit:
+
+```sh
+git ls-remote https://github.com/proob-ai/proob 'refs/tags/v0.2.5^{}'
+```
+
+`proob-evidence.yml` needs nothing else.
+
+**2. Edit your gate workflow**, `.github/workflows/proob-gate.yml`, in three
+places.
+
+Replace
+
+```yaml
+on:
+  pull_request:
+```
+
+with the lines below, where `main` is your default branch:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+```
+
+In the `judge` job, add the second of these lines below the first:
+
+```yaml
+    needs: execute
+    if: always()
+```
+
+In the `judge` job, make this the first entry under `steps:`:
+
+```yaml
+      - name: Stop if the checks did not finish
+        if: always() && needs.execute.result != 'success'
+        env:
+          EXECUTE_RESULT: ${{ needs.execute.result }}
+        run: |
+          message="this pull request was not judged: the proob execute job ended as '$EXECUTE_RESULT', so its results are missing. Open that job's log, fix what stopped it, then re-run all jobs."
+          echo "::error title=proob gate::$message"
+          echo "## proob gate: $message" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+```
+
+Everything else that v0.2.5 writes differently is a comment or the name of a
+step.
+
+**3. Update the `proob` command at the same time.** v0.2.4 stops with an error
+when it reads a v0.2.5 record that has no case count. Everyone who uses the
+plugin runs these two commands and restarts Claude Code:
+
+```sh
+claude plugin marketplace update proob
+claude plugin update proob@proob
+```
+
+**4. Merge the pull request the way you approve other changes to `proob/`.** The
+evidence workflow is a file proob wants approved. Until the merge, statuses read
+`Re-approve (workflow amended)`, which does not block. After it, results from the
+old workflow no longer count. The run on the merge makes new ones, and each
+status says `strength pending` until the next nightly run. To have that sooner,
+start the `proob evidence` workflow by hand.
+
+**5. Update the branch of every open pull request.** It uses the new gate from
+its next push or branch update on.
+
+If you require `proob gate` on a branch other than the default one, remove that
+requirement: the check no longer appears there.
+
+### What can newly block or take longer
+
+These can happen in a project where nobody did anything wrong.
+
+| What you see | What to do |
+|---|---|
+| The gate is red because GitHub was down or limited the requests | Re-run the job. If `call_budget` ran out, raise it in `proob/config.toml`. |
+| `proob check` on your machine ends with exit 1 and `cannot pass` | Sign in with `gh auth login`, or set `GITHUB_TOKEN`. If your GitHub remote is not recognised, set `GITHUB_REPOSITORY=owner/name`. |
+| The gate is red because the execute job failed, timed out or was cancelled | Fix the cause its log shows, then re-run all jobs. |
+| A proof or a model blocks because its property names no `kind` | Run `proob validate` before you upgrade; it names each one. Add `kind = "proof"` or `kind = "model"`, and merge that in a pull request of its own first. |
+| A passing check counts as no result, because a file differed between the two jobs | Commit what your setup step generates, or set up Git LFS or git-crypt in both jobs. |
+| A failing check blocks, although the pull request edits the property or adds a waiver to it | Merge the waiver, or the approved edit of a waived property, first, in a pull request of its own. |
+| Code moved, and its property now blocks because the `scope` matches nothing | Update the `scope` in the same pull request. |
+| You removed a check, a property or `proob/config.toml` on purpose | Merge it past the gate the way your branch rules allow, for example as an administrator. |
+| proob refuses a symbolic link at `proob/`, `proob/properties`, `proob/config.toml` or a property file | Put the real files there. |
+| A test that asks for more than 256 cases takes longer, or now fails | If it fails, it found a counterexample: replay it with the command it prints. If it takes too long, lower the test's own count. That changes the check, so it needs a new approval. |
+| The first Rust, Kani or Verus check after the upgrade is slow | Nothing: it builds from cold once. |
+| The gate runs again when somebody edits a pull request's title or description | Nothing: GitHub sends the same event for a change of base branch. |
+
+The details are in the entries below.
+
 ### Changed
 
 - `proob check` and the gate's judge job no longer say `pass` when a property
@@ -98,45 +223,12 @@ version as a comment.
 ### Security
 
 Earlier versions could show a green or a skipped `proob gate`, and so let a
-pull request merge, in each case below.
+pull request merge, in most of the cases below. An entry says so when its case
+is only a precaution, or did not affect the gate.
 
-**Edit your gate workflow.** The first and third fixes are in
-`.github/workflows/proob-gate.yml`. A new version of the Action does not change
-a file you already have. Make these three edits:
-
-1. Replace
-
-   ```yaml
-   on:
-     pull_request:
-   ```
-
-   with the following, where `main` is your default branch:
-
-   ```yaml
-   on:
-     pull_request:
-       types: [opened, synchronize, reopened, edited]
-       branches: [main]
-   ```
-
-2. In the `judge` job, below `needs: execute`, add `if: always()`.
-3. In the `judge` job, make this the first entry under `steps:`:
-
-   ```yaml
-         - name: Stop if the checks did not finish
-           if: always() && needs.execute.result != 'success'
-           env:
-             EXECUTE_RESULT: ${{ needs.execute.result }}
-           run: |
-             message="this pull request was not judged: the proob execute job ended as '$EXECUTE_RESULT', so its results are missing. Open that job's log, fix what stopped it, then re-run all jobs."
-             echo "::error title=proob gate::$message"
-             echo "## proob gate: $message" >> "$GITHUB_STEP_SUMMARY"
-             exit 1
-   ```
-
-Then set both `uses: proob-ai/proob@…` lines to this release. An open pull
-request uses the new file from its next push or branch update on.
+The fixes for a failed execute job and for another base branch are in your
+workflow file, which a new version of the Action does not change: see "Edit your
+gate workflow" above.
 
 - **The execute job failed, timed out or was cancelled.** GitHub skipped the
   `proob gate` job, and counts a skipped required check as passed. The job now
