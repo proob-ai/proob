@@ -737,6 +737,25 @@ fn real_kani_a_failed_proof_blocks_also_when_the_rule_names_no_kind() {
     assert_eq!(code, 0, "{report:#}");
 }
 
+/// The rule on main names its kind. A pull request that breaks the code gains
+/// nothing by taking that line out or by naming another kind.
+#[test]
+fn real_kani_a_failed_proof_blocks_also_when_the_pull_request_edits_the_kind() {
+    for kind in ["", "kind = \"test\"\n", "kind = \"model\"\n"] {
+        let change = |r: &TempRepo| {
+            edit(r, "src/clamp.rs", "hi.max(lo)", "x");
+            let rule = r.git(&["ls-files", "proob/properties"]).trim().to_string();
+            edit(r, &rule, KIND_LINE, kind);
+        };
+        let gate = real_gate(kani_repo(KIND_LINE), change, "Kani toolchain", "PROOB_REQUIRE_KANI");
+        let Some((code, report)) = gate else { return };
+        assert_eq!((code, &report["properties"][0]["outcome"]), (1, &json!("block")), "{kind:?}: {report:#}");
+        let notes = report["notes"].to_string();
+        let why = if kind.is_empty() { "put it back" } else { "the bound check" };
+        assert!(notes.contains(why), "{kind:?}: {notes}");
+    }
+}
+
 /// A real model that holds (TA) and one that does not (TB), for rules that name no kind.
 #[test]
 fn real_tlc_a_result_blocks_when_the_rule_names_no_kind() {
@@ -1090,6 +1109,127 @@ fn both_jobs(r: &RustRepo, actions: &Actions, mode: &str) -> Run {
     let exec = action(actions.apply(&mut r.proob_with_tools()), mode, "execute");
     assert_eq!(exec.code, 0, "{}\n{}", exec.stdout, exec.stderr);
     action(actions.apply(&mut r.proob()), mode, "judge")
+}
+
+const SORT: &str = "src/ordering.rs";
+const PROPS: &str = "tests/props.rs";
+const WAIVER: &str = "\n[waiver]\nuntil = 2026-12-31\nissue = \"#12\"\nreason = \"known gap\"\n";
+
+/// Rule A says a sort keeps every element; this drops the first.
+fn break_sort(repo: &TempRepo) {
+    edit(repo, SORT, "v.to_vec()", "v.iter().skip(1).copied().collect::<Vec<u32>>()");
+}
+
+/// The real Rust fixture with rule A, `base` applied to it, approved by bob in
+/// PR #7; then PR #8 by alice makes `change`. The gate's JSON report after both jobs.
+fn gate_after(base: impl Fn(&TempRepo), change: impl Fn(&TempRepo)) -> (i32, Value) {
+    let r = RustRepo::new(&[RA]);
+    base(&r.repo);
+    // One commit introduces everything, so PR #7 approved it all.
+    r.repo.git(&["checkout", "-q", "--orphan", "introduced"]);
+    let c1 = r.repo.commit("introduce proob (PR #7)", NOW - 9 * DAY);
+    r.repo.git(&["branch", "-f", "main", &c1]);
+    let a = property_path(RA);
+    let governed = ["proob/config.toml", GATE_WORKFLOW, EVIDENCE_WORKFLOW, &a, PROPS, "tests/common/mod.rs"];
+    let mut scenario = ScenarioBuilder::new();
+    scenario
+        .governance(true, true, true, true)
+        .issue(12, true)
+        .merged_pr(7, ALICE, &c1, &governed)
+        .review(7, 701, BOB, "APPROVED", &c1);
+    for path in governed {
+        scenario.blob(&c1, path, Some(&r.repo.blob(&c1, path)));
+    }
+    r.repo.branch("pr");
+    change(&r.repo);
+    let head = r.repo.commit("the change", NOW - DAY);
+    let changed = r.repo.git(&["diff", "--name-only", &c1, &head]);
+    let files: Vec<&str> = changed.lines().collect();
+    scenario.open_pr(8, ALICE, &head).pr_commit(8, ALICE, &head, &files, &[&c1]);
+    r.fixture.write_scenario(&scenario.build());
+    let pr = Actions::pull_request(8, &c1, &head, 102);
+    let exec = action(pr.apply(&mut r.proob_with_tools()), "check", "execute");
+    assert_eq!(exec.code, 0, "{}\n{}", exec.stdout, exec.stderr);
+    let judge = action(pr.apply(r.proob().arg("--json")), "check", "judge");
+    (judge.code, if judge.stdout.is_empty() { json!(judge.stderr) } else { judge.json() })
+}
+
+/// The gate runs rule A's check on the broken code; whatever else the pull
+/// request does to the rule, the failure blocks.
+fn blocks_on_the_failing_check(change: impl Fn(&TempRepo)) {
+    let (code, report) = gate_after(|_| {}, |r| (break_sort(r), change(r)).1);
+    let row = &report["properties"][0];
+    assert_eq!(row["this_pr"], "counterexample", "{report:#}");
+    assert_eq!(row["reason"], "counterexample on this PR", "{row:#}");
+    assert_eq!((code, &row["outcome"]), (1, &json!("block")), "{row:#}");
+}
+
+#[test]
+fn a_failing_check_blocks_although_the_statement_was_edited() {
+    blocks_on_the_failing_check(|r| edit(r, &property_path(RA), "never adds or drops", "rarely adds or drops"));
+}
+
+#[test]
+fn a_waiver_added_by_the_same_pull_request_does_not_excuse_its_break() {
+    blocks_on_the_failing_check(|r| append(r, &property_path(RA), WAIVER));
+}
+
+#[test]
+fn a_waiver_in_force_on_the_base_excuses_a_failing_check() {
+    let (code, report) = gate_after(|r| append(r, &property_path(RA), WAIVER), break_sort);
+    let row = &report["properties"][0];
+    assert_eq!(row["this_pr"], "counterexample", "{report:#}");
+    assert_eq!(row["verdict"]["word"], "waived", "{row:#}");
+    assert_eq!(code, 0, "{row:#}");
+}
+
+/// A rule's file is what the rule says, not what it covers: with a scope of
+/// the whole tree, the waiver can still merge first, as the guide advises.
+#[test]
+fn a_waiver_can_merge_first_when_the_scope_covers_its_own_file() {
+    let whole_tree = |r: &TempRepo| {
+        break_sort(r);
+        edit(r, &property_path(RA), SORT, "**/*");
+    };
+    let (code, report) = gate_after(whole_tree, |r| append(r, &property_path(RA), WAIVER));
+    let row = &report["properties"][0];
+    assert_eq!((code, &row["affected"]), (0, &json!(false)), "{row:#}");
+    let (code, report) = gate_after(whole_tree, |r| {
+        append(r, &property_path(RA), WAIVER);
+        append(r, SORT, "// a comment\n");
+    });
+    assert_eq!((code, &report["properties"][0]["this_pr"]), (1, &json!("counterexample")), "{report:#}");
+}
+
+#[test]
+fn an_edited_statement_with_a_passing_check_only_asks_for_approval() {
+    let (code, report) = gate_after(
+        |_| {},
+        |r| {
+            append(r, SORT, "// a comment\n");
+            edit(r, &property_path(RA), "never adds or drops", "never ever adds or drops");
+        },
+    );
+    let row = &report["properties"][0];
+    assert_eq!(row["this_pr"], "passed 256 examples", "{report:#}");
+    assert_eq!((code, &row["reason"]), (0, &json!("statement amended")), "{row:#}");
+}
+
+/// Rule B's check exists on the base, but nobody ever approved a rule B.
+#[test]
+fn a_new_never_approved_rule_with_a_failing_check_does_not_block() {
+    let b = property_path(RB);
+    let draft = std::fs::read_to_string(fixture_dir().join(&b)).expect("rule B");
+    let (code, report) = gate_after(
+        |_| {},
+        |r| {
+            r.write(&b, &draft);
+            r.write("src/bounds.rs", "pub fn clamp_to(x: i64, _lo: i64, _hi: i64) -> i64 {\n    x\n}\n");
+        },
+    );
+    let row = &rows_by_id(&report)[RB];
+    assert_eq!(row["this_pr"], "counterexample", "{report:#}");
+    assert_eq!((code, &row["verdict"]["word"]), (0, &json!("proposed")), "{row:#}");
 }
 
 /// What a pull request does not re-check: an approved rule whose scoped file

@@ -319,7 +319,8 @@ fn other_kind_note(r: &Row) -> Option<String> {
     let kind = other_kind(r)?;
     Some(format!(
         "\"{}\" does not say that its check is a {kind}, so the result counts as none, which is a runner error. \
-         Add the line `kind = \"{kind}\"` to {}. The rule is approved, and that edit needs a new approval: \
+         If this pull request took the line `kind = \"{kind}\"` out of {}, put it back. \
+         If it was never there, add it: the rule is approved, and that edit needs a new approval, so \
          merge it alone, in a pull request of its own, then update this branch.",
         r.title, r.path
     ))
@@ -437,7 +438,9 @@ pub fn affected_paths(
             let property =
                 convert::property(&p.file, now, waiver_max_days).map_err(|e| CliError::invalid(&p.path, e))?;
             let scope = resolve_scope(repo, &property.scope).map_err(CliError::failed)?;
-            let scope_files: Vec<Vec<u8>> = scope.into_iter().map(|pd| pd.path).collect();
+            // A property's own file says what is covered; it is not covered itself.
+            let scope_files: Vec<Vec<u8>> =
+                scope.into_iter().map(|pd| pd.path).filter(|f| f != p.path.as_bytes()).collect();
             let empty = Vec::new();
             let binding = binding_files.get(&p.id).unwrap_or(&empty);
             Ok((p.path.clone(), affected(&changed, &scope_files, binding)))

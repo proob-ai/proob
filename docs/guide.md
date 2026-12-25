@@ -71,7 +71,7 @@ Every status uses one of seven words:
 | Holds | approved statement, check, and config; a proof or model verified; check proven able to fail | nothing |
 | Checked | as above, but tested rather than proved, strength not yet measured, or self-signed | for a test, nothing; otherwise wait for the nightly run, or get a second reviewer |
 | Not checked | approved, but no check, no adapter, no recent evidence, or GitHub unreachable | bind a check, or wait for the next run; if GitHub was unreachable, re-run |
-| Re-approve | statement, check, config, or workflow changed since approval | review the amendment |
+| Re-approve | statement, check, config, or workflow changed since approval, and no check failed on this pull request | review the amendment |
 | Broken | on this pull request a counterexample, a failed proof, or a check that errored, left no result, passed on other file contents, or is of another kind than the property; an empty scope; or an expired waiver | fix the code or the runner, or amend the statement |
 | Proposed | never approved | review and merge, or reject |
 | Waived until d | approved and failing, with a human waiver and an open issue | track the issue |
@@ -173,6 +173,8 @@ On your default branch, we recommend you:
 The gate reads its properties from the change's head, so a change that deletes a property file the base declares has no row for it. `proob check` names each such file under **Deleted properties** and blocks (exit 1), with or without GitHub. No flag overrides it: to retire a property, merge its deletion past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change), and let the review of that change be the record.
 
 The gate also blocks (exit 1) when a property the change affects is unverified: GitHub could not be read, because there is no remote or token, it was unreachable or rate-limited, or the run spent its `call_budget`. Without those facts no verdict exists, so the gate cannot say the change is safe, and the headline says `cannot pass: N affected properties unverified`. An unverified property the change does not affect only warns. Re-run the job once GitHub answers; if the budget ran out, raise `call_budget` in `proob/config.toml`. Apart from these two cases, only a Broken property the change affects blocks.
+
+A check that runs for a pull request and fails blocks it, also when the pull request edits the property, or when the property was already waiting for re-approval. Only two kinds of property may fail and pass: one nobody has ever approved, and one whose approved waiver is in force on the base. A waiver added in the same pull request excuses nothing yet, so merge the waiver first, in a pull request of its own. The same goes for any other edit to a waived property. Merge an approved edit to its wording in a pull request of its own, before a change that re-runs the failing check: approval on the open pull request alone does not put the edited waiver in force.
 
 A gate that could not judge is red, never green:
 
