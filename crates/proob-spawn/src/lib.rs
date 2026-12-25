@@ -3,7 +3,8 @@
 //! `run` takes a program path and an argv array, never a command line, so no
 //! argument is ever interpreted by a shell; property-derived arguments reach
 //! a runner only as elements of that array (adapters place them after the
-//! end-of-options separator). The child gets no stdin (`/dev/null`), its
+//! end-of-options separator). The child gets no stdin (`/dev/null`) unless
+//! the caller hands `run_with_input` a file, its
 //! stdout and stderr are captured in full, and it is killed when the timeout
 //! passes. On Unix the child leads its own process group, and the kill takes
 //! the whole group: a runner's own children (CBMC under `cargo kani`, a test
@@ -98,21 +99,33 @@ pub fn run(
     env: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Result<Output, SpawnError> {
-    run_within(program, args, cwd, env, timeout, memory_budget())
+    run_within(command(program, args, cwd, env), program, timeout, memory_budget())
 }
 
-/// `run` with the budget in bytes given; `None` watches nothing.
-fn run_within(
+/// `run` with `input` as the child's stdin instead of `/dev/null`. A file, so
+/// a child that writes before it has read everything cannot block on us.
+pub fn run_with_input(
     program: &Path,
     args: &[OsString],
     cwd: Option<&Path>,
     env: &[(OsString, OsString)],
     timeout: Duration,
+    input: std::fs::File,
+) -> Result<Output, SpawnError> {
+    let mut command = command(program, args, cwd, env);
+    command.stdin(input);
+    run_within(command, program, timeout, memory_budget())
+}
+
+/// `run` with the budget in bytes given; `None` watches nothing.
+fn run_within(
+    mut command: Command,
+    program: &Path,
+    timeout: Duration,
     limit: Option<u64>,
 ) -> Result<Output, SpawnError> {
-    let mut child = command(program, args, cwd, env)
-        .spawn()
-        .map_err(|e| SpawnError::Start { program: program.to_path_buf(), message: e.to_string() })?;
+    let mut child =
+        command.spawn().map_err(|e| SpawnError::Start { program: program.to_path_buf(), message: e.to_string() })?;
     #[cfg(unix)]
     let _live = group::Live::track(child.id());
     let stdout = drain_stdout(child.stdout.take());
@@ -376,8 +389,13 @@ mod tests {
         let script = "import time; b = b'x' * (300 << 20); time.sleep(30)";
         let args = [OsString::from("-c"), OsString::from(script)];
         let started = Instant::now();
-        let err =
-            run_within(Path::new("python3"), &args, None, &[], Duration::from_secs(60), Some(100 * MB)).unwrap_err();
+        let err = run_within(
+            command(Path::new("python3"), &args, None, &[]),
+            Path::new("python3"),
+            Duration::from_secs(60),
+            Some(100 * MB),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains(MEMORY_LIMIT_VAR), "{err}");
         let SpawnError::OutOfMemory { limit_bytes, peak_bytes, .. } = err else { panic!("{err:?}") };
         assert_eq!(limit_bytes, 100 * MB);
@@ -388,8 +406,13 @@ mod tests {
     #[test]
     fn a_child_under_the_budget_runs_to_the_end() {
         // Long enough for the watch to read the group at least once.
-        let out = run_within(Path::new("sleep"), &[OsString::from("1")], None, &[], Duration::from_secs(10), Some(GB))
-            .expect("sleep runs");
+        let out = run_within(
+            command(Path::new("sleep"), &[OsString::from("1")], None, &[]),
+            Path::new("sleep"),
+            Duration::from_secs(10),
+            Some(GB),
+        )
+        .expect("sleep runs");
         assert!(out.success());
     }
 }

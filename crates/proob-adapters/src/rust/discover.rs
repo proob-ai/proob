@@ -10,8 +10,7 @@ use proob_core::binding_hash::binding_hash;
 use proob_core::scope_hash::PathDigest;
 use proob_core::types::Kind;
 use proob_facts::property::file_digest;
-use proob_facts::ulid;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Config files at the adapter root that shape how a bound test runs.
@@ -47,7 +46,7 @@ pub(crate) struct Crate {
     pub(crate) harnesses: Vec<Harness>,
 }
 
-pub fn discover(adapter: &RustAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn bindings(adapter: &RustAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
     let root = adapter.root_in(repo);
     let config_files: Vec<PathBuf> = ROOT_CONFIG_FILES
         .iter()
@@ -58,7 +57,6 @@ pub fn discover(adapter: &RustAdapter, repo: &Path) -> Result<Vec<Binding>, Adap
     for (_, krate) in crates(&adapter.root_in(repo), adapter.root(), repo)? {
         bindings.extend(bindings_of(repo, &krate, &config_files)?);
     }
-    check_distinct(&bindings)?;
     bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
     Ok(bindings)
 }
@@ -93,20 +91,6 @@ pub(crate) fn crates(root: &Path, root_rel: &Path, repo: &Path) -> Result<Vec<(P
         }
     }
     Ok(out)
-}
-
-pub(crate) fn check_distinct(bindings: &[Binding]) -> Result<(), AdapterError> {
-    let mut seen: BTreeMap<u128, &Location> = BTreeMap::new();
-    for b in bindings {
-        if let Some(first) = seen.insert(b.id, &b.token) {
-            return Err(AdapterError::Duplicate {
-                id: ulid::encode(b.id),
-                first: first.clone(),
-                second: b.token.clone(),
-            });
-        }
-    }
-    Ok(())
 }
 
 fn read(path: &Path) -> Result<String, AdapterError> {

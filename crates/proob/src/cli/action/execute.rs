@@ -123,7 +123,8 @@ fn plan_check<'a>(
     };
     let changed = git.changed_paths(&base, &env.sha).map_err(CliError::failed)?;
     let bindings = d.bindings();
-    let affected = affected_paths(git, Some(&bindings), properties, &changed, ws.now, governing.waiver_max_days)?;
+    let affected =
+        affected_paths(git, Some(&bindings), properties, &base, &changed, ws.now, governing.waiver_max_days)?;
     let affected_props: Vec<&LoadedProperty> =
         properties.iter().filter(|p| affected.get(&p.path) == Some(&true)).collect();
     let tasks: Vec<Task<'a>> = affected_props

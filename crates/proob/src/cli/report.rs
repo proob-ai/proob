@@ -204,10 +204,13 @@ pub struct Report {
     /// Changed source files no property covers (`uncovered`), informational
     /// only; `None` only before the command attaches it.
     pub uncovered: Option<Vec<String>>,
-    /// Check mode: property files the base declares and the head deletes.
-    /// The gate reads its properties from the head, so these have no row;
-    /// any one blocks.
+    /// Check mode: property files, and `proob/config.toml`, that the base
+    /// declares and the head deletes. The gate reads its properties from the
+    /// head, so these have no row; any one blocks.
     pub deleted: Vec<String>,
+    /// Check mode: property files whose property had a check on the base and
+    /// has none that can run on the head. Any one blocks, beside the policy, as a deletion does.
+    pub unbound: Vec<String>,
 }
 
 /// How many rows carry each word.
@@ -259,7 +262,7 @@ impl Report {
     }
 
     pub fn blocks(&self) -> bool {
-        self.rows.iter().any(Row::blocks) || !self.deleted.is_empty()
+        self.rows.iter().any(Row::blocks) || !self.deleted.is_empty() || !self.unbound.is_empty()
     }
 
     pub fn warns(&self) -> bool {

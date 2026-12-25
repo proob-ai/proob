@@ -152,6 +152,38 @@ request uses the new file from its next push or branch update on.
   fails now blocks: merge the approved edit in a pull request of its own first. An
   edit to the property file alone does not run the check, also when the
   property's scope covers its own file.
+- **A pull request could take away what guards a property.** Deleting a property
+  file already blocked. These did not, and passed even with broken code: removing
+  the `proob:<id>` token or the test file; removing the adapter, or pointing it
+  at another project; declaring another test target or binary with the name of
+  the one that holds the test, so that Cargo built the other file; editing the
+  `scope` so that it no longer matches anything; and deleting `proob/config.toml`, after
+  which the next pull request had no gate at all. All of them now block, and so
+  does changing a property's `id`. The gate names the property under "Removed checks" or "Deleted
+  properties or config", and in `--json` as `unbound` or `deleted`. Moving or
+  renaming a check, or replacing a test with a proof, still passes while the
+  token is on the new check. If the base cannot be scanned, or has links that
+  lead out of the repository, the gate looks for the text `proob:<id>` there
+  instead. That can block a property whose text never was on a check; a note
+  then says what to do. To remove a check on purpose, merge it past the
+  gate as you would a property's deletion.
+- **Code moved out of a property's scope was not checked.** Moving the scoped
+  file, or editing the scope so that it no longer covered the broken file, kept
+  the check from running. A change now affects a property when it touches a file
+  the scope matched before or after it. If you move or delete the only file a
+  scope matches, update the `scope` in the same pull request; otherwise the
+  property reads `Broken` (scope matches nothing) and blocks. A pull request that
+  repairs a scope with an invalid pattern runs the property's check.
+- **A symbolic link could hide a property from the gate.** With `proob/` or
+  `proob/properties` replaced by a link, a property could be deleted without any
+  change under `proob/`. A linked `proob/config.toml` was let in, and then
+  every later run failed, also for the pull request that repaired it. Every
+  command now refuses a link at `proob/`, `proob/properties`,
+  `proob/config.toml`, or a property file, and replacing one passes.
+- **A declared test or binary target could lose its check.** With
+  `autotests = false`, a `[[test]]` without a `path` whose code is in
+  `tests/<name>/main.rs` read as having no check, although Cargo builds it. The
+  same held for `autobins = false` and `src/bin/<name>/main.rs`.
 
 ## v0.2.4 (2026-12-14)
 

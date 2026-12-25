@@ -55,7 +55,7 @@ pub fn run(ws: &Workspace, repo: &dyn Repo) -> Result<Vec<Problem>, CliError> {
 }
 
 fn check_config(ws: &Workspace, problems: &mut Vec<Problem>) -> Result<Config, CliError> {
-    match ws.read_optional(CONFIG)? {
+    match ws.config_text()? {
         None => {
             problems.push(Problem::at(CONFIG, None, "missing; run `proob init`"));
             Ok(Config::defaults())

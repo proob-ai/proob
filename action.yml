@@ -41,10 +41,10 @@ outputs:
     description: "Judge jobs: `pass`, `warn`, or `block`."
     value: ${{ steps.run.outputs.verdict }}
   blocked:
-    description: "Judge jobs: `true` when an affected property is Broken or unverified, or a property is deleted (the job exits 1)."
+    description: "Judge jobs: `true` when an affected property is Broken or unverified, or a property, its check, or the config is deleted (the job exits 1)."
     value: ${{ steps.run.outputs.blocked }}
   mode:
-    description: "Judge jobs: `check`, `bootstrap`, `status`, or `none` (no proob/ directory)."
+    description: "Judge jobs: `check`, `bootstrap`, `status`, or `none` (no proob/ directory; for a pull request, none at its base either)."
     value: ${{ steps.run.outputs.mode }}
   headline:
     description: "The one-line summary, the same words as the job summary's heading."

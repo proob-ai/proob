@@ -3,14 +3,14 @@
 //! (see the module doc of `kani`). Contract harnesses and harnesses in
 //! integration tests are reported `uncovered` with why.
 use crate::kani::{KaniAdapter, check_ref};
-use crate::rust::discover::{check_distinct, crates, hash_of, subtree};
+use crate::rust::discover::{crates, hash_of, subtree};
 use crate::rust::manifest::{CrateKind, read_manifest};
 use crate::rust::scan::Kani;
 use crate::{AdapterError, Binding, Location, Uncovered, slashed};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
-pub fn discover(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn bindings(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
     let root = adapter.root_in(repo);
     let shared = shared_files(adapter, repo)?;
     let mut bindings = Vec::new();
@@ -32,7 +32,6 @@ pub fn discover(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, Adap
             });
         }
     }
-    check_distinct(&bindings)?;
     bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
     Ok(bindings)
 }

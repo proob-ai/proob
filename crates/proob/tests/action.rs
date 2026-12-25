@@ -1123,6 +1123,17 @@ fn break_sort(repo: &TempRepo) {
 /// The real Rust fixture with rule A, `base` applied to it, approved by bob in
 /// PR #7; then PR #8 by alice makes `change`. The gate's JSON report after both jobs.
 fn gate_after(base: impl Fn(&TempRepo), change: impl Fn(&TempRepo)) -> (i32, Value) {
+    gate_after_push(base, None, |_| {}, change)
+}
+
+/// `gate_after`, with a direct push to main after PR #7 that nobody reviewed,
+/// and `facts` to add to what GitHub says.
+fn gate_after_push(
+    base: impl Fn(&TempRepo),
+    push: Option<&dyn Fn(&TempRepo)>,
+    facts: impl Fn(&mut ScenarioBuilder),
+    change: impl Fn(&TempRepo),
+) -> (i32, Value) {
     let r = RustRepo::new(&[RA]);
     base(&r.repo);
     // One commit introduces everything, so PR #7 approved it all.
@@ -1140,6 +1151,14 @@ fn gate_after(base: impl Fn(&TempRepo), change: impl Fn(&TempRepo)) -> (i32, Val
     for path in governed {
         scenario.blob(&c1, path, Some(&r.repo.blob(&c1, path)));
     }
+    for path in r.repo.git(&["ls-files", "proob/properties"]).lines() {
+        scenario.blob(&c1, path, Some(&r.repo.blob(&c1, path)));
+    }
+    facts(&mut scenario);
+    let c1 = push.map_or(c1, |push| {
+        push(&r.repo);
+        r.repo.commit("pushed to main", NOW - 5 * DAY)
+    });
     r.repo.branch("pr");
     change(&r.repo);
     let head = r.repo.commit("the change", NOW - DAY);
@@ -1230,6 +1249,552 @@ fn a_new_never_approved_rule_with_a_failing_check_does_not_block() {
     let row = &rows_by_id(&report)[RB];
     assert_eq!(row["this_pr"], "counterexample", "{report:#}");
     assert_eq!((code, &row["verdict"]["word"]), (0, &json!("proposed")), "{row:#}");
+}
+
+/// Rule A's check is gone from the head, however that was done: named and blocked.
+fn blocks_as_a_removed_check(change: impl Fn(&TempRepo)) {
+    let (code, report) = gate_after(|_| {}, |r| (break_sort(r), change(r)).1);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["unbound"], json!([property_path(RA)]), "{report:#}");
+    let headline = report["headline"].as_str().expect("headline");
+    assert!(headline.contains("block") && headline.contains("removes the check of 1 property"), "{headline}");
+}
+
+#[test]
+fn removing_the_binding_token_blocks() {
+    blocks_as_a_removed_check(|r| edit(r, PROPS, &format!("// proob:{RA}\n"), "\n"));
+}
+
+#[test]
+fn deleting_the_test_file_blocks() {
+    blocks_as_a_removed_check(|r| r.remove(PROPS));
+}
+
+#[test]
+fn removing_the_adapter_blocks() {
+    blocks_as_a_removed_check(|r| {
+        let config = r.read(CONFIG);
+        let (before, rest) = config.split_once("[[adapters]]").expect("adapters");
+        let (_, policy) = rest.split_once("[policy]").expect("policy");
+        r.write(CONFIG, &format!("{before}[policy]{policy}"));
+    });
+}
+
+#[test]
+fn pointing_the_adapter_at_another_project_blocks() {
+    blocks_as_a_removed_check(|r| {
+        r.write("sub/Cargo.toml", "[package]\nname = \"sub\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        r.write("sub/src/lib.rs", "\n");
+        edit(r, CONFIG, "root = \".\"", "root = \"sub\"");
+    });
+}
+
+#[test]
+fn hiding_the_test_from_cargo_blocks() {
+    blocks_as_a_removed_check(|r| edit(r, "Cargo.toml", "[package]\n", "[package]\nautotests = false\n"));
+}
+
+#[test]
+fn a_scope_edited_to_match_nothing_blocks() {
+    blocks_as_a_removed_check(|r| edit(r, &property_path(RA), SORT, "src/none.rs"));
+}
+
+#[test]
+fn a_scope_moved_off_the_broken_file_does_not_stop_the_check() {
+    blocks_on_the_failing_check(|r| edit(r, &property_path(RA), SORT, "src/bounds.rs"));
+}
+
+#[test]
+fn a_broken_file_moved_out_of_the_scope_blocks() {
+    let (code, report) = gate_after(
+        |_| {},
+        |r| {
+            break_sort(r);
+            r.git(&["mv", SORT, "src/order.rs"]);
+            edit(r, "src/lib.rs", "mod ordering;", "mod order;\npub use order as ordering;");
+        },
+    );
+    let row = &report["properties"][0];
+    assert_eq!((code, &row["reason"]), (1, &json!("scope matches nothing")), "{row:#}");
+}
+
+/// Breaks the sort and moves it to a file rule A does not cover.
+fn move_broken_code_out(r: &TempRepo) {
+    break_sort(r);
+    r.git(&["mv", SORT, "src/order.rs"]);
+    edit(r, "src/lib.rs", "mod ordering;", "mod order;\npub use order as ordering;");
+}
+
+fn reword(r: &TempRepo) {
+    edit(r, &property_path(RA), "never adds or drops", "never ever adds or drops");
+}
+
+/// The rule awaits re-approval already on main, by a direct push or because its
+/// reviewer lost access, and the pull request leaves the rule alone.
+#[test]
+fn a_broken_file_moved_out_of_the_scope_of_a_rule_awaiting_approval_blocks() {
+    let revoked = |s: &mut ScenarioBuilder| {
+        s.permission(BOB, "read");
+    };
+    let pushed = gate_after_push(|_| {}, Some(&reword), |_| {}, move_broken_code_out);
+    let revoked = gate_after_push(|_| {}, None, revoked, move_broken_code_out);
+    for (name, reason, (code, report)) in
+        [("pushed", "statement amended", pushed), ("revoked", "reviewer access revoked", revoked)]
+    {
+        assert_eq!(report["properties"][0]["reason"], reason, "{name}: {report:#}");
+        assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{name}: {report:#}");
+    }
+}
+
+/// Git lists a link to nothing and a submodule at the scoped path; there is no
+/// code to read in either. The first counts as an emptied scope, the second
+/// stops proob with an error.
+#[test]
+#[cfg(unix)]
+fn a_scoped_path_without_a_file_behind_it_blocks() {
+    let link = |r: &TempRepo| std::os::unix::fs::symlink("nowhere.rs", r.root().join(SORT)).expect("symlink");
+    let (code, report) = gate_after(|_| {}, |r| (move_broken_code_out(r), reword(r), link(r)).2);
+    assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{report:#}");
+
+    let r = RustRepo::new(&[RA]);
+    r.repo.branch("pr");
+    move_broken_code_out(&r.repo);
+    reword(&r.repo);
+    std::fs::create_dir(r.repo.root().join(SORT)).expect("mkdir");
+    r.repo.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},{SORT}", r.repo.rev("HEAD"))]);
+    r.repo.commit("a submodule at the scoped path", NOW - DAY);
+    assert!(r.repo.git(&["ls-tree", "HEAD", SORT]).starts_with("160000 "), "the submodule is committed");
+    let out = run(r.proob().args(["check", "--base", "main", "--head", "pr"]));
+    assert_eq!(out.code, 2, "{}\n{}", out.stdout, out.stderr);
+    assert!(out.stderr.contains(SORT), "{}", out.stderr);
+}
+
+/// Ordinary work beside a rule without a check and notes that hold both labels.
+#[test]
+fn ordinary_changes_pass() {
+    let base = |r: &TempRepo| {
+        draft_without_a_check(r);
+        r.write("NOTES.md", &format!("planned: proob:{RZ}, done: proob:{RA}\n"));
+    };
+    let moved_check = format!(
+        "mod common;\nuse proptest::prelude::*;\nproptest! {{\n    // proob:{RA}\n    #[test]\n    fn keeps(v in common::small_vec()) {{\n        prop_assert_eq!(rust_repo::ordering::sorted(&v).len(), v.len());\n    }}\n}}\n"
+    );
+    let cases: [(&str, Change<'_>); 8] = [
+        ("a comment in the scoped file", &|r| append(r, SORT, "// a comment\n")),
+        ("the notes that hold the labels", &|r| r.write("NOTES.md", "nothing\n")),
+        ("the scoped file becomes a directory module", &|r| {
+            r.write("src/ordering/mod.rs", &r.read(SORT));
+            r.remove(SORT);
+            edit(r, &property_path(RA), SORT, "src/ordering/**");
+        }),
+        ("the check moves to a new file", &|r| {
+            r.write("tests/order.rs", &moved_check);
+            unbind(r);
+        }),
+        ("the draft gets its check", &|r| {
+            r.write("tests/z.rs", &format!("// proob:{RZ}\n#[test]\nfn z() {{}}\n"));
+        }),
+        ("the project moves into a directory", &|r| {
+            std::fs::create_dir(r.root().join("core")).expect("mkdir");
+            for f in ["Cargo.toml", "Cargo.lock", "src", "tests"] {
+                r.git(&["mv", f, &format!("core/{f}")]);
+            }
+            edit(r, CONFIG, "root = \".\"", "root = \"core\"");
+            edit(r, &property_path(RA), SORT, "core/src/ordering.rs");
+            edit(r, &property_path(RZ), "src/parity.rs", "core/src/parity.rs");
+        }),
+        ("declared tests without autotests", &|r| {
+            edit(r, "Cargo.toml", "[package]\n", "[package]\nautotests = false\n");
+            append(r, "Cargo.toml", "\n[[test]]\nname = \"props\"\n[[test]]\nname = \"vacuous\"\n");
+        }),
+        ("a wider scope", &|r| {
+            edit(r, &property_path(RA), "scope = [\"src/ordering.rs\"]", "scope = [\"src/**\"]");
+        }),
+    ];
+    for (name, change) in cases {
+        let (code, report) = gate_after(base, change);
+        assert_eq!((code, &report["unbound"]), (0, &Value::Null), "{name}: {report:#}");
+    }
+}
+
+#[test]
+fn a_new_id_on_an_old_property_file_blocks_as_a_deletion() {
+    // Also when a new file, which nobody approved, takes over the old id and its check.
+    for takeover in [false, true] {
+        let (code, report) = gate_after(
+            |_| {},
+            |r| {
+                break_sort(r);
+                if takeover {
+                    r.write("proob/properties/new.toml", &r.read(&property_path(RA)));
+                }
+                edit(r, &property_path(RA), RA, RC);
+            },
+        );
+        assert_eq!((code, &report["deleted"]), (1, &json!([property_path(RA)])), "{takeover}: {report:#}");
+    }
+}
+
+#[test]
+fn deleting_the_config_blocks() {
+    let (code, report) = gate_after(|_| {}, |r| r.remove(CONFIG));
+    assert_eq!((code, &report["deleted"]), (1, &json!([CONFIG])), "{report:#}");
+    assert!(report["headline"].as_str().expect("headline").contains("deletes `proob/config.toml`"), "{report:#}");
+}
+
+#[test]
+fn deleting_the_whole_proob_directory_blocks() {
+    let (code, report) = gate_after(
+        |_| {},
+        |r| {
+            std::fs::remove_dir_all(r.root().join("proob")).expect("remove proob/");
+        },
+    );
+    assert_eq!((code, &report["deleted"]), (1, &json!([CONFIG, property_path(RA)])), "{report:#}");
+}
+
+/// The check moves to another file under another name, and the code with it,
+/// the scope following: rule A is still checked, so nothing blocks.
+#[test]
+fn moving_and_renaming_the_check_and_the_code_passes() {
+    let (code, report) = gate_after(
+        |_| {},
+        |r| {
+            r.git(&["mv", PROPS, "tests/rules.rs"]);
+            edit(r, "tests/rules.rs", "fn sorted_preserves_length", "fn a_sort_keeps_every_element");
+            r.git(&["mv", SORT, "src/order.rs"]);
+            edit(r, "src/lib.rs", "mod ordering;", "mod order;\npub use order as ordering;");
+            edit(r, &property_path(RA), SORT, "src/order.rs");
+        },
+    );
+    assert_eq!(report["properties"][0]["this_pr"], "passed 256 examples", "{report:#}");
+    assert_eq!((code, &report["unbound"], &report["deleted"]), (0, &Value::Null, &Value::Null), "{report:#}");
+}
+
+/// A Kani proof takes the test's place. Discovery reads the source alone, so
+/// this needs no Kani; without `--results` no run is expected.
+#[test]
+fn replacing_the_test_with_a_proof_is_not_a_removed_check() {
+    let r = RustRepo::new(&[RA]);
+    r.repo.branch("pr");
+    edit(&r.repo, PROPS, &format!("// proob:{RA}\n"), "\n");
+    edit(&r.repo, &property_path(RA), "kind = \"test\"", "kind = \"proof\"");
+    let adapter = "[[adapters]]\nroot = \".\"\nlanguage = \"kani\"\nrunner = \"kani\"\nmutation_tool = \"cargo-mutants\"\n\n[policy]\n";
+    edit(&r.repo, CONFIG, "[policy]\n", adapter);
+    let harness = format!(
+        "\n#[cfg(kani)]\nmod proofs {{\n    // proob:{RA}\n    #[kani::proof]\n    fn sorted_keeps_length() {{}}\n}}\n"
+    );
+    append(&r.repo, "src/lib.rs", &harness);
+    r.repo.commit("prove it", NOW - DAY);
+    let out = run(r.proob().args(["check", "--base", "main", "--head", "pr", "--json"]));
+    assert_eq!(out.code, 0, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.json()["unbound"], Value::Null, "{}", out.stdout);
+}
+
+/// Only a check this change took away counts: not one the base never had, and
+/// not one the base branch gained after this branch left it.
+#[test]
+fn a_property_that_never_had_a_check_here_is_not_a_removed_check() {
+    let r = RustRepo::new(&[RA]);
+    let token = format!("// proob:{RA}\n");
+    let bound = r.repo.read(PROPS);
+    edit(&r.repo, PROPS, &token, "\n");
+    r.repo.commit("rule A without a check", NOW - 3 * DAY);
+    r.repo.branch("pr");
+    append(&r.repo, SORT, "// a comment\n");
+    r.repo.commit("touch the sort", NOW - DAY);
+    let check = || run(r.proob().args(["check", "--base", "main", "--head", "pr", "--json"]));
+    let behind = |when: &str| {
+        let out = check();
+        assert_eq!(out.code, 0, "{when}: {}\n{}", out.stdout, out.stderr);
+        assert_eq!(out.json()["unbound"], Value::Null, "{when}: {}", out.stdout);
+    };
+    behind("never bound");
+    r.repo.checkout("main");
+    r.repo.write(PROPS, &bound);
+    r.repo.commit("bind rule A on main", NOW - DAY);
+    r.repo.checkout("pr");
+    behind("bound on main since");
+}
+
+const RZ: &str = "01K8V5NQ4A0F3R7Y2M9D6P1XHZ";
+
+/// A second rule, with no check: it makes the gate scan the base for checks.
+fn draft_without_a_check(r: &TempRepo) {
+    r.write(&property_path(RZ), &property_toml(RZ, "Z has no check", &["src/parity.rs"], "test"));
+}
+
+/// A second test with rule A's token.
+fn bind_twice(r: &TempRepo) {
+    r.write("tests/dup.rs", &format!("// proob:{RA}\n#[test]\nfn dup() {{}}\n"));
+}
+
+fn unbind(r: &TempRepo) {
+    edit(r, PROPS, &format!("// proob:{RA}\n"), "\n");
+}
+
+#[test]
+fn a_gitattributes_line_does_not_blind_the_scan_of_the_base() {
+    blocks_as_a_removed_check(|r| {
+        r.remove(PROPS);
+        r.write(".gitattributes", "tests/props.rs working-tree-encoding=UTF-16LE\n");
+    });
+}
+
+/// Cargo builds the declared target, never the labelled file of the same name.
+#[test]
+fn a_declared_test_target_of_the_same_name_blocks() {
+    blocks_as_a_removed_check(|r| {
+        append(r, "Cargo.toml", "\n[[test]]\nname = \"props\"\npath = \"tests/quick/props.rs\"\n");
+        r.write("tests/quick/props.rs", "#[test]\nfn sorted_preserves_length() {}\n");
+    });
+}
+
+#[test]
+fn a_scope_edited_to_match_nothing_blocks_without_a_code_change() {
+    let empty = |r: &TempRepo| edit(r, &property_path(RA), SORT, "src/none.rs");
+    let (code, report) = gate_after(|_| {}, empty);
+    assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{report:#}");
+    // Another edit to a rule whose scope already matched nothing is not this
+    // change's doing, nor is correcting that scope for code still to come.
+    let reword = |r: &TempRepo| edit(r, &property_path(RA), "never adds", "never ever adds");
+    let respell = |r: &TempRepo| edit(r, &property_path(RA), "src/none.rs", "src/planned.rs");
+    for change in [&reword as &dyn Fn(&TempRepo), &respell] {
+        let (code, report) = gate_after(empty, change);
+        assert_eq!((code, &report["unbound"]), (0, &Value::Null), "{report:#}");
+    }
+}
+
+/// Behind a link, a rule could be deleted without a change under `proob/`.
+#[test]
+#[cfg(unix)]
+fn a_symlink_in_place_of_a_rule_or_its_directories_is_refused() {
+    let a = property_path(RA);
+    let links =
+        [("proob", "gov"), ("proob/properties", "../rules"), (a.as_str(), "../../rule.toml"), (CONFIG, "../gate.toml")];
+    for (path, target) in links {
+        let r = RustRepo::new(&[RA]);
+        let link = r.repo.root().join(path);
+        std::fs::rename(&link, link.parent().expect("parent").join(target)).expect("move away");
+        std::os::unix::fs::symlink(target, &link).expect("symlink");
+        for command in [&["status"][..], &["validate"], &["run", "check", RA]] {
+            let out = run(r.proob().args(command));
+            assert_eq!(out.code, 2, "{path} {command:?}: {}", out.stdout);
+            assert!(out.stderr.contains(&format!("{path} is a symbolic link")), "{path}: {}", out.stderr);
+        }
+    }
+}
+
+/// `autotests = false` stops cargo from looking for test files, not from
+/// building a declared one at its usual place.
+#[test]
+fn a_declared_directory_target_keeps_its_check_without_autotests() {
+    let base = |r: &TempRepo| {
+        let (test, common) = (r.read(PROPS), r.read("tests/common/mod.rs"));
+        r.remove(PROPS);
+        r.write("tests/props/main.rs", &test);
+        r.write("tests/props/common/mod.rs", &common);
+    };
+    let change = |r: &TempRepo| {
+        edit(r, "Cargo.toml", "[package]\n", "[package]\nautotests = false\n");
+        append(r, "Cargo.toml", "\n[[test]]\nname = \"props\"\n");
+    };
+    let r = RustRepo::new(&[RA]);
+    base(&r.repo);
+    r.repo.commit("a directory target", NOW - 3 * DAY);
+    r.repo.branch("pr");
+    change(&r.repo);
+    r.repo.commit("declare it", NOW - DAY);
+    let out = run(r.proob().args(["check", "--base", "main", "--head", "pr", "--json"]));
+    assert_eq!((out.code, &out.json()["unbound"]), (0, &Value::Null), "{}", out.stdout);
+}
+
+type Change<'a> = &'a dyn Fn(&TempRepo);
+
+/// Moves `path` to `real/<path>` and leaves a link that leads out of the
+/// checkout and back into it: the checkout follows it, an export cannot.
+#[cfg(unix)]
+fn link_out_and_back(r: &TempRepo, path: &str) {
+    let name = r.root().file_name().expect("name").to_str().expect("utf-8").to_string();
+    let up = "../".repeat(path.split('/').count());
+    r.write(&format!("real/{path}"), &r.read(path));
+    r.remove(path);
+    std::os::unix::fs::symlink(format!("{up}{name}/real/{path}"), r.root().join(path)).expect("symlink");
+}
+
+fn lose_check_and_break(r: &TempRepo) {
+    r.remove(PROPS);
+    break_sort(r);
+}
+
+/// The base scan cannot see these checks, but their label is in the commit.
+#[test]
+#[cfg(unix)]
+fn a_check_the_base_scan_cannot_see_is_found_by_its_label() {
+    let conflict = "\n<<<<<<< HEAD\n";
+    let cases: [(&str, Change<'_>, Change<'_>); 3] = [
+        ("the manifest is a link", &|r| link_out_and_back(r, "Cargo.toml"), &lose_check_and_break),
+        ("the test file is a link", &|r| link_out_and_back(r, PROPS), &lose_check_and_break),
+        ("the repair takes the check along", &|r| append(r, "Cargo.toml", conflict), &|r| {
+            edit(r, "Cargo.toml", conflict, "\n");
+            lose_check_and_break(r);
+        }),
+    ];
+    for (name, base, change) in cases {
+        let (code, report) = gate_after(base, change);
+        assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{name}: {report:#}");
+        let notes = report["notes"].to_string();
+        assert!(notes.contains(&format!("proob:{RA}")) && notes.contains("props.rs"), "{name}: {notes}");
+    }
+}
+
+/// A repository with a link that leads out, and a label that never was a
+/// check. A change that touches neither passes; one that touches the label
+/// cannot be told from a removed check, so it blocks and says what to do.
+#[test]
+#[cfg(unix)]
+fn a_label_that_never_was_a_check_does_not_block_every_change() {
+    let base = |r: &TempRepo| {
+        draft_without_a_check(r);
+        r.write("NOTES.md", &format!("planned: proob:{RZ}\n"));
+        std::os::unix::fs::symlink("/etc/hosts", r.root().join("hosts")).expect("symlink");
+    };
+    let (code, report) = gate_after(base, |r| append(r, SORT, "// a comment\n"));
+    assert_eq!((code, &report["unbound"]), (0, &Value::Null), "{report:#}");
+    assert!(report["notes"].to_string().contains("NOTES.md"), "{report:#}");
+    let (code, report) = gate_after(base, |r| append(r, "NOTES.md", "more\n"));
+    assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RZ)])), "{report:#}");
+    assert!(report["notes"].to_string().contains("If it never was a check"), "{report:#}");
+}
+
+/// Earlier versions let a linked config in, and then every run failed.
+#[test]
+#[cfg(unix)]
+fn a_linked_config_on_the_base_can_be_repaired() {
+    let link = |r: &TempRepo| {
+        r.write("gate.toml", &r.read(CONFIG));
+        r.remove(CONFIG);
+        std::os::unix::fs::symlink("../gate.toml", r.root().join(CONFIG)).expect("symlink");
+    };
+    let repair = |r: &TempRepo| {
+        r.remove(CONFIG);
+        r.write(CONFIG, &r.read("gate.toml"));
+        r.remove("gate.toml");
+    };
+    let (code, report) = gate_after(link, repair);
+    assert_eq!((code, &report["unbound"]), (0, &Value::Null), "{report:#}");
+    assert!(report["notes"].to_string().contains("proob/config.toml is a symbolic link on the base"), "{report:#}");
+    // The repair is judged like any other change.
+    let (code, report) = gate_after(link, |r| (repair(r), break_sort(r)).1);
+    assert_eq!((code, &report["properties"][0]["this_pr"]), (1, &json!("counterexample")), "{report:#}");
+    let (code, report) = gate_after(link, |r| (repair(r), lose_check_and_break(r)).1);
+    assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{report:#}");
+}
+
+/// Behind a link on the base, no rule can be seen, so none can be missed.
+#[test]
+#[cfg(unix)]
+fn a_link_in_place_of_the_rules_on_the_base_is_noted() {
+    for (path, away, target) in [("proob/properties", "rules", "../rules"), ("proob", "gov", "gov")] {
+        let r = RustRepo::new(&[RA]);
+        // With no config to be found at the base this is a first pull request, which must be valid.
+        edit(&r.repo, PROPS, &format!("// proob:{RB}\n"), "\n");
+        r.repo.remove("tests/vacuous.rs");
+        let (at, real) = (r.repo.root().join(path), r.repo.root().join(away));
+        std::fs::rename(&at, &real).expect("move away");
+        std::os::unix::fs::symlink(target, &at).expect("symlink");
+        r.repo.commit("a link", NOW - 3 * DAY);
+        r.repo.branch("pr");
+        std::fs::remove_file(&at).expect("unlink");
+        std::fs::rename(&real, &at).expect("move back");
+        r.repo.commit("the real files again", NOW - DAY);
+        let out = run(r.proob().args(["check", "--base", "main", "--head", "pr", "--json"]));
+        assert_eq!(out.code, 0, "{path}: {}\n{}", out.stdout, out.stderr);
+        let notes = out.json()["notes"].to_string();
+        assert!(notes.contains(&format!("{path} is a symbolic link on the base")), "{path}: {notes}");
+    }
+}
+
+/// Main holds two checks for one rule, or a manifest that does not parse. The
+/// pull request that repairs it passes, with a note when the base is unreadable.
+#[test]
+fn a_pull_request_that_repairs_a_broken_base_passes() {
+    let (code, report) = gate_after(|r| (draft_without_a_check(r), bind_twice(r)).1, |r| r.remove("tests/dup.rs"));
+    assert_eq!(code, 0, "{report:#}");
+    assert!(!report["notes"].to_string().contains("could not be scanned"), "{report:#}");
+    let conflict = "\n<<<<<<< HEAD\n";
+    let (code, report) = gate_after(
+        |r| (draft_without_a_check(r), append(r, "Cargo.toml", conflict)).1,
+        |r| edit(r, "Cargo.toml", conflict, "\n"),
+    );
+    assert_eq!(code, 0, "{report:#}");
+    assert!(report["notes"].to_string().contains("could not be scanned"), "{report:#}");
+}
+
+/// Two checks on the base still count as one the change must not take away.
+#[test]
+fn removing_both_of_two_duplicate_checks_blocks() {
+    let (code, report) = gate_after(bind_twice, |r| (r.remove("tests/dup.rs"), unbind(r), break_sort(r)).2);
+    assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{report:#}");
+}
+
+#[test]
+fn repairing_an_invalid_scope_runs_the_check() {
+    let bad = "src/[ordering.rs";
+    let invalid = |r: &TempRepo| edit(r, &property_path(RA), SORT, bad);
+    let repair = |r: &TempRepo| edit(r, &property_path(RA), bad, SORT);
+    let (code, report) = gate_after(invalid, repair);
+    assert_eq!((code, &report["properties"][0]["this_pr"]), (0, &json!("passed 256 examples")), "{report:#}");
+    let (code, report) = gate_after(invalid, |r| (repair(r), break_sort(r)).1);
+    assert_eq!((code, &report["properties"][0]["this_pr"]), (1, &json!("counterexample")), "{report:#}");
+    // Nobody can tell what it covered before, so a repair must find a file.
+    let (code, report) = gate_after(invalid, |r| edit(r, &property_path(RA), bad, "src/none.rs"));
+    assert_eq!((code, &report["unbound"]), (1, &json!([property_path(RA)])), "{report:#}");
+}
+
+/// `proob check` on a branch that main has moved past: what main itself
+/// changed or retired since is not charged to the branch.
+#[test]
+fn a_branch_is_not_charged_for_what_main_did_since() {
+    let new_id = |r: &TempRepo| (edit(r, &property_path(RA), RA, RZ), edit(r, PROPS, RA, RZ)).1;
+    let note = |r: &TempRepo| r.write("NOTES.md", "a note\n");
+    let typo = |r: &TempRepo| edit(r, &property_path(RA), "never adds", "never ever adds");
+    let cases: [(&str, Change<'_>, Change<'_>, i32); 4] = [
+        ("both retired the check", &|r| (unbind(r), note(r)).1, &unbind, 0),
+        ("main changed the id", &typo, &new_id, 0),
+        ("only the branch retired it", &unbind, &note, 1),
+        ("only the branch changed the id", &new_id, &note, 1),
+    ];
+    for (name, branch, main, code) in cases {
+        let r = RustRepo::new(&[RA]);
+        r.repo.branch("pr");
+        branch(&r.repo);
+        r.repo.commit("the branch", NOW - DAY);
+        r.repo.checkout("main");
+        main(&r.repo);
+        r.repo.commit("main moved", NOW - DAY);
+        r.repo.checkout("pr");
+        let out = run(r.proob().args(["check", "--base", "main", "--head", "pr", "--json"]));
+        assert_eq!(out.code, code, "{name}: {}\n{}", out.stdout, out.stderr);
+    }
+}
+
+/// On GitHub's merge commit, with an event that names an older base: main
+/// retired the check itself, and the pull request only adds a note.
+#[test]
+fn an_old_event_base_does_not_charge_a_check_main_retired() {
+    let r = RustRepo::new(&[RA]);
+    let old = r.repo.rev("HEAD");
+    r.repo.branch("pr");
+    r.repo.write("NOTES.md", "a note\n");
+    let head = r.repo.commit("a note", NOW - DAY);
+    r.repo.checkout("main");
+    unbind(&r.repo);
+    r.repo.commit("retire the check", NOW - DAY);
+    r.repo.git(&["-c", "user.name=x", "-c", "user.email=x@x", "merge", "-q", "--no-ff", "-m", "merge", "pr"]);
+    let pr = Actions::merged_pull_request(8, &old, &head, &r.repo.rev("HEAD"), 102);
+    let judge = both_jobs(&r, &pr, "check");
+    assert_eq!(judge.code, 0, "{}\n{}", judge.stdout, judge.stderr);
 }
 
 /// What a pull request does not re-check: an approved rule whose scoped file

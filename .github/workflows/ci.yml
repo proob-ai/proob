@@ -276,9 +276,10 @@ jobs:
     # Not required. Exercises action.yml's download-free path with the binary
     # built from this very commit: `execute` then `judge`, in the mode this
     # event calls for (check on a pull request, evidence on push and dispatch).
-    # The declaration is taken out of the working tree first, so both jobs
-    # take the "nothing is governed" path: exit 0, a summary that says so,
-    # and `verdict=pass` with `mode=none` from the judge. proob's real
+    # The declaration is taken out first, of the checkout, its commit and the
+    # base, as in a repository that never ran `proob init`. So both jobs take
+    # the "nothing is governed" path: exit 0, a summary that says so, and
+    # `verdict=pass` with `mode=none` from the judge. proob's real
     # declaration is exercised by proob-gate.yml and proob-evidence.yml (with
     # both adapters' toolchains) and by the `declaration` job below. Execute
     # runs with no token in its environment, judge with the read-only one.
@@ -297,10 +298,24 @@ jobs:
         run: rustup toolchain install && rustup show active-toolchain
       - name: Build proob from this commit
         run: cargo xtask build
-      - name: Take proob's own declaration out of the working tree
+      - name: Take proob's own declaration out of the checkout, its commit and the base
         # Only the plumbing is under test here: with proob/config.toml and
         # proob/properties/ gone, nothing is governed and no adapter runs.
-        run: rm -rf proob
+        # Gone from the disk alone would read as a pull request that deletes
+        # them. The run's own commit must stay checked out, so `git replace`
+        # stands a copy without proob/ in for it, and for its first parent,
+        # which is the base on a pull request. Only this clone sees that.
+        run: |
+          set -euo pipefail
+          for commit in $(git rev-parse HEAD HEAD^1); do
+            git read-tree "$commit"
+            git rm -r -q -f --cached --ignore-unmatch proob
+            tree=$(git write-tree)
+            git replace "$commit" "$(git cat-file commit "$commit" | sed "1s/.*/tree $tree/" | git hash-object -t commit -w --stdin)"
+          done
+          git read-tree HEAD
+          rm -rf proob
+          [ -z "$(git ls-tree HEAD proob)$(git ls-tree HEAD^1 proob)" ]
       - name: Execute (no token in the environment)
         id: execute
         uses: ./
