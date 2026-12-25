@@ -106,18 +106,74 @@ fn a_timeout_kills_the_grandchildren_too() {
     assert!(gone(&pid_file), "the grandchild outlived the timeout");
 }
 
+/// A runner that puts its 30 s test in a group of its own and stops it on
+/// SIGTERM, as cargo-nextest does. The test ignores SIGTERM, and the runner
+/// takes a second to kill it. The test's argv ends in `pid_file`.
+fn runner(pid_file: &Path) -> Vec<OsString> {
+    const SCRIPT: &str = "
+import os, signal, subprocess, sys, time
+def stop(*_):
+    time.sleep(1); test.kill(); os._exit(1)
+sleeper = 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'
+null = subprocess.DEVNULL
+test = subprocess.Popen([sys.executable, '-c', sleeper, sys.argv[1]], start_new_session=True, stdout=null, stderr=null)
+signal.signal(signal.SIGTERM, stop)
+open(sys.argv[1], 'w').write(str(test.pid) + chr(10))
+test.wait()
+";
+    vec!["-c".into(), SCRIPT.into(), pid_file.into()]
+}
+
+/// Ends the runner's test, if it is still there, when this test ends, however
+/// it ends. The pid alone could be a stranger's by then; the temporary path in
+/// the argv is only ours.
+struct Cleanup<'a>(&'a Path);
+
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(self.0).unwrap_or_default();
+        let argv = std::process::Command::new("ps").args(["-ww", "-o", "command=", "-p", pid.trim()]).output();
+        let ours = argv.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&*self.0.to_string_lossy()));
+        if ours {
+            let _ = std::process::Command::new("kill").args(["-KILL", pid.trim()]).status();
+        }
+    }
+}
+
+#[test]
+fn a_timeout_lets_a_runner_stop_a_test_in_another_group() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid_file = dir.path().join("pid");
+    let _cleanup = Cleanup(&pid_file);
+    let err = run(Path::new("python3"), &runner(&pid_file), None, &[], 3 * SECOND).unwrap_err();
+    assert!(matches!(err, SpawnError::TimedOut { .. }), "{err:?}");
+    assert!(gone(&pid_file), "the test outlived the timeout");
+}
+
 #[test]
 fn an_interrupted_proob_takes_its_children_with_it() {
+    interrupted("an_interrupted_proob_takes_its_children_with_it", "sh", tree);
+}
+
+#[test]
+fn an_interrupted_proob_lets_a_runner_stop_a_test_in_another_group() {
+    interrupted("an_interrupted_proob_lets_a_runner_stop_a_test_in_another_group", "python3", runner);
+}
+
+/// Runs the test `name` again as the "proob" that runs `program`, interrupts
+/// it, and expects the process `program` started to be gone.
+fn interrupted(name: &str, program: &str, args: fn(&Path) -> Vec<OsString>) {
     const CHILD: &str = "PROOB_SPAWN_TEST_INTERRUPTED";
     if let Some(pid_file) = std::env::var_os(CHILD) {
         // This process is the "proob" being interrupted.
-        let _ = run(Path::new("sh"), &tree(Path::new(&pid_file)), None, &[], 60 * SECOND);
+        let _ = run(Path::new(program), &args(Path::new(&pid_file)), None, &[], 60 * SECOND);
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
     let pid_file = dir.path().join("pid");
+    let _cleanup = Cleanup(&pid_file);
     let mut proob = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "an_interrupted_proob_takes_its_children_with_it", "--nocapture"])
+        .args(["--exact", name, "--nocapture"])
         .env(CHILD, &pid_file)
         .stdout(std::process::Stdio::null())
         .spawn()
