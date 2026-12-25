@@ -216,7 +216,7 @@ A gate that could not judge is red, never green:
 
 The gate runs only on pull requests into the default branch, and again when a pull request's base branch changes. GitHub keeps a check on the commit, so a pass against another branch would still count after a change of base. A pull request into another branch has no `proob gate` check: do not require one there. GitHub also runs the gate when someone edits a pull request's title or description, because one event covers all three.
 
-These rules live in `.github/workflows/proob-gate.yml`, which a new version of the Action does not change. If the `judge` job in yours has no `if: always()`, make the edits under "Edit your gate workflow" in the [changelog](../CHANGELOG.md).
+These rules live in `.github/workflows/proob-gate.yml`, which a new version of the Action does not change. If the `judge` job in yours has no `if: always()`, make the edits under "How to upgrade" in the [changelog](../CHANGELOG.md).
 
 ## proob on itself
 
