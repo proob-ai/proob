@@ -21,6 +21,7 @@ pub mod overlay;
 pub mod place;
 pub mod report;
 
+use crate::cli::backend::other_server;
 use crate::cli::error::CliError;
 use crate::cli::workspace::{ConfigSource, Workspace};
 use crate::cli::{Common, Exit, init};
@@ -362,6 +363,7 @@ pub fn next(place: &Place, user: &UserRepo) -> report::Next {
         branch: default_adopt_branch(crate::cli::workspace::clock()),
         default_branch: user.default_branch.clone(),
         origin: user.origin.clone(),
+        other_server: Workspace::open(Some(&place.repo)).and_then(|ws| other_server(&ws)).ok().flatten(),
         gh: on_path("gh"),
         adopted: place.adopted(),
     }

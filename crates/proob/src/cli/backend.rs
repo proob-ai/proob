@@ -186,6 +186,15 @@ fn repo_id(repo: &Git, host: &str) -> Result<Result<RepoId, OfflineWhy>, CliErro
     })
 }
 
+/// The server `origin` is on when that is not the GitHub proob asks, where
+/// proob's two workflows never run. Without an `origin` there is none yet.
+pub fn other_server(ws: &Workspace) -> Result<Option<String>, CliError> {
+    Ok(match repo_id(&Git::open(&ws.root), &server(&api_base()))? {
+        Err(OfflineWhy::NotOnGitHub { host, .. }) => Some(host),
+        Ok(_) | Err(OfflineWhy::NoToken | OfflineWhy::NoRemote) => None,
+    })
+}
+
 #[derive(Deserialize)]
 struct BindingFile {
     files: Vec<String>,

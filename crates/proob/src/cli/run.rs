@@ -154,7 +154,7 @@ pub fn perform(
 // Resolution
 // ---------------------------------------------------------------------------
 
-fn no_adapter(config: &Config, p: &LoadedProperty) -> CliError {
+pub fn no_adapter(config: &Config, p: &LoadedProperty) -> CliError {
     match config.adapters.first() {
         None => CliError::Usage(format!(
             "cannot run {}: proob/config.toml lists no adapters; run `proob init` to detect one",
@@ -173,7 +173,7 @@ fn no_adapter(config: &Config, p: &LoadedProperty) -> CliError {
     }
 }
 
-fn unbound(p: &LoadedProperty, d: &Discovered) -> CliError {
+pub fn unbound(p: &LoadedProperty, d: &Discovered) -> CliError {
     let kani_proof = p.file.kind.map(convert::kind) == Some(Kind::Proof)
         && d.adapters.iter().any(|a| a.language() == Language::Kani);
     match d.uncovered.get(&p.id) {
@@ -310,7 +310,7 @@ fn score_record(o: ScoreOutcome) -> OutcomeRecord {
     }
 }
 
-fn exit_of(o: &OutcomeRecord) -> Exit {
+pub fn exit_of(o: &OutcomeRecord) -> Exit {
     match o {
         OutcomeRecord::Counterexample { .. } | OutcomeRecord::ProofFailed { .. } | OutcomeRecord::Violation { .. } => {
             Exit::Block
@@ -451,6 +451,13 @@ fn short(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
 }
 
+/// The outcome in words, with the checks this run left out.
+pub fn detail(out: &Outcome) -> String {
+    let r = &out.record;
+    let left_out = unchecked_text(&out.unchecked).map_or(String::new(), |t| format!("; {t}"));
+    format!("{}{left_out}", outcome_text(&r.outcome, r.replay.as_ref(), out.passed.as_deref()))
+}
+
 pub fn text(out: &Outcome) -> String {
     let r = &out.record;
     let tools: Vec<String> = r.tool_versions.iter().map(|(k, v)| format!("{k} {v}")).collect();
@@ -461,7 +468,7 @@ pub fn text(out: &Outcome) -> String {
         "proob run {}: local run, unverified (not evidence; only an Action run on the default branch produces evidence)\n\
          property  {} ({})\n\
          check     {} (token at {})\n\
-         outcome   {}{}\n\
+         outcome   {}\n\
          {cases}\
          {jobs}\
          tools     {}\n\
@@ -472,8 +479,7 @@ pub fn text(out: &Outcome) -> String {
         out.title,
         out.check_ref,
         out.token,
-        outcome_text(&r.outcome, r.replay.as_ref(), out.passed.as_deref()),
-        unchecked_text(&out.unchecked).map_or(String::new(), |t| format!("; {t}")),
+        detail(out),
         if tools.is_empty() { "none recorded".to_string() } else { tools.join(", ") },
         short(&r.content_hash),
         short(&r.binding_hash),

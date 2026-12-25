@@ -4,7 +4,7 @@ Everything the [README](../README.md) leaves out: installing, the skills, the st
 
 ## Install
 
-In Claude Code:
+In Claude Code (for a git hook, a CI script or a terminal, see [the program alone](#the-program-alone)):
 
 ```text
 /plugin marketplace add proob-ai/proob
@@ -19,7 +19,54 @@ Or in one step, on Claude Code 2.1.275 or later:
 
 The first time a skill runs, the plugin downloads the `proob` binary for your platform from this repository's GitHub Releases. It checks the SHA-256 against the published `.sha256` file, checks the Sigstore attestation when the release carries one and `gh` is signed in (releases made while this repository is private do not), and caches the binary under `~/.proob/bin/`. A file whose checksum differs is never run. Hooks never download anything. To use a local build instead, set `PROOB_BIN`.
 
-Requirements:
+### The program alone
+
+The rules, their tests and `proob run` need no Claude Code. Every [release](https://github.com/proob-ai/proob/releases) has one archive per platform and its checksum. In a script, keep the version pinned, as here.
+
+macOS and Linux:
+
+```sh
+version=0.2.5
+case "$(uname -sm)" in
+  "Darwin arm64")  target=aarch64-apple-darwin ;;
+  "Darwin x86_64") target=x86_64-apple-darwin ;;
+  "Linux aarch64") target=aarch64-unknown-linux-musl ;;
+  "Linux x86_64")  target=x86_64-unknown-linux-musl ;;
+esac
+archive="proob-$target.tar.xz"
+url="https://github.com/proob-ai/proob/releases/download/v$version/$archive"
+curl -fsSLO "$url" && curl -fsSLO "$url.sha256" &&
+  { shasum -a 256 -c "$archive.sha256" || sha256sum -c "$archive.sha256"; } &&
+  tar -xJf "$archive" &&
+  mkdir -p "$HOME/.local/bin" &&
+  mv "proob-$target/proob" "$HOME/.local/bin/proob" &&
+  "$HOME/.local/bin/proob" --version
+```
+
+A line saying `OK` is the checksum; a warning about an improperly formatted line is harmless. Unpacking needs `xz` on Linux. Put `~/.local/bin` on your `PATH` if it is not there.
+
+Windows, in PowerShell:
+
+```powershell
+$ErrorActionPreference = "Stop"
+$version = "0.2.5"
+$archive = "proob-x86_64-pc-windows-msvc.zip"
+$url = "https://github.com/proob-ai/proob/releases/download/v$version/$archive"
+Invoke-WebRequest $url -OutFile $archive -UseBasicParsing
+Invoke-WebRequest "$url.sha256" -OutFile "$archive.sha256" -UseBasicParsing
+$expected = ((Get-Content "$archive.sha256" -TotalCount 1) -split '\s+')[0]
+if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw "checksum mismatch for $archive" }
+Expand-Archive $archive -DestinationPath "$HOME\.proob\program" -Force
+& "$HOME\.proob\program\proob.exe" --version
+```
+
+Put `$HOME\.proob\program` on your `PATH`. What runs on Windows is under [Limits](#limits).
+
+The checksum comes from the same place as the archive, so it catches a damaged download, not a replaced one. For that, `gh attestation verify <archive> -R proob-ai/proob` checks that this repository's release workflow built it.
+
+A release also has two installer scripts. `proob-installer.sh` checks the archive against a checksum it carries, but skips that when the machine has no `sha256sum`. `proob-installer.ps1` does not check a checksum.
+
+### Requirements
 
 - **GitHub read access**, for a verified status: `gh auth login`, or `GITHUB_TOKEN` in the environment. Without it every status is marked `unverified`, nothing reads `Holds`, and `proob check` cannot pass (see [Team use](#team-use)). proob reads approvals only from the GitHub repository `origin` points to, and `proob status` names it; when `origin` is on another server, every property on the default branch stays unverified, and `proob run` still works. If proob does not recognise your GitHub remote, set `GITHUB_REPOSITORY=owner/name`; for GitHub Enterprise, also set `GITHUB_API_URL`.
 - **Python projects:** pytest 9.1.1, Hypothesis 6.169.4, and mutmut 3.8.0 ([`tools/python-tools.txt`](../tools/python-tools.txt)), with your project and its test dependencies. proob uses its own virtual environment, `proob/.cache/python` (gitignored), whenever it exists, so your Python and your `.venv` stay untouched; otherwise it uses `python3` from `PATH`. In a shadow, `proob shadow open` makes that environment and installs the pinned tools and your requirement files into it; elsewhere a missing tool's message gives the command that makes it.
@@ -80,6 +127,174 @@ Every status uses one of seven words:
 | Waived until d | approved and failing, with a human waiver and an open issue | track the issue |
 
 A walk-through on a real service, with every line the binary printed: [`examples/python-service/`](../examples/python-service/).
+
+### Without Claude Code
+
+Everything here is done by hand, with [the program alone](#the-program-alone) and git. The skills do the same work for you. `proob new` and `proob run check --all` need v0.2.6 or later.
+
+**1. Set up.** At the root of your repository:
+
+```sh
+proob init
+proob doctor
+```
+
+`proob init` writes `proob/config.toml` for the Rust, Python or Go project it finds there (for one below the root, see [Adopt it](#adopt-it)), and adds proob's cache to `.gitignore`. It also writes:
+
+- two GitHub workflows, unless `origin` is on a server that is not GitHub, where they could never run;
+- `.claude/settings.json`, which recommends the plugin to teammates who use Claude Code. Nothing else reads it, so you can delete it.
+
+`proob doctor` names each tool that is missing, with the command that installs it. cargo-mutants and mutmut are only for `proob run score`. It does not look at the libraries your own tests import, proptest and rapid: add those to your project, as shown in step 3.
+
+**2. Write the rule.** `proob new` makes an empty rule file with a fresh id, and prints its path and the label for its test:
+
+```sh
+proob new
+```
+
+Fill it in. This is a complete one, for a function that splits a bill:
+
+```toml
+id = "01KDAXQ2ZB6T0R4W8M3N5P7Q9S"
+title = "A split bill adds up"
+statement = "The shares of a split bill always add up to the bill."
+scope = ["src/lib.rs"]
+severity = "high"
+rationale = "A share lost to rounding is money nobody pays."
+```
+
+- `id` is a [ULID](https://github.com/ulid/spec): 26 characters that no other rule has. Keep the one `proob new` wrote, never copy another rule's, and don't change it later: approvals and results belong to it. The file name is the same id.
+- `scope` lists the files the rule is about, as globs from the repository root. In the examples below it is `["src/lib.rs"]` for Rust, `["split.py"]` for Python and `["split.go"]` for Go. It must match a file git knows, so `git add` new code first.
+- `severity` is `low`, `medium`, `high` or `critical`.
+- `kind` is optional for a test. A rule checked by a proof or a model needs `kind = "proof"` or `kind = "model"`.
+
+**3. Write its test**, with the label `proob:<id>` in a comment on the line directly above it. The test makes its own inputs, so it can find the case nobody thought of. One label per rule.
+
+Rust, in `tests/split.rs`, with `proptest` 1.7 or later under `[dev-dependencies]`:
+
+```rust
+use bill::split;
+use proptest::prelude::*;
+
+proptest! {
+    // proob:01KDAXQ2ZB6T0R4W8M3N5P7Q9S
+    #[test]
+    fn shares_add_up(total in 0..1_000_000u64, people in 1..50u64) {
+        prop_assert_eq!(split(total, people).iter().sum::<u64>(), total);
+    }
+}
+```
+
+```rust
+// src/lib.rs of the crate `bill`
+pub fn split(total: u64, people: u64) -> Vec<u64> {
+    (0..people).map(|i| total / people + u64::from(i < total % people)).collect()
+}
+```
+
+Python, in `tests/test_split.py`:
+
+```python
+from hypothesis import given, strategies as st
+
+from split import split
+
+
+# proob:01KDAXQ2ZB6T0R4W8M3N5P7Q9S
+@given(st.integers(0, 1_000_000), st.integers(1, 50))
+def test_shares_add_up(total, people):
+    assert sum(split(total, people)) == total
+```
+
+```python
+# split.py
+def split(total, people):
+    return [total // people + (i < total % people) for i in range(people)]
+```
+
+Go, in `split_test.go`, after `go get pgregory.net/rapid@v1.3.0`:
+
+```go
+package bill
+
+import (
+	"testing"
+
+	"pgregory.net/rapid"
+)
+
+// proob:01KDAXQ2ZB6T0R4W8M3N5P7Q9S
+func TestSharesAddUp(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		total := rapid.IntRange(0, 1_000_000).Draw(t, "total")
+		people := rapid.IntRange(1, 50).Draw(t, "people")
+		sum := 0
+		for _, share := range Split(total, people) {
+			sum += share
+		}
+		if sum != total {
+			t.Fatalf("Split(%d, %d) adds up to %d", total, people, sum)
+		}
+	})
+}
+```
+
+```go
+// split.go
+package bill
+
+func Split(total, people int) []int {
+	shares := make([]int, people)
+	for i := range shares {
+		shares[i] = total / people
+		if i < total%people {
+			shares[i]++
+		}
+	}
+	return shares
+}
+```
+
+**4. Run every rule:**
+
+```sh
+git add .
+proob validate
+proob run check --all
+```
+
+```text
+passed     A split bill adds up (01KDAXQ2ZB6T0R4W8M3N5P7Q9S)
+           passed 256 inputs
+proob run check --all: 1 passed (local run, unverified)
+```
+
+Run them at the root of the repository, where `proob/` is. `proob validate` finds what is wrong with the files, such as a label no rule has, and names the rules without a check. `proob run check --all` runs the rules one after the other, goes on after a failure, and ends with:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every rule has a check, and each one passed |
+| 1 | a rule failed; the list shows the input that breaks it, and how to replay it |
+| 2 | no rule failed, but one errored, [tried nothing](#a-test-that-tried-nothing) or has no check, or there was nothing to run |
+
+A rule without a check is not a pass: when somebody deletes a test, its label goes too, and this run is what notices. `--kind test` leaves out proofs and models, which can take minutes (`--kind` also takes `proof` and `model`, and can be repeated). `--json` prints one document at the end instead of the list.
+
+**5. Run them in a git hook or in CI.** For a hook, put this in `.git/hooks/pre-push` and make it executable (`chmod +x .git/hooks/pre-push`):
+
+```sh
+#!/bin/sh
+proob validate && proob run check --all --kind test
+```
+
+It checks the files as they are in your working tree, committed or not.
+
+A CI job runs the install commands above, installs the tools `proob doctor` asks for, and then:
+
+```sh
+proob validate && proob run check --all
+```
+
+These runs say whether the code keeps the rules, not whether your team approved them. Approval, and the words in the table [above](#adopt-it), need GitHub; so do the gate and the nightly run.
 
 ### When a requirement changes
 
@@ -150,10 +365,12 @@ The skills drive the `proob` binary, which you can also run directly:
 
 ```sh
 proob doctor                # what this machine lacks to run each adapter (installs nothing)
+proob new                   # write an empty rule file with a fresh id, to fill in
 proob validate              # check proob's files and binding tokens
 proob status                # derive every property's status
 proob check --base main --head HEAD   # the gate: status plus policy for this change
 proob run check <id>        # run one property's bound check locally
+proob run check --all       # run every property's check; exit 0 only when each one passed
 proob run score <id>        # measure whether that check can fail
 proob shadow open           # make or refresh the private copy /proob:try uses
 proob shadow report         # what was tried, what failed, how to make it real

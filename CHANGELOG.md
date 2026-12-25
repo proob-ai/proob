@@ -22,6 +22,16 @@ version as a comment.
   are not listed as new code without a property. proob does not measure
   yet whether a Go test can fail, so a Go property reads `Checked (tested,
   strength pending)` at best, and `proob run score` says so.
+- `proob run check --all` checks every property with one command, for a git hook
+  or a CI job without GitHub's gate. It goes on after a failure and names each
+  property with its result. It ends with 0 only when every property has a check
+  that passed, with 1 when one failed, and otherwise with 2: a check errored or
+  tried nothing, a property has none, or there was nothing to run. `--kind
+  test`, `proof` or `model` narrows the run, and `--json` prints one document.
+- `proob new` writes an empty property file with a fresh id, to fill in by hand.
+- The guide says how to use proob without Claude Code: installing the program
+  alone with a pinned version and a checked checksum, a complete first rule for
+  Rust, Python and Go, and a git hook.
 
 ### Changed
 
@@ -43,6 +53,16 @@ version as a comment.
   `replay`. v0.2.5 can read it and shows `passed 0 examples`; it shows a check
   that is not tested as `runner error`. A record from v0.2.5 without a count
   reads `passed, input count unknown`.
+- `proob validate` refuses a property file whose title, statement or rationale
+  is empty. It also names the properties without a check; that alone still ends
+  with 0.
+- `proob init` no longer writes the two GitHub workflows when `origin` is on a
+  server that is not GitHub, where they could never run, and says so. It also
+  says what `.claude/settings.json` is for and that it can be left out, how to
+  name a project below the root, and what to do next without Claude Code.
+- Run below the root of a repository, proob names the directory that has
+  `proob/`, or the root to run `proob init` in, instead of offering a second
+  setup where you are.
 
 ### Fixed
 

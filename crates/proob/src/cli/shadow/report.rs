@@ -136,6 +136,8 @@ pub struct Next {
     pub branch: String,
     pub default_branch: String,
     pub origin: Option<String>,
+    /// The server `origin` is on when it is not GitHub: the shadow then holds no workflow.
+    pub other_server: Option<String>,
     pub gh: bool,
     pub adopted: Option<String>,
 }
@@ -412,7 +414,10 @@ pub fn steps(c: &Counts, n: &Next) -> Vec<String> {
     };
     let adopt = match &n.adopted {
         Some(b) => format!("1. done: proob shadow adopt made branch {b} in your repository"),
-        None => "1. proob shadow adopt — puts the declaration, the tests, and the two workflows on a new branch of your repository".to_string(),
+        None => format!(
+            "1. proob shadow adopt — puts the declaration, the tests, and the {} on a new branch of your repository",
+            if n.other_server.is_none() { "two workflows" } else { "config" }
+        ),
     };
     let branch = n.adopted.as_deref().unwrap_or(&n.branch);
     [first, Some(adopt), Some(format!("2. {} — {}", push(n, branch), REVIEW)), Some(format!("3. {}", require(n)))]
@@ -437,6 +442,11 @@ pub fn push(n: &Next, branch: &str) -> String {
 }
 
 fn require(n: &Next) -> String {
+    if let Some(host) = &n.other_server {
+        return format!(
+            "run `proob run check --all` in your own CI: the `proob gate` check runs only on GitHub, and origin is on {host}"
+        );
+    }
     let base = format!("make the `proob gate` check required on {}", n.default_branch);
     match n.origin.as_deref().map(|url| Origin::of(url, GITHUB, ssh_host)) {
         Some(Origin::GitHub(id)) => format!(
@@ -576,9 +586,23 @@ mod tests {
             branch: "proob/adopt-2026-10-29".into(),
             default_branch: "main".into(),
             origin: origin.map(str::to_string),
+            other_server: None,
             gh,
             adopted: None,
         }
+    }
+
+    #[test]
+    fn on_another_server_the_steps_name_no_workflow_and_no_gate_to_require() {
+        let c = Counts { tried: 1, fails: 0, passes: 1, ..Counts::default() };
+        let there =
+            Next { other_server: Some("git.example.com".into()), ..next(Some("https://git.example.com/a/b"), false) };
+        let text = steps(&c, &there).join("\n");
+        assert!(
+            !text.contains("workflows") && text.contains("3. run `proob run check --all` in your own CI"),
+            "{text}"
+        );
+        assert!(steps(&c, &next(None, false)).join("\n").contains("the two workflows"));
     }
 
     /// The bug that matters most comes first: any failure before any pass,

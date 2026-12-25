@@ -740,3 +740,52 @@ fn a_run_of_zero_cases_is_a_usage_error() {
     assert_eq!(out.code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("--budget") && out.stderr.contains("0 is not in 1.."), "{}", out.stderr);
 }
+
+#[test]
+fn new_writes_a_file_that_validate_refuses_until_it_is_filled_in() {
+    let repo = TempRepo::new();
+    let out = run(repo.proob().arg("new"));
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(out.stderr.contains("run `proob init`"), "{}", out.stderr);
+
+    assert_eq!(run(repo.proob().arg("init")).code, 0);
+    let out = run(repo.proob().arg("new"));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let path = out.stdout.lines().next().and_then(|l| l.strip_prefix("written: ")).expect("the path").to_string();
+    let id = path.trim_start_matches("proob/properties/").trim_end_matches(".toml");
+    assert!(out.stdout.contains(&format!("  // proob:{id} ")), "{}", out.stdout);
+    assert!(out.stdout.contains(&format!("  # proob:{id} ")), "{}", out.stdout);
+
+    let refused = run(repo.proob().arg("validate"));
+    assert_eq!(refused.code, 1, "{}", refused.stdout);
+    for key in ["title", "statement", "scope", "rationale"] {
+        assert!(refused.stdout.contains(&format!("{path}: {key}: ")), "{key}: {}", refused.stdout);
+    }
+    let filled = repo.read(&path).replace("\"\"", "\"Text.\"").replace("scope = []", "scope = [\"src/**\"]");
+    repo.write(&path, &filled);
+    let ok = run(repo.proob().arg("validate"));
+    assert_eq!(ok.code, 0, "{}", ok.stdout);
+}
+
+#[test]
+fn below_the_root_proob_names_the_setup_above_and_never_offers_a_second_one() {
+    let repo = TempRepo::new();
+    let gh = empty_gh_config();
+    // A directory that is only called proob is no setup.
+    repo.write("backend/proob/main.go", "package main\n");
+    repo.write("backend/api/x.go", "package api\n");
+    let from =
+        |dir: &str| run(proob(gh.path()).arg("--repo").arg(repo.root().join(dir)).args(["run", "check", "--all"]));
+    let root = repo.root().canonicalize().expect("root");
+
+    let none = from("backend/api");
+    assert_eq!(none.code, 2);
+    let advice = format!("run `proob init` in {}, the root of this repository", root.display());
+    assert!(none.stderr.contains(&advice), "{}", none.stderr);
+
+    assert_eq!(run(repo.proob().arg("init")).code, 0);
+    let below = from("backend/api");
+    assert_eq!(below.code, 2);
+    let advice = format!("this repository has one in {}; run proob there", root.display());
+    assert!(below.stderr.contains(&advice) && !below.stderr.contains("init"), "{}", below.stderr);
+}

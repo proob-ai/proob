@@ -14,7 +14,7 @@ use crate::error::Error;
 /// Every place the version is written: the file, and the text right before the
 /// number. The first is the one the others must agree with. Cargo.lock is
 /// cargo's: `prepare` has cargo rewrite it, and `--locked` refuses a stale one.
-const PLACES: [(&str, &str); 8] = [
+const PLACES: [(&str, &str); 10] = [
     ("Cargo.toml", "\nversion = \""),
     ("Cargo.toml", "\", version = \""),
     ("action.yml", "\n    default: \""),
@@ -23,13 +23,21 @@ const PLACES: [(&str, &str); 8] = [
     (".claude-plugin/plugin.json", "\"version\": \""),
     (".claude-plugin/marketplace.json", "\"version\": \""),
     (".github/ISSUE_TEMPLATE/1-bug-report.yml", "placeholder: proob "),
+    ("docs/guide.md", "\nversion="),
+    ("docs/guide.md", "\n$version = \""),
 ];
 
 /// Files that may mention the current version without a release rewriting it.
 /// Anywhere else, a mention is a new place, and `check` fails until it is
 /// listed here or in `PLACES`.
-const HISTORY: [&str; 5] =
-    ["CHANGELOG.md", "bench", "docs/benchmark.md", "crates/proob/tests/cli.rs", ":(glob)**/Cargo.lock"];
+const HISTORY: [&str; 6] = [
+    "CHANGELOG.md",
+    "bench",
+    "docs/benchmark.md",
+    "docs/guide.md",
+    "crates/proob/tests/cli.rs",
+    ":(glob)**/Cargo.lock",
+];
 
 const CHANGELOG: &str = "CHANGELOG.md";
 const UNRELEASED: &str = "## Unreleased";

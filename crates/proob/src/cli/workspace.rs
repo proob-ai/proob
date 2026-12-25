@@ -63,10 +63,32 @@ impl Workspace {
     /// The error for a repository without a `proob/` directory.
     pub fn require_proob_dir(&self) -> Result<(), CliError> {
         if self.has_proob_dir() {
-            Ok(())
-        } else {
-            Err(CliError::Usage(format!("no proob/ directory in {}; run `proob init` to start", self.root.display())))
+            return Ok(());
         }
+        let here = self.root.display();
+        Err(CliError::Usage(match self.above() {
+            Some((dir, true)) => format!(
+                "no proob/ directory in {here}, but this repository has one in {0}; run proob there, or pass `--repo` with that directory",
+                dir.display()
+            ),
+            Some((dir, false)) => format!(
+                "no proob/ directory in {here}; run `proob init` in {}, the root of this repository, to start",
+                dir.display()
+            ),
+            None => format!("no proob/ directory in {here}; run `proob init` to start"),
+        }))
+    }
+
+    /// For a directory below a repository's root: the nearest one above that
+    /// proob is set up in (`true`), else the root. A `proob/` without proob's
+    /// own files is some other directory of that name.
+    fn above(&self) -> Option<(PathBuf, bool)> {
+        let is_root = |dir: &Path| dir.join(".git").exists();
+        let start = self.root.canonicalize().ok().filter(|dir| !is_root(dir))?;
+        let root = start.ancestors().find(|dir| is_root(dir))?;
+        let set_up = |dir: &&Path| dir.join(CONFIG).is_file() || dir.join(PROPERTIES_DIR).is_dir();
+        let found = start.ancestors().skip(1).take_while(|dir| dir.starts_with(root)).find(set_up);
+        Some(found.map_or((root.to_path_buf(), false), |dir| (dir.to_path_buf(), true)))
     }
 
     /// Refuses a symbolic link where proob keeps its files. A pull request is
