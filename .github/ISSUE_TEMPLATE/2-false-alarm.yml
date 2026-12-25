@@ -25,7 +25,7 @@ body:
     id: witness
     attributes:
       label: Witness
-      description: The counterexample proob printed, with its `replay:` line (seed included).
+      description: The counterexample proob printed, with the `proob run check` command that replays it (seed included).
       render: text
     validations:
       required: true

@@ -43,7 +43,9 @@ pub enum What {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Options {
+pub struct Options<'a> {
+    /// How this proob was called, up to the subcommand ([`crate::cli::called_as`]): a replay command begins with it.
+    pub proob: &'a str,
     pub cases: Cases,
     pub seed: Option<u64>,
     pub record: bool,
@@ -59,6 +61,8 @@ pub struct Outcome {
     pub token: String,
     pub scope_files: usize,
     pub recorded: Option<PathBuf>,
+    /// The command that replays the run from where the user is; not part of the record.
+    pub replay: Option<String>,
     /// A score's parallel jobs and why (`Jobs::line`); not part of the record.
     pub jobs: Option<String>,
     /// The count a score asked for; not part of the record.
@@ -75,7 +79,7 @@ pub fn run(
     properties: &[LoadedProperty],
     what: What,
     id: &str,
-    opts: Options,
+    opts: Options<'_>,
 ) -> Result<Exit, CliError> {
     let property = find(properties, id)?;
     let discovered = discover(ws, config)?.ok_or_else(|| no_adapter(config, property))?;
@@ -93,7 +97,7 @@ pub fn perform(
     discovered: &Discovered,
     property: &LoadedProperty,
     what: What,
-    opts: Options,
+    opts: Options<'_>,
 ) -> Result<Outcome, CliError> {
     let (adapter, binding) = discovered.binding(property.id).ok_or_else(|| unbound(property, discovered))?;
     check_kind(property, adapter.language(), binding)?;
@@ -136,6 +140,7 @@ pub fn perform(
     };
     let recorded = if opts.record { Some(append(&ws.root, &record)?) } else { None };
     Ok(Outcome {
+        replay: record.replay.as_ref().map(|r| replay_command(opts.proob, &record.id, r)),
         record,
         property_path: property.path.clone(),
         title: property.file.title.clone(),
@@ -157,7 +162,7 @@ pub fn perform(
 pub fn no_adapter(config: &Config, p: &LoadedProperty) -> CliError {
     match config.adapters.first() {
         None => CliError::Usage(format!(
-            "cannot run {}: proob/config.toml lists no adapters; run `proob init` to detect one",
+            "cannot run {}: proob/config.toml lists no adapters; `proob doctor` says what to add",
             p.file.id
         )),
         Some(a) => match availability(a.language) {
@@ -360,9 +365,10 @@ fn print(out: &Outcome, json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The `run check` arguments that replay a run: without the count, a seed stops at the default.
-pub fn replay_args(r: &Replay) -> String {
-    r.cases.map_or(format!("--seed {}", r.seed), |n| format!("--seed {} --budget {n}", r.seed))
+/// The whole command that replays a run: without the count, a seed stops at the default.
+fn replay_command(proob: &str, id: &str, r: &Replay) -> String {
+    let budget = r.cases.map_or(String::new(), |n| format!(" --budget {n}"));
+    format!("{proob} run check {id} --seed {}{budget}", r.seed)
 }
 
 /// The count a score asked for. Only the runner knows what a test made of it, so this names no count as run.
@@ -401,10 +407,10 @@ fn passed_text(ran: Count, cases: Cases) -> String {
     }
 }
 
-/// `passed` is a passing check's own words ([`passed_text`]).
-pub fn outcome_text(o: &OutcomeRecord, replay: Option<&Replay>, passed: Option<&str>) -> String {
+/// `replay` is the whole command ([`Outcome::replay`]), `passed` a passing check's own words ([`passed_text`]).
+pub fn outcome_text(o: &OutcomeRecord, replay: Option<&str>, passed: Option<&str>) -> String {
     let fixed = replay.is_none();
-    let replay = replay.map_or(String::new(), |r| format!("; replay with {}", replay_args(r)));
+    let replay = replay.map_or(String::new(), |r| format!("; replay with {r}"));
     match o {
         OutcomeRecord::NoCounterexample { .. } => {
             format!("{}{replay}", passed.unwrap_or("no counterexample"))
@@ -455,7 +461,7 @@ fn short(hash: &str) -> &str {
 pub fn detail(out: &Outcome) -> String {
     let r = &out.record;
     let left_out = unchecked_text(&out.unchecked).map_or(String::new(), |t| format!("; {t}"));
-    format!("{}{left_out}", outcome_text(&r.outcome, r.replay.as_ref(), out.passed.as_deref()))
+    format!("{}{left_out}", outcome_text(&r.outcome, out.replay.as_deref(), out.passed.as_deref()))
 }
 
 pub fn text(out: &Outcome) -> String {
@@ -516,6 +522,7 @@ mod tests {
             token: "t".to_string(),
             scope_files: 1,
             recorded: None,
+            replay: None,
             jobs: None,
             cases: None,
             passed: None,
@@ -541,22 +548,23 @@ mod tests {
             let text = passed_text(Count::NoCases, count);
             assert_eq!(text, "passed, fixed examples only");
         }
-        let args = |cases| replay_args(&Replay { seed: "7".into(), cases });
-        assert_eq!((args(Some(3000)), args(None)), ("--seed 7 --budget 3000".into(), "--seed 7".into()));
+        let command = |cases| replay_command("proob --shadow", "X", &Replay { seed: "7".into(), cases });
+        assert_eq!(command(Some(3000)), "proob --shadow run check X --seed 7 --budget 3000");
+        assert_eq!(command(None), "proob --shadow run check X --seed 7");
     }
 
     #[test]
     fn a_test_without_generated_inputs_gets_no_seed() {
         let said = |outcome, passed: Option<&str>| {
             let (record, replay) = check_record(outcome);
-            outcome_text(&record, replay.as_ref(), passed)
+            outcome_text(&record, replay.map(|r| replay_command("proob", "X", &r)).as_deref(), passed)
         };
         let failed = |count| {
             let witness = proob_adapters::Witness::Full("x_test.go:9: got 1".into());
             said(CheckOutcome::Counterexample { witness, count, replay: Seed(7) }, None)
         };
         assert_eq!(failed(Count::NoCases), "counterexample, fixed examples only: x_test.go:9: got 1");
-        assert_eq!(failed(Count::Unread), "counterexample: x_test.go:9: got 1; replay with --seed 7");
+        assert_eq!(failed(Count::Unread), "counterexample: x_test.go:9: got 1; replay with proob run check X --seed 7");
         let passes = CheckOutcome::NoCounterexample { ran: Count::NoCases, replay: Seed(7) };
         assert_eq!(said(passes, Some("passed, fixed examples only")), "passed, fixed examples only");
         let skipped = format!("{}; why", proob_facts::evidence::SKIPPED);

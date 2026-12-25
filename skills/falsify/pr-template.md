@@ -14,7 +14,7 @@ merge.
 | Property | Statement | Check | Local result (unverified) |
 |---|---|---|---|
 | `<id>` <title> | <statement, verbatim> | `<check reference>` in `<test file>` | passed locally (seed <replay.seed>, <outcome.budget> cases) |
-| `<id>` <title> | <statement, verbatim> | `<check reference>` in `<test file>` | counterexample: `<outcome.witness>`; replay `proob run check <id> --seed <replay.seed>` |
+| `<id>` <title> | <statement, verbatim> | `<check reference>` in `<test file>` | counterexample: `<outcome.witness>`; replay `proob run check <id> --seed <replay.seed> --budget <replay.cases>` |
 | `<id>` <title> | <statement, verbatim> | Kani `<check reference>` in `<harness file>` | verified locally within the harness's bounds (<outcome.checks> checks) |
 | `<id>` <title> | <statement, verbatim> | Kani `<check reference>` in `<harness file>` | proof failed: `<the failed check and location from outcome.diagnostics>` |
 | `<id>` <title> | <statement, verbatim> | TLC `<check reference>` | model-checked locally over the constants in the cfg (<the constants>) |

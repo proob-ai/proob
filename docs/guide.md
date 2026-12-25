@@ -139,7 +139,15 @@ proob init
 proob doctor
 ```
 
-`proob init` writes `proob/config.toml` for the Rust, Python or Go project it finds there (for one below the root, see [Adopt it](#adopt-it)), and adds proob's cache to `.gitignore`. It also writes:
+`proob init` writes `proob/config.toml` for the Rust, Python or Go project it finds there, and adds proob's cache to `.gitignore`. It knows a project by one of these files at the root, so add one first if you have none:
+
+- Rust: `Cargo.toml`
+- Python: `pyproject.toml`, `setup.py` or `requirements.txt` (for `split.py` below, a `requirements.txt` that lists `hypothesis`)
+- Go: `go.mod` or `go.work`
+
+For a project below the root, name it: `proob init --project python:<dir>` (see [Adopt it](#adopt-it)). If you ran `proob init` too early, run it again: it keeps your files and prints what to add to them.
+
+`proob init` also writes:
 
 - two GitHub workflows, unless `origin` is on a server that is not GitHub, where they could never run;
 - `.claude/settings.json`, which recommends the plugin to teammates who use Claude Code. Nothing else reads it, so you can delete it.
@@ -286,7 +294,7 @@ A rule without a check is not a pass: when somebody deletes a test, its label go
 proob validate && proob run check --all --kind test
 ```
 
-It checks the files as they are in your working tree, committed or not.
+It checks the files as they are in your working tree, committed or not. Git does not share `.git/hooks`, so every teammate needs the hook: commit it as `.githooks/pre-push` instead, and each of you runs `git config core.hooksPath .githooks` once (git then ignores `.git/hooks`).
 
 A CI job runs the install commands above, installs the tools `proob doctor` asks for, and then:
 
@@ -386,7 +394,7 @@ proob --shadow <command>    # run any command above against the private copy
 - **Python (Hypothesis).** The larger of the minimum and `max_examples` in the profile your project loads applies. A test's own `@settings(max_examples=N)` wins over both: a larger N runs in full, and an N below 256 ends as `errored`. The scheduled run accepts any N from 256 up, even below `scheduled_cases`.
 - **Go (rapid).** The larger of the minimum and `RAPID_CHECKS` in the environment applies. A count the test sets in its own code (`flag.Set("rapid.checks", "N")`) wins over both, and over `--budget`: an N of 256 or more runs in full, also in the scheduled run, and an N below 256 ends as `errored`. proob does not see a `-rapid.checks` in a Makefile. The count shown is the one rapid printed; for a test with several `rapid.Check` calls, the lowest. Don't set `rapid.seed` in code: every run then repeats the same cases, and the seed proob prints was not used. Inside `rapid.Check`, use the inner `t` for everything, also for testify: with the outer one rapid neither shrinks nor prints the example.
 
-`proob run check <id> --budget N` runs exactly N cases, whatever the test sets (except a count set in the code of a Go test). A failure prints the seed and the count that bring it back, such as `replay with --seed 7 --budget 3000`.
+`proob run check <id> --budget N` runs exactly N cases, whatever the test sets (except a count set in the code of a Go test). A failure prints the seed and the count that bring it back, as the whole command to run: `replay with proob run check <id> --seed 7 --budget 3000`.
 
 Some Rust tests ignore the count proob gives: one that calls `TestRunner` itself, one written with `#[property_test]`, and any test on proptest before 1.2. They run the number they set, with `--budget` too. proob cannot read that number, so it says so and leaves the count out of the record. To let proob read it, write the test with the `proptest!` macro. The count is also left out when one test holds several `proptest!` blocks with different counts.
 

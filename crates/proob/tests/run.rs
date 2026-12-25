@@ -138,11 +138,17 @@ fn the_printed_command_replays_a_failure_found_beyond_the_default_count() {
             "use proptest::prelude::*;\n\nproptest! {{\n    #![proptest_config(ProptestConfig::with_cases(3000))]\n    // proob:{B}\n    #[test]\n    fn rare(x in 0..2000u32) {{ prop_assert!(x != 777); }}\n}}\n"
         ),
     );
-    let first = run(r.proob().args(["run", "check", B, "--seed", "7"]));
+    let at_root = || {
+        let mut cmd = proob(r.repo.gh_config.path());
+        cmd.current_dir(r.repo.root()).env("PATH", std::env::var_os("PATH").expect("PATH"));
+        cmd.env("CARGO_TARGET_DIR", r.repo.build.path());
+        cmd
+    };
+    let first = run(at_root().args(["run", "check", B, "--seed", "7"]));
     assert_eq!(first.code, 1, "{}{}", first.stdout, first.stderr);
     let replay = first.stdout.lines().find_map(|l| l.split_once("replay with ")).expect("a replay command").1;
-    assert_eq!(replay, "--seed 7 --budget 3000");
-    let again = run(r.proob().args(["run", "check", B]).args(replay.split_whitespace()));
+    assert_eq!(replay, format!("proob run check {B} --seed 7 --budget 3000"));
+    let again = run(at_root().args(replay.split_whitespace().skip(1)));
     assert_eq!((again.code, again.stdout), (1, first.stdout));
     let short = run(r.proob().args(["run", "check", B, "--seed", "7", "--budget", "256"]));
     assert_eq!(short.code, 0, "{}{}", short.stdout, short.stderr);
@@ -172,7 +178,9 @@ fn run_check_and_score_print_and_record_local_unverified_results() {
     assert_eq!(out.code, 1, "a counterexample exits 1: {}", out.stderr);
     assert!(out.stdout.starts_with("proob run check: local run, unverified"), "{}", out.stdout);
     assert!(
-        out.stdout.contains("counterexample: ") && out.stdout.contains("replay with --seed 9 --budget 256"),
+        out.stdout.contains("counterexample: ")
+            && out.stdout.contains("; replay with proob --repo ")
+            && out.stdout.contains(&format!(" run check {B} --seed 9 --budget 256")),
         "{}",
         out.stdout
     );
@@ -763,7 +771,16 @@ fn run_all_goes_on_after_a_failure_and_names_what_has_no_check() {
         ]
     );
     assert!(out.stdout.contains("           counterexample: "), "{}", out.stdout);
-    assert!(out.stdout.contains("replay with --seed "), "{}", out.stdout);
+    assert!(out.stdout.contains(&format!(" run check {B} --seed ")), "{}", out.stdout);
+
+    // The command names the repository as it was given, as one word of the shell.
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    std::os::unix::fs::symlink(r.repo.root(), elsewhere.path().join("it's here")).expect("symlink");
+    let mut cmd = proob(r.repo.gh_config.path());
+    cmd.env("PATH", std::env::var_os("PATH").expect("PATH")).env("CARGO_TARGET_DIR", r.repo.build.path());
+    let out = run(cmd.current_dir(elsewhere.path()).args(["run", "check", "--all", "--repo", "it's here"]));
+    let command = format!(r"; replay with proob --repo 'it'\''s here' run check {B} --seed ");
+    assert!(out.stdout.contains(&command), "{}{}", out.stdout, out.stderr);
 }
 
 #[test]
@@ -832,6 +849,7 @@ fn run_all_never_passes_when_nothing_ran() {
     let out = run(r.proob().args(["run", "check", "--all"]));
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
     assert!(out.stdout.contains("4 without a check"), "{}", out.stdout);
+    assert!(out.stdout.contains("lists no adapters; `proob doctor` says what to add"), "{}", out.stdout);
 
     std::fs::remove_dir_all(r.repo.root().join("proob/properties")).expect("remove");
     refused(&["check", "--all"], "no check ran: there is no property");

@@ -251,11 +251,89 @@ fn init_without_an_adapter_says_so_and_keeps_existing_files() {
     let out = run(repo.proob().arg("init"));
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.contains("detected adapters: none"), "{}", out.stdout);
-    assert!(out.stdout.contains("proob init --project go:<dir>") && !out.stdout.contains("go get"), "{}", out.stdout);
+    for named in [
+        "Cargo.toml (Rust)",
+        "pyproject.toml, setup.py or requirements.txt (Python)",
+        "go.mod or go.work (Go)",
+        "`proob init --project rust:<dir>`",
+        "`proob init --project python:<dir>`",
+        "`proob init --project go:<dir>`",
+    ] {
+        assert!(out.stdout.contains(named), "{named}: {}", out.stdout);
+    }
+    assert!(!out.stdout.contains("go get"), "{}", out.stdout);
     assert!(repo.read("proob/config.toml").starts_with("# mine"), "an existing config is the team's");
     assert_eq!(repo.read(".gitignore"), "target/\nproob/.cache/\n");
     let gate = repo.read(".github/workflows/proob-gate.yml");
     assert!(gate.contains("No adapter detected"), "{gate}");
+}
+
+/// A first `init` before there was a project, then the marker file: the second
+/// one and `doctor` say what to add, and what they print is all it takes.
+#[test]
+fn a_project_that_comes_after_init_gets_its_block_and_steps_printed() {
+    const BLOCK: &str =
+        "[[adapters]]\nroot = \".\"\nlanguage = \"python\"\nrunner = \"pytest\"\nmutation_tool = \"mutmut\"\n";
+    let repo = TempRepo::new();
+    repo.write("split.py", "");
+    repo.write("package.json", "{}");
+    let init = |args: &[&str]| run(repo.proob().arg("init").args(args)).stdout;
+    let doctor = || run(repo.proob().arg("doctor")).stdout;
+    assert!(doctor().contains("adapters: none in proob/config.toml; run `proob init`\n"), "{}", doctor());
+    assert!(init(&[]).contains("note: there is no Rust, Python or Go project"), "TypeScript has no adapter");
+    assert!(doctor().contains("none in proob/config.toml; there is no Rust, Python or Go project"), "{}", doctor());
+    assert!(!init(&[]).contains("add this"), "there is nothing to add yet");
+
+    std::fs::remove_file(repo.root().join("package.json")).expect("remove");
+    for wf in ["proob/config.toml", ".github/workflows/proob-gate.yml", ".github/workflows/proob-evidence.yml"] {
+        std::fs::remove_file(repo.root().join(wf)).expect("remove");
+    }
+    init(&[]);
+    repo.write("requirements.txt", "hypothesis\n");
+    for args in [&[][..], &["--project", "python:."]] {
+        let out = init(args);
+        assert_eq!(count(&out, &format!("add this adapter block:\n\n{BLOCK}")), 1, "{args:?}: {out}");
+        assert_eq!(count(&out, "add these steps to its execute job, after the checkout step:"), 2, "{args:?}: {out}");
+        assert_eq!(count(&out, "pip install -r requirements.txt && "), 2, "{args:?}: {out}");
+        assert!(!out.contains("note: there is no"), "{args:?}: {out}");
+    }
+    assert!(doctor().contains(BLOCK), "{}", doctor());
+    let json = run(repo.proob().args(["doctor", "--json"])).json();
+    assert!(json["advice"].as_str().expect("advice").contains(BLOCK), "{json}");
+
+    // With the block added, the steps are still missing until they are added too.
+    repo.write("proob/config.toml", &format!("{}\n{BLOCK}", repo.read("proob/config.toml")));
+    let out = init(&[]);
+    assert!(!out.contains("add this adapter block") && !doctor().contains("adapters: none"), "{out}");
+    let marker = "add these steps to its execute job, after the checkout step:\n\n";
+    let steps = out.split(marker).nth(1).expect("steps").split("\n\n").next().expect("steps").to_string();
+    for wf in [".github/workflows/proob-gate.yml", ".github/workflows/proob-evidence.yml"] {
+        repo.write(
+            wf,
+            &repo.read(wf).replacen("      # No adapter detected", &format!("{steps}\n      # No adapter detected"), 1),
+        );
+    }
+    assert!(!init(&[]).contains("exists and was kept"), "{}", init(&[]));
+
+    // Steps the team changed later are the team's.
+    let gate = ".github/workflows/proob-gate.yml";
+    let own = repo.read(gate).replace("-r requirements.txt", "-r dev.txt");
+    repo.write(
+        gate,
+        &own.lines().filter(|l| !l.contains("No adapter detected")).map(|l| format!("{l}\n")).collect::<String>(),
+    );
+    assert!(!init(&[]).contains("exists and was kept"), "{}", init(&[]));
+}
+
+#[test]
+fn init_refuses_a_config_it_cannot_read() {
+    let repo = TempRepo::new();
+    repo.write("go.mod", "module example.com/svc\n");
+    repo.write("proob/config.toml", "schema_version = \n");
+    let out = run(repo.proob().arg("init"));
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(out.stderr.contains("proob/config.toml"), "{}", out.stderr);
+    assert!(!repo.root().join(".github").exists(), "nothing is written");
 }
 
 #[test]
@@ -291,6 +369,8 @@ fn init_sets_up_the_projects_named_below_the_root() {
     assert_eq!(again.code, 0, "{}", again.stderr);
     assert!(again.stdout.contains("add this adapter block:\n\n[[adapters]]\nroot = \"docs\"\n"), "{}", again.stdout);
     assert_eq!(count(&again.stdout, "add this adapter block"), 2, "svc is listed already: {}", again.stdout);
+    let plain = run(repo.proob().arg("init")).stdout;
+    assert!(!plain.contains("note: there is no Rust"), "the config lists projects below the root: {plain}");
     // docs installs what lib does; web has its own requirements, which neither workflow has.
     assert_eq!(count(&again.stdout, "add these steps to its execute job"), 2, "{}", again.stdout);
     assert_eq!(count(&again.stdout, "pip install -r web/requirements.txt && "), 2, "{}", again.stdout);

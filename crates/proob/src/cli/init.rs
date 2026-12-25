@@ -16,7 +16,10 @@
 //! monorepo are is for the caller to say (an agent reads the repository), and
 //! the runner, the mutation tool, and the install then follow from what is at
 //! the named root. A config that already exists is kept; the block it lacks is
-//! printed.
+//! printed, for a project at the root too.
+//!
+//! Without any project the files are written all the same: properties can be
+//! declared and approved in a language proob has no adapter for.
 //!
 //! With `--kani` (a Rust repository only): the Kani adapter block, a pinned,
 //! cached Kani install in both workflows' setup steps, and the build probe,
@@ -218,9 +221,12 @@ pub struct Outcome {
     /// The projects named with `--project`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
-    /// The kept files that lack a named project: each path and the text to add.
+    /// The kept files that lack a project: each path and the text to add.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects_to_add: Vec<(String, String)>,
+    /// No adapter is configured, and no project was found to add one for.
+    #[serde(skip)]
+    pub no_project: bool,
     pub files: Vec<(String, Change)>,
     /// The server `origin` is on when it is not GitHub: no workflow is written.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -396,7 +402,7 @@ pub fn config_text(projects: &[Project], opts: Options) -> String {
         .map(|b| format!("\n{b}"))
         .collect();
     let adapters = if adapters.is_empty() {
-        "\n# No adapter detected (Cargo.toml, pyproject.toml, setup.py, requirements.txt, go.mod, go.work\n# at the repository root). For a project in a subdirectory, `proob init --project python:<dir>`\n# (or rust:<dir>, go:<dir>) prints its block. Properties render Not checked (no adapter) until\n# one is listed here.\n".to_string()
+        "\n# No adapter detected (Cargo.toml, pyproject.toml, setup.py, requirements.txt, go.mod, go.work\n# at the repository root). Once one of them is there, `proob init` prints the block to put here.\n# For a project in a subdirectory, `proob init --project python:<dir>` (or rust:<dir>, go:<dir>)\n# prints it. Properties render Not checked (no adapter) until\n# one is listed here.\n".to_string()
     } else {
         adapters
     };
@@ -569,10 +575,13 @@ pub fn tla_steps() -> Vec<String> {
     ]
 }
 
+/// Stands in a workflow written before there was a project.
+const NO_SETUP: &str = "      # No adapter detected: nothing to set up until proob/config.toml lists one.";
+
 fn all_setup_steps(projects: &[Project], opts: Options) -> String {
     let tla = opts.tla.then(tla_steps).into_iter().flatten();
     let lines: Vec<String> = if projects.is_empty() && !opts.tla {
-        vec!["      # No adapter detected: nothing to set up until proob/config.toml lists one.".into()]
+        vec![NO_SETUP.into()]
     } else {
         projects
             .iter()
@@ -704,7 +713,7 @@ pub fn run(ws: &Workspace, default_branch: &str, opts: Options, named: &[Project
         None => Vec::new(),
     };
     let tla = if opts.tla { Some(TlaOutcome { to_add: tla_to_add(ws)? }) } else { None };
-    let projects_to_add = projects_to_add(ws, named)?;
+    let projects_to_add = projects_to_add(ws, &projects, named)?;
     let other_server = other_server(ws)?;
     let workflow = |path: &str, template: &str| match (&other_server, ws.read_optional(path)?) {
         (Some(_), None) => Ok(Change::Skipped),
@@ -721,10 +730,13 @@ pub fn run(ws: &Workspace, default_branch: &str, opts: Options, named: &[Project
         Some(_) => Some(KaniOutcome { probe: probe(ws)?, to_add, min_proob_version: KANI_READER_VERSION.to_string() }),
         None => None,
     };
+    // Read after writing: a new config lists what was found.
+    let no_project = configured(ws)?.is_empty() && !projects_to_add.iter().any(|(path, _)| path == CONFIG);
     Ok(Outcome {
         detected,
         projects: named.to_vec(),
         projects_to_add,
+        no_project,
         files,
         other_server,
         action_pin: format!("{ACTION_PIN} {ACTION_PIN_COMMENT}"),
@@ -734,29 +746,65 @@ pub fn run(ws: &Workspace, default_branch: &str, opts: Options, named: &[Project
     })
 }
 
-/// The adapter block of each named project that the existing config has no
-/// adapter for; none when there is no config yet (it is about to be written
-/// with them).
-pub fn project_blocks(ws: &Workspace, named: &[Project]) -> Result<Vec<String>, CliError> {
+/// The adapters of the existing config; none without one.
+fn configured(ws: &Workspace) -> Result<Vec<config::Adapter>, CliError> {
     let Some(text) = ws.read_optional(CONFIG)? else { return Ok(Vec::new()) };
-    let listed = config::parse_config(&text).map(|c| c.adapters).unwrap_or_default();
-    let named = with_named(&[], named);
-    Ok(named.iter().filter(|p| !listed.iter().any(|a| p.is_adapter(a))).map(adapter_block).collect())
+    config::parse_config(&text).map(|c| c.adapters).map_err(|e| CliError::invalid(CONFIG, e))
 }
 
-/// The existing files that lack a named project, each with the exact text to
-/// add: its adapter block to a config without that adapter, its setup steps
-/// to a workflow without them.
-fn projects_to_add(ws: &Workspace, named: &[Project]) -> Result<Vec<(String, String)>, CliError> {
-    let steps: Vec<String> = with_named(&[], named).iter().map(|p| setup_steps(p).join("\n")).collect();
-    let mut out: Vec<(String, String)> =
-        project_blocks(ws, named)?.into_iter().map(|b| (CONFIG.to_string(), b)).collect();
+/// The projects an existing config has no adapter for; none when there is no
+/// config yet (it is about to be written with them), and never TypeScript,
+/// which has no adapter to add.
+fn unlisted(ws: &Workspace, projects: &[Project]) -> Result<Vec<Project>, CliError> {
+    if ws.read_optional(CONFIG)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let listed = configured(ws)?;
+    let lacks = |p: &Project| p.detected != Detected::TypeScript && !listed.iter().any(|a| p.is_adapter(a));
+    Ok(with_named(&[], projects).into_iter().filter(lacks).collect())
+}
+
+/// The existing files that lack a project, each with the exact text to add:
+/// its adapter block to a config without that adapter, its setup steps to a
+/// workflow without them. The steps of a project the config lists already are
+/// the team's to edit, so they are compared only when the caller names the
+/// project or the workflow was written before there was one.
+fn projects_to_add(ws: &Workspace, projects: &[Project], named: &[Project]) -> Result<Vec<(String, String)>, CliError> {
+    let unlisted = unlisted(ws, projects)?;
+    let mut out: Vec<(String, String)> = unlisted.iter().map(|p| (CONFIG.to_string(), adapter_block(p))).collect();
     for wf in [GATE_WORKFLOW, EVIDENCE_WORKFLOW] {
-        if let Some(text) = ws.read_optional(wf)? {
-            out.extend(steps.iter().filter(|s| !text.contains(s.as_str())).map(|s| (wf.to_string(), format!("{s}\n"))));
-        }
+        let Some(text) = ws.read_optional(wf)? else { continue };
+        let wanted = |p: &&Project| {
+            p.detected != Detected::TypeScript && (unlisted.contains(p) || named.contains(p) || text.contains(NO_SETUP))
+        };
+        let steps = projects.iter().filter(wanted).map(|p| setup_steps(p).join("\n"));
+        out.extend(steps.filter(|s| !text.contains(s.as_str())).map(|s| (wf.to_string(), format!("{s}\n"))));
     }
     Ok(out)
+}
+
+/// What to do when `proob init` finds no project.
+const NO_PROJECT: &str = "there is no Rust, Python or Go project at the repository root, so proob cannot run a check yet. \
+     It looks there for Cargo.toml (Rust), for pyproject.toml, setup.py or requirements.txt (Python), and for go.mod or go.work (Go). \
+     Add the one that is missing and run `proob init` again, or name a project below the root: \
+     `proob init --project rust:<dir>`, `proob init --project python:<dir>` or `proob init --project go:<dir>`. \
+     It then prints what to add to the files that exist";
+
+/// How a config without an adapter gets its first one: what `init` says, for `doctor`.
+pub fn first_adapter(ws: &Workspace) -> Result<String, CliError> {
+    if ws.read_optional(CONFIG)?.is_none() {
+        return Ok("run `proob init`".into());
+    }
+    let projects: Vec<Project> = detect(&ws.root).into_iter().map(Project::at_root).collect();
+    let blocks: Vec<String> = unlisted(ws, &projects)?.iter().map(adapter_block).collect();
+    Ok(if blocks.is_empty() {
+        NO_PROJECT.into()
+    } else {
+        format!(
+            "add this there (`proob init` prints it too, with the steps to add to the workflows):\n\n{}",
+            blocks.join("\n")
+        )
+    })
 }
 
 /// Whether every line of `text` is a line of one of `rendered`: nothing in it
@@ -783,7 +831,7 @@ pub fn add_projects(
     named: &[Project],
     own: &dyn Fn(&str) -> bool,
 ) -> Result<(), CliError> {
-    let blocks = project_blocks(ws, named)?;
+    let blocks: Vec<String> = unlisted(ws, named)?.iter().map(adapter_block).collect();
     let Some(text) = ws.read_optional(CONFIG)?.filter(|_| !blocks.is_empty()) else { return Ok(()) };
     let adapters = config::parse_config(&text).map_err(|e| CliError::invalid(CONFIG, e))?.adapters;
     let listed: Vec<Project> = adapters.iter().filter_map(|a| Project::listed(&ws.root, a)).collect();
@@ -886,8 +934,8 @@ pub fn text(o: &Outcome) -> String {
     for p in &o.projects {
         out.push_str(&format!("named project: {} at {}\n", word(&p.detected), p.root));
     }
-    if o.detected.is_empty() && o.projects.is_empty() {
-        out.push_str("note: there is no Rust, Python or Go project at the repository root; for one below it, run `proob init --project go:<dir>` (or rust:<dir>, python:<dir>)\n");
+    if o.no_project {
+        out.push_str(&format!("note: {NO_PROJECT}\n"));
     }
     for (path, change) in &o.files {
         let word = match change {
@@ -900,7 +948,11 @@ pub fn text(o: &Outcome) -> String {
         out.push_str(&format!("{word:>14}  {path}\n"));
     }
     for (path, text) in &o.projects_to_add {
-        let what = if path == CONFIG { "this adapter block" } else { "these steps to its execute job" };
+        let what = if path == CONFIG {
+            "this adapter block"
+        } else {
+            "these steps to its execute job, after the checkout step"
+        };
         out.push_str(&format!("project: {path} exists and was kept; add {what}:\n\n{text}\n"));
     }
     if o.files.iter().any(|(path, change)| path == SETTINGS && *change != Change::Unchanged) {

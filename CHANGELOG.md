@@ -63,9 +63,22 @@ version as a comment.
 - Run below the root of a repository, proob names the directory that has
   `proob/`, or the root to run `proob init` in, instead of offering a second
   setup where you are.
+- A result ends with the whole command that replays it, such as
+  `replay with proob run check <id> --seed 7 --budget 256`, with `--shadow` or
+  `--repo` when you gave them. Before, it named only the arguments.
+- When `proob init` finds no project, it names the files it looks for in each
+  language and how to name a project below the root. It still writes its files.
+  `proob doctor` says the same instead of "run `proob init`", and `--json` has
+  it as `advice`.
 
 ### Fixed
 
+- **`proob init` says what a kept file lacks for a project at the root.** When
+  `Cargo.toml`, `requirements.txt` or `go.mod` came after the first
+  `proob init`, a second one kept the config and printed nothing to add. It now
+  prints the adapter block and the workflow steps, as for `--project`, and
+  `proob doctor` prints the block. A config that proob cannot read is now an
+  error of `proob init`.
 - **A commented-out test no longer hands its label to the next test.** With
   the label left above it, `proob` ran the next test and reported that result
   for the rule. In every language, a label is now refused when a comment

@@ -208,14 +208,14 @@ fn no_adapter(t: &Task<'_>) -> Skipped {
 /// One task through `run::perform`, recorded; a run the CLI could not even
 /// start is a skip with its reason, never a failure of the job.
 fn attempt(ws: &Workspace, config: &Config, d: &Discovered, t: &Task<'_>) -> Result<Attempt, Skipped> {
-    let opts = Options { cases: t.cases, seed: None, record: true, json: false };
+    let opts = Options { proob: "proob", cases: t.cases, seed: None, record: true, json: false };
     let id = t.property.file.id.clone();
     match perform(ws, config, d, t.property, t.what, opts) {
         Ok(out) => {
             println!(
                 "proob execute: {} {id}: {}{}",
                 what_name(t.what),
-                outcome_text(&out.record.outcome, out.record.replay.as_ref(), out.passed.as_deref()),
+                outcome_text(&out.record.outcome, out.replay.as_deref(), out.passed.as_deref()),
                 out.cases.as_ref().map_or(String::new(), |c| format!("; {c}"))
             );
             Ok(Attempt { id, what: attempted(t.what), outcome: outcome_name(&out) })

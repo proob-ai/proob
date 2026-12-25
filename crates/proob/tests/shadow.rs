@@ -465,6 +465,8 @@ fn the_report_shows_each_result_the_replay_and_how_to_make_it_real() {
     w.declare_in_shadow();
     let fails = run(with_python(w.proob()).args(["--shadow", "run", "check", FAILING, "--seed", "3"]));
     assert_eq!(fails.code, 1, "{}{}", fails.stdout, fails.stderr);
+    let replay = format!(" --shadow run check {FAILING} --seed 3 --budget 256");
+    assert!(fails.stdout.contains("; replay with proob --repo ") && fails.stdout.contains(&replay), "{}", fails.stdout);
     let before = w.footprint();
     let out = run(w.proob().args(["shadow", "report"]));
     assert_untouched(&w, &before, "report");

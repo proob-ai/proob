@@ -94,7 +94,7 @@ pub fn run(
     config: &Config,
     properties: &[LoadedProperty],
     kinds: &[KindArg],
-    opts: Options,
+    opts: Options<'_>,
 ) -> Result<Exit, CliError> {
     // One label proob cannot read hides which checks exist, so nothing runs.
     let discovered = discover(ws, config).map_err(|e| CliError::failed(format!("no check ran: {e}")))?;
@@ -133,7 +133,7 @@ fn is_chosen(p: &LoadedProperty, d: Option<&Discovered>, kinds: &[KindArg]) -> b
     kinds.is_empty() || kinds.iter().any(|k| k.is(named) || bound.is_some_and(|b| k.is(b)))
 }
 
-fn check(ws: &Workspace, config: &Config, d: Option<&Discovered>, p: &LoadedProperty, opts: Options) -> Rule {
+fn check(ws: &Workspace, config: &Config, d: Option<&Discovered>, p: &LoadedProperty, opts: Options<'_>) -> Rule {
     let rule = |result, detail, record| Rule {
         id: p.file.id.clone(),
         title: p.file.title.clone(),
@@ -151,7 +151,7 @@ fn check(ws: &Workspace, config: &Config, d: Option<&Discovered>, p: &LoadedProp
         return rule(Verdict::NoCheck, run::unbound(p, d).to_string(), None);
     }
     match run::perform(ws, config, d, p, What::Check, opts) {
-        // A pass needs no replay arguments.
+        // A pass needs no replay command.
         Ok(out) => rule(verdict(&out), out.passed.clone().unwrap_or_else(|| run::detail(&out)), Some(out.record)),
         Err(e) => rule(Verdict::Errored, e.to_string(), None),
     }
