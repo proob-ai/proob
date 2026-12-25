@@ -191,6 +191,12 @@ The details are in the entries below.
 
 ### Changed
 
+- `/proob:declare` proposes what looks broken first. Up to two of its proposals
+  are now rules the code already seems to break, each with the input and the
+  result it gives. Before, such a rule could fall off the list when five others
+  ranked higher, without being mentioned. Expect more failing checks on the
+  first day; when a document or a test shows the behaviour, the proposal names
+  the place, so you can reject it if it is intended.
 - **A test that tried nothing is not a pass.** A Rust or Go test that calls
   proptest or rapid itself, but ends before any input is generated, passed
   before. An example is a test that returns early because `DB_URL` is not set.

@@ -111,6 +111,18 @@ from `proob/config.toml` (`grep '^proposal_cap' proob/config.toml`; 5 when
 absent). Fewer is fine: propose nothing rather than something the picture
 does not support.
 
+Doubts come before the ranking. A doubt is a rule the picture says the code
+already seems to break: a candidate whose evidence gives an input and a wrong
+result or says it does not hold today, or a law the table calls broken. An
+open question whether a behaviour is intended is a doubt only when the picture
+names an input and what the code gives for it; without them it is a guess.
+Up to 2 doubts take the first places under the cap, those with a named input
+and wrong result before the others; the ranking fills the rest. In
+`rationale`, name the input and what the code gives for it. When a document,
+an example or a test shows that behaviour, propose the doubt all the same and
+name the place in `rationale`: the reviewer decides whether it is intended.
+List every doubt the cap holds back under "Not proposed", with its input.
+
 Also treat every law in the picture's "Interfaces and their laws" table as a
 candidate, and keep at least one interface-law property among the proposals
 whenever that table is not empty: implementations most often keep these laws
