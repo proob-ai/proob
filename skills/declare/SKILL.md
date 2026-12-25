@@ -118,9 +118,11 @@ open question whether a behaviour is intended is a doubt only when the picture
 names an input and what the code gives for it; without them it is a guess.
 Up to 2 doubts take the first places under the cap, those with a named input
 and wrong result before the others; the ranking fills the rest. In
-`rationale`, name the input and what the code gives for it. When a document,
-an example or a test shows that behaviour, propose the doubt all the same and
-name the place in `rationale`: the reviewer decides whether it is intended.
+`rationale`, name the input and what the code gives for it. Before you propose
+a doubt, read the documentation, the examples and the existing tests of the
+function or type it is about, and of the functions that return that type;
+`rationale` names the place that shows the behaviour, or says that none does.
+Propose it either way: the reviewer decides whether it is intended.
 List every doubt the cap holds back under "Not proposed", with its input.
 
 Also treat every law in the picture's "Interfaces and their laws" table as a
