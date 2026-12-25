@@ -17,6 +17,7 @@ use tempfile::TempDir;
 
 const REPOSITORY: &str = "acme/widgets";
 const RUN_ID: u64 = 4242;
+const CONFIG: &str = "proob/config.toml";
 const GATE_WORKFLOW: &str = ".github/workflows/proob-gate.yml";
 const EVIDENCE_WORKFLOW: &str = ".github/workflows/proob-evidence.yml";
 
@@ -54,19 +55,18 @@ impl Actions {
 
     /// A `pull_request` event: PR `number` from `pr` into `main`, the checkout at `head_sha`.
     fn pull_request(number: u64, base_sha: &str, head_sha: &str, run_id: u64) -> Actions {
+        Actions::merged_pull_request(number, base_sha, head_sha, head_sha, run_id)
+    }
+
+    /// As GitHub runs it: the checkout at `sha`, the merge commit of `head_sha`.
+    fn merged_pull_request(number: u64, base_sha: &str, head_sha: &str, sha: &str, run_id: u64) -> Actions {
         let payload = json!({
             "action": "synchronize", "number": number,
             "pull_request": { "number": number, "base": { "ref": "main", "sha": base_sha }, "head": { "ref": "pr", "sha": head_sha } },
             "repository": { "full_name": REPOSITORY, "default_branch": "main" }
         });
-        let mut a = Actions::new(
-            "pull_request",
-            payload,
-            head_sha,
-            &format!("refs/pull/{number}/merge"),
-            run_id,
-            GATE_WORKFLOW,
-        );
+        let mut a =
+            Actions::new("pull_request", payload, sha, &format!("refs/pull/{number}/merge"), run_id, GATE_WORKFLOW);
         a.vars.push(("GITHUB_BASE_REF", "main".to_string()));
         a.vars.push(("GITHUB_HEAD_REF", "pr".to_string()));
         a
@@ -173,6 +173,11 @@ fn pr_with_result(outcome: Value, run_id: u64, head_override: Option<&str>) -> (
     (k, actions)
 }
 
+/// `with_pr` with both affected checks passing.
+fn pr_that_passes() -> (Checked, Actions) {
+    pr_with_result(json!({ "result": "no_counterexample", "budget": 256 }), RUN_ID, None)
+}
+
 // ---------------------------------------------------------------------------
 // check / judge
 // ---------------------------------------------------------------------------
@@ -264,7 +269,7 @@ fn evidence_judge_exits_zero_while_github_is_unreachable() {
 
 #[test]
 fn check_judge_passes_an_unaffected_default_branch_failure_and_counts_it_in_the_headline() {
-    let mut k = with_pr();
+    let (mut k, _) = pr_that_passes();
     // A newer push run on main found a counterexample for B, whose scope this PR does not touch.
     let b = hashes_of(&k.c.repo, &k.c.fixture, PROP_B);
     let blob = k.c.repo.blob("main", EVIDENCE_WORKFLOW);
@@ -286,17 +291,11 @@ fn check_judge_passes_an_unaffected_default_branch_failure_and_counts_it_in_the_
     assert_eq!(report["counts"]["broken"], 2);
     assert!(report["headline"].as_str().expect("headline").contains("2 broken"), "{}", report["headline"]);
     assert_eq!(actions.outputs()["verdict"], "warn", "re-approve and stale evidence warn; nothing blocks");
-    let notes = report["notes"].as_array().expect("notes");
-    assert!(
-        notes.iter().any(|n| n.as_str().expect("note").contains("no raw results under proob/.cache/results")),
-        "{notes:?}"
-    );
 }
 
 #[test]
 fn check_judge_passes_drift_re_approve_and_unbound_after_grace_alone() {
-    let k = with_pr();
-    let actions = Actions::pull_request(8, &k.c.c2, &k.c4, RUN_ID);
+    let (k, actions) = pr_that_passes();
     let out = action(actions.apply(k.c.proob().arg("--json")), "check", "judge");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let rows = rows_by_id(&out.json());
@@ -337,6 +336,7 @@ fn check_judge_is_silent_about_an_unbound_property_within_its_grace_window() {
     // An adapter that found no binding: the property is unbound, not adapterless.
     let fixture = Fixture::new(&scenario.build(), Some(&serde_json::Map::new()));
     let actions = Actions::pull_request(8, &c1, &c2, RUN_ID);
+    write_artifact(&repo, &manifest(RUN_ID, &c2, "check", "pull_request", &[]), "");
     let out =
         action(actions.apply(repo.proob().env("PROOB_FIXTURE_DIR", fixture.path()).arg("--json")), "check", "judge");
     assert_eq!(out.code, 0, "{}", out.stderr);
@@ -412,6 +412,8 @@ fn check_judge_if_merged_now_rows_name_reason_and_remedy_including_an_edited_evi
     }
     k.c.scenario.blob(&c3, EVIDENCE_WORKFLOW, Some(&k.c.repo.blob(&c3, EVIDENCE_WORKFLOW)));
     k.c.fixture.write_scenario(&k.c.scenario.build());
+    let results = k.results(json!({ "result": "no_counterexample", "budget": 256 }));
+    write_artifact(&k.c.repo, &manifest(RUN_ID, &c5, "check", "pull_request", &[]), &results);
     let actions = Actions::pull_request(8, &k.c.c2, &c5, RUN_ID);
     let out = action(actions.apply(&mut k.c.proob()), "check", "judge");
     assert_eq!(out.code, 0, "{}", out.stderr);
@@ -430,46 +432,368 @@ fn check_judge_if_merged_now_rows_name_reason_and_remedy_including_an_edited_evi
     assert_eq!(report["governance"]["evidence_workflow"]["state"], "approved", "main's workflow stays approved");
 }
 
+/// A judge that has no results of its own run cannot say pass, whatever the
+/// change affects: it ends red and says what happened and what to do.
 #[test]
-fn check_judge_rejects_a_results_artifact_from_another_run() {
-    // Another run id.
-    let (k, actions) = pr_with_result(json!({ "result": "counterexample", "witness": "f(0)" }), 999, None);
-    let out = action(actions.apply(&mut k.c.proob()), "check", "judge");
-    assert_eq!(out.code, 0, "the foreign counterexample never reaches derive: {}", out.stderr);
-    assert!(out.stdout.contains("raw results from another run were ignored"), "{}", out.stdout);
-    assert!(
-        out.stdout.contains(&format!("| A holds `{PROP_A}` | Not checked (warn) | _evidence stale_ | not run |")),
-        "{}",
-        out.stdout
-    );
-    // The right run id but another commit.
+fn check_judge_fails_without_this_runs_own_results() {
+    let passed = json!({ "result": "no_counterexample", "budget": 256 });
     let other = "a".repeat(40);
-    let (k, actions) = pr_with_result(json!({ "result": "counterexample", "witness": "f(0)" }), RUN_ID, Some(&other));
-    let report = action(actions.apply(k.c.proob().arg("--json")), "check", "judge").json();
-    assert_eq!(rows_by_id(&report)[PROP_A]["this_pr"], "not run");
-    assert!(
-        report["notes"].as_array().expect("notes").iter().any(|n| n.as_str().expect("note").contains("another run")),
-        "{}",
-        report["notes"]
-    );
+    // Another run's results, and this run's id over another commit.
+    for (run_id, head) in [(999, None), (RUN_ID, Some(other.as_str()))] {
+        let (k, actions) = pr_with_result(passed.clone(), run_id, head);
+        let out = action(actions.apply(&mut k.c.proob()), "check", "judge");
+        assert_eq!(out.code, 2, "{}", out.stdout);
+        assert!(out.stderr.contains("raw results from another run were ignored"), "{}", out.stderr);
+        assert!(out.stderr.contains("re-run all jobs"), "{}", out.stderr);
+    }
     // Results without a manifest are not this run's either.
+    let (k, actions) = pr_that_passes();
+    k.c.repo.remove("proob/.cache/results/manifest.json");
+    let out = action(actions.apply(&mut k.c.proob()), "check", "judge");
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(out.stderr.contains("without a manifest.json"), "{}", out.stderr);
+    // No artifact at all, also when the change affects nothing.
+    std::fs::remove_dir_all(results_dir(&k.c.repo)).expect("clear");
+    let docs = Actions::pull_request(8, &k.c4, &k.c4, RUN_ID);
+    for actions in [actions, docs] {
+        let out = action(actions.apply(&mut k.c.proob()), "check", "judge");
+        assert_eq!(out.code, 2, "{}", out.stdout);
+        assert!(out.stderr.contains("the execute job left no results"), "{}", out.stderr);
+        assert!(out.stderr.contains("re-run all jobs"), "{}", out.stderr);
+    }
+}
+
+/// The execute job ran and left nothing for a bound check it should have run.
+#[test]
+fn an_affected_check_that_left_no_result_blocks() {
     let k = with_pr();
-    k.c.repo.write(
-        "proob/.cache/results/results.jsonl",
-        &k.results(json!({ "result": "counterexample", "witness": "f(0)" })),
-    );
+    let mut m = manifest(RUN_ID, &k.c4, "check", "pull_request", &[]);
+    m["skipped"] = json!([{ "id": PROP_A, "what": "check", "reason": "kind = proof but the bound check is a test" }]);
+    write_artifact(&k.c.repo, &m, "");
     let actions = Actions::pull_request(8, &k.c.c2, &k.c4, RUN_ID);
-    let report = action(actions.apply(k.c.proob().arg("--json")), "check", "judge").json();
-    assert_eq!(rows_by_id(&report)[PROP_A]["this_pr"], "not run");
-    assert!(
-        report["notes"]
-            .as_array()
-            .expect("notes")
-            .iter()
-            .any(|n| n.as_str().expect("note").contains("without a manifest.json")),
-        "{}",
-        report["notes"]
+    let out = action(actions.apply(k.c.proob().arg("--json")), "check", "judge");
+    assert_eq!(out.code, 1, "{}\n{}", out.stdout, out.stderr);
+    let report = out.json();
+    let rows = rows_by_id(&report);
+    for id in [PROP_A, PROP_J] {
+        assert_eq!(rows[id]["affected"], true);
+        assert_eq!(rows[id]["verdict"]["why"]["kind"], "runner_errored", "{}", rows[id]);
+        assert_eq!(rows[id]["outcome"], "block");
+        assert_eq!(rows[id]["this_pr"], "not run");
+    }
+    // No check to run is not a missing result: C binds none and is long past its grace window.
+    assert_eq!(rows[PROP_C]["verdict"]["reason"], "no_check");
+    assert_eq!(rows[PROP_C]["outcome"], "warn");
+    // Nor is a check this change does not affect.
+    assert_eq!(rows[PROP_B]["affected"], false);
+    assert_ne!(rows[PROP_B]["outcome"], "block");
+    let notes = report["notes"].to_string();
+    assert!(notes.contains("2 affected checks left no result") && notes.contains("A holds"), "{notes}");
+    assert!(notes.contains("kind = proof but the bound check is a test"), "the reason is passed on: {notes}");
+}
+
+/// A pass says nothing about this pull request when the check ran on other
+/// contents, say after a setup step that regenerates a tracked file. Line
+/// endings are not contents.
+#[test]
+fn a_pass_recorded_for_other_contents_blocks() {
+    let ran_with = |path: &str, change: fn(&str) -> String| {
+        let (k, actions) = pr_that_passes();
+        let committed = k.c.repo.read(path);
+        k.c.repo.write(path, &change(&committed));
+        let lines = k.results(json!({ "result": "no_counterexample", "budget": 256 }));
+        k.c.repo.write(path, &committed);
+        k.c.repo.write("proob/.cache/results/results.jsonl", &lines);
+        action(actions.apply(k.c.proob().arg("--json")), "check", "judge")
+    };
+    // J has src/lib.rs in its scope as well; tests/prop_a.rs is A's check alone.
+    for (path, blocked) in [("src/lib.rs", vec![PROP_A, PROP_J]), ("tests/prop_a.rs", vec![PROP_A])] {
+        let out = ran_with(path, |text| format!("{text}// generated\n"));
+        assert_eq!(out.code, 1, "{path}: {}\n{}", out.stdout, out.stderr);
+        let report = out.json();
+        let rows = rows_by_id(&report);
+        for (id, row) in &rows {
+            assert_eq!(row["outcome"] == "block", blocked.contains(&id.as_str()), "{path}: {row}");
+        }
+        assert_eq!(rows[PROP_A]["verdict"]["why"]["kind"], "runner_errored", "{}", rows[PROP_A]);
+        let notes = report["notes"].to_string();
+        for part in ["passed on other file contents", "A holds", "regenerates a tracked file", "Git LFS", "git-crypt"] {
+            assert!(notes.contains(part), "{path}: {part}: {notes}");
+        }
+        assert!(!notes.contains("left no result"), "{notes}");
+    }
+    for path in ["src/lib.rs", "tests/prop_a.rs"] {
+        let out = ran_with(path, |text| text.replace('\n', "\r\n"));
+        assert_eq!(out.code, 0, "{path}: {}\n{}", out.stdout, out.stderr);
+    }
+}
+
+/// Who may lack a result, or bring a pass for other contents: a rule nobody
+/// approved yet, and one whose approved waiver is in force. Neither could block
+/// with a failing result.
+#[test]
+fn a_missing_result_does_not_block_a_draft_or_a_waived_rule() {
+    let repo = TempRepo::new();
+    let waiver = "\n[waiver]\nuntil = 2026-12-31\nissue = \"#12\"\nreason = \"known gap\"\n";
+    let toml = |id, title| property_toml(id, title, &["src/lib.rs"], "test");
+    repo.write("src/lib.rs", "pub fn f() {}\n");
+    repo.write("tests/g.rs", "// the check of G\n");
+    repo.write("proob/config.toml", CONFIG_TOML);
+    repo.write(&property_path(PROP_G), &format!("{}{waiver}", toml(PROP_G, "G is waived")));
+    let c1 = repo.commit("introduce proob (PR #7)", NOW - 20 * DAY);
+    repo.branch("pr");
+    repo.write("src/lib.rs", "pub fn f() -> u8 { 1 }\n");
+    repo.write("tests/h.rs", "// the check of H\n");
+    repo.write(&property_path(PROP_H), &toml(PROP_H, "H is a draft"));
+    let c2 = repo.commit("touch lib, draft H", NOW - DAY);
+    let g = property_path(PROP_G);
+    let governed = ["proob/config.toml", g.as_str(), "tests/g.rs"];
+    let mut scenario = ScenarioBuilder::new();
+    scenario
+        .governance(true, true, true, true)
+        .issue(12, true)
+        .merged_pr(7, ALICE, &c1, &governed)
+        .review(7, 701, BOB, "APPROVED", &c1)
+        .open_pr(8, ALICE, &c2)
+        .pr_commit(8, ALICE, &c2, &["src/lib.rs", &property_path(PROP_H)], &[&c1]);
+    for path in governed {
+        scenario.blob(&c1, path, Some(&repo.blob(&c1, path)));
+    }
+    let bindings = json!({ PROP_G: { "files": ["tests/g.rs"] }, PROP_H: { "files": ["tests/h.rs"] } });
+    let fixture = Fixture::new(&scenario.build(), bindings.as_object());
+    let elsewhere = Hashes { content: "a".repeat(64), binding: "a".repeat(64), scope: "a".repeat(64) };
+    let passed = json!({ "result": "no_counterexample", "budget": 256 });
+    let stale = [PROP_G, PROP_H].map(|id| result_line(id, "check", &elsewhere, passed.clone())).join("\n");
+    for lines in ["", stale.as_str()] {
+        write_artifact(&repo, &manifest(RUN_ID, &c2, "check", "pull_request", &[]), lines);
+        let actions = Actions::pull_request(8, &c1, &c2, RUN_ID);
+        let mut cmd = repo.proob();
+        let out = action(actions.apply(cmd.env("PROOB_FIXTURE_DIR", fixture.path()).arg("--json")), "check", "judge");
+        assert_eq!(out.code, 0, "{}\n{}", out.stdout, out.stderr);
+        let rows = rows_by_id(&out.json());
+        assert_eq!(rows[PROP_G]["verdict"]["word"], "waived", "{}", rows[PROP_G]);
+        assert_eq!(rows[PROP_H]["verdict"]["word"], "proposed", "{}", rows[PROP_H]);
+        assert!(rows.values().all(|r| r["affected"] == true));
+    }
+}
+
+/// Rule J in PR #8, which touches the scoped file. `toml` is the rule, approved
+/// on main or new in the pull request; its check left `outcome` as a `kind`.
+fn judge_rule_j(toml: &str, approved: bool, kind: &str, outcome: Value) -> (i32, Value) {
+    let (repo, path) = (TempRepo::new(), property_path(PROP_J));
+    repo.write("src/lib.rs", "pub fn f() {}\n");
+    repo.write("tests/j.rs", "// the check of J\n");
+    repo.write(CONFIG, CONFIG_TOML);
+    if approved {
+        repo.write(&path, toml);
+    }
+    let c1 = repo.commit("introduce proob (PR #7)", NOW - 20 * DAY);
+    repo.branch("pr");
+    repo.write(&path, toml);
+    repo.write("src/lib.rs", "pub fn f() -> u8 { 1 }\n");
+    let c2 = repo.commit("touch lib", NOW - DAY);
+    let governed = [CONFIG, "tests/j.rs", path.as_str()];
+    let governed = &governed[..if approved { 3 } else { 2 }];
+    let mut scenario = ScenarioBuilder::new();
+    scenario
+        .governance(true, true, true, true)
+        .issue(12, true)
+        .merged_pr(7, ALICE, &c1, governed)
+        .review(7, 701, BOB, "APPROVED", &c1)
+        .open_pr(8, ALICE, &c2)
+        .pr_commit(8, ALICE, &c2, &["src/lib.rs"], &[&c1]);
+    for path in governed {
+        scenario.blob(&c1, path, Some(&repo.blob(&c1, path)));
+    }
+    let fixture = Fixture::new(&scenario.build(), json!({ PROP_J: { "files": ["tests/j.rs"] } }).as_object());
+    let line = result_line(PROP_J, kind, &hashes_of(&repo, &fixture, PROP_J), outcome);
+    write_artifact(&repo, &manifest(RUN_ID, &c2, "check", "pull_request", &[]), &line);
+    let actions = Actions::pull_request(8, &c1, &c2, RUN_ID);
+    let mut cmd = repo.proob();
+    let out = action(actions.apply(cmd.env("PROOB_FIXTURE_DIR", fixture.path()).arg("--json")), "check", "judge");
+    (out.code, out.json())
+}
+
+/// A rule that names no kind is read as a test, so the result of its proof or
+/// model says nothing about it, be it a pass or a failure.
+#[test]
+fn a_result_of_another_kind_than_the_rule_blocks() {
+    let rule =
+        |kind: &str| property_toml(PROP_J, "J is proved", &["src/lib.rs"], "test").replace("kind = \"test\"\n", kind);
+    let waiver = "\n[waiver]\nuntil = 2026-12-31\nissue = \"#12\"\nreason = \"known gap\"\n";
+    let cases = [
+        ("proof", json!({ "result": "verified", "rlimit": 10 }), 0),
+        ("proof", json!({ "result": "proof_failed", "diagnostics": "x" }), 1),
+        ("proof", json!({ "result": "errored", "reason": "x" }), 1),
+        ("model", json!({ "result": "no_violation" }), 0),
+    ];
+    for (kind, outcome, named) in cases {
+        let line = format!("kind = \"{kind}\"");
+        let (code, report) = judge_rule_j(&rule(""), true, kind, outcome.clone());
+        assert_eq!((code, &report["properties"][0]["outcome"]), (1, &json!("block")), "{outcome}: {report:#}");
+        let notes = report["notes"].to_string().replace("\\\"", "\"");
+        for part in ["J is proved", &property_path(PROP_J), &line, "new approval", "in a pull request of its own"] {
+            assert!(notes.contains(part), "{outcome}: {part}: {notes}");
+        }
+        assert!(!notes.contains("other file contents"), "{notes}");
+        // With the line, the result counts for what it is.
+        let (code, report) = judge_rule_j(&rule(&format!("{line}\n")), true, kind, outcome.clone());
+        assert_eq!(code, named, "{outcome}: {report:#}");
+        assert!(!report["notes"].to_string().contains("new approval"), "{report:#}");
+        // A draft and a waiver in force stand as they do beside a failing check.
+        for (toml, approved, word) in [(rule(""), false, "proposed"), (rule("") + waiver, true, "waived")] {
+            let (code, report) = judge_rule_j(&toml, approved, kind, outcome.clone());
+            assert_eq!((code, &report["properties"][0]["verdict"]["word"]), (0, &json!(word)), "{outcome}: {report:#}");
+        }
+    }
+}
+
+/// Everything in `repo` approved in PR #7, then `change` in PR #8: both gate
+/// jobs with the real tools. `None` when `tool` is not on this machine, which
+/// is a failure where `require` is set.
+fn real_gate(repo: TempRepo, change: impl Fn(&TempRepo), tool: &str, require: &str) -> Option<(i32, Value)> {
+    repo.write(GATE_WORKFLOW, GATE_YML);
+    repo.write(EVIDENCE_WORKFLOW, EVIDENCE_YML);
+    let c1 = repo.commit("introduce proob (PR #7)", NOW - 9 * DAY);
+    let tracked = repo.git(&["ls-files"]);
+    let files: Vec<&str> = tracked.lines().collect();
+    let mut scenario = ScenarioBuilder::new();
+    scenario.governance(true, true, true, true).merged_pr(7, ALICE, &c1, &files).review(7, 701, BOB, "APPROVED", &c1);
+    for path in &files {
+        scenario.blob(&c1, path, Some(&repo.blob(&c1, path)));
+    }
+    repo.branch("pr");
+    change(&repo);
+    let head = repo.commit("the change", NOW - DAY);
+    let changed = repo.git(&["diff", "--name-only", &c1, &head]);
+    scenario.open_pr(8, ALICE, &head).pr_commit(8, ALICE, &head, &changed.lines().collect::<Vec<_>>(), &[&c1]);
+    let r = RustRepo { repo, fixture: Fixture::new(&scenario.build(), None) };
+    let pr = Actions::pull_request(8, &c1, &head, 102);
+    let mut cmd = r.proob_with_tools();
+    if let Some(jar) = std::env::var_os("PROOB_TLA2TOOLS") {
+        cmd.env("PROOB_TLA2TOOLS", jar);
+    }
+    let exec = action(pr.apply(&mut cmd), "check", "execute");
+    assert_eq!(exec.code, 0, "{}\n{}", exec.stdout, exec.stderr);
+    // A change that affects no rule leaves no results file.
+    let ran = results_dir(&r.repo).join("results.jsonl").is_file();
+    for result in if ran { r.results() } else { Vec::new() } {
+        let reason = result["outcome"]["reason"].as_str().unwrap_or_default();
+        if reason.contains(&format!("{tool} was not found")) {
+            assert!(std::env::var_os(require).is_none(), "{require} is set but {reason}");
+            eprintln!("skipped: {reason}");
+            return None;
+        }
+    }
+    let judge = action(pr.apply(r.proob().arg("--json")), "check", "judge");
+    Some((judge.code, judge.json()))
+}
+
+const KIND_LINE: &str = "kind = \"proof\"\n";
+
+/// The Kani fixture with rule KB alone, the harness in a file apart from the code.
+fn kani_repo(kind: &str) -> TempRepo {
+    const KB: &str = "01K8V5NQ4A0F3R7Y2M9D6P1XKB";
+    let repo = TempRepo::new();
+    copy_tree(&fixture_dir().join("../kani-crate"), repo.root());
+    std::fs::remove_dir_all(repo.root().join("tests")).expect("only the harness");
+    let rule = repo.read(&property_path(KB)).replace(KIND_LINE, kind).replace("src/lib.rs", "src/clamp.rs");
+    std::fs::remove_dir_all(repo.root().join("proob/properties")).expect("only one rule");
+    repo.write(&property_path(KB), &rule);
+    let kani = "[[adapters]]\nroot = \".\"\nlanguage = \"kani\"\nrunner = \"kani\"\nmutation_tool = \"cargo-mutants\"\n\n[policy]";
+    edit(&repo, CONFIG, "[policy]", kani);
+    repo.write("src/lib.rs", "pub mod clamp;\n#[cfg(kani)]\nmod proofs;\n");
+    repo.write(
+        "src/clamp.rs",
+        "pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {\n    if x < lo { lo } else if x > hi { hi.max(lo) } else { x }\n}\n",
     );
+    repo.write(
+        "src/proofs.rs",
+        &format!(
+            "// proob:{KB}\n#[kani::proof]\nfn clamp_stays_within_bounds() {{\n    let (x, lo, hi) = (kani::any(), kani::any(), kani::any());\n    kani::assume(lo <= hi);\n    let y = crate::clamp::clamp(x, lo, hi);\n    assert!(lo <= y && y <= hi);\n}}\n"
+        ),
+    );
+    repo
+}
+
+/// Broken code and a real failed proof. The way out, adding the line in a pull
+/// request of its own, passes.
+#[test]
+fn real_kani_a_failed_proof_blocks_also_when_the_rule_names_no_kind() {
+    let break_clamp = |r: &TempRepo| edit(r, "src/clamp.rs", "hi.max(lo)", "x");
+    let gate =
+        |kind, change: &dyn Fn(&TempRepo)| real_gate(kani_repo(kind), change, "Kani toolchain", "PROOB_REQUIRE_KANI");
+    let Some((code, report)) = gate(KIND_LINE, &break_clamp) else { return };
+    let row = &report["properties"][0];
+    assert_eq!((code, &row["reason"]), (1, &json!("proof failed on this PR")), "{report:#}");
+    let (code, report) = gate("", &break_clamp).expect("Kani is here");
+    assert_eq!((code, &report["properties"][0]["this_pr"]), (1, &json!("proof failed")), "{report:#}");
+    assert!(report["notes"].to_string().contains("kind = \\\"proof\\\""), "{report:#}");
+    let add_the_line = |r: &TempRepo| {
+        let rule = r.git(&["ls-files", "proob/properties"]).trim().to_string();
+        r.write(&rule, &format!("{KIND_LINE}{}", r.read(&rule)));
+    };
+    let (code, report) = gate("", &add_the_line).expect("Kani is here");
+    assert_eq!(code, 0, "{report:#}");
+}
+
+/// A real model that holds (TA) and one that does not (TB), for rules that name no kind.
+#[test]
+fn real_tlc_a_result_blocks_when_the_rule_names_no_kind() {
+    for (id, kind, code) in [
+        ("01K8V5NQ4A0F3R7Y2M9D6P1XTA", "kind = \"model\"\n", 0),
+        ("01K8V5NQ4A0F3R7Y2M9D6P1XTA", "", 1),
+        ("01K8V5NQ4A0F3R7Y2M9D6P1XTB", "", 1),
+    ] {
+        let repo = TempRepo::new();
+        copy_tree(&fixture_dir().join("../tla-spec"), repo.root());
+        for other in ["TA", "TB", "TC"].map(|t| format!("01K8V5NQ4A0F3R7Y2M9D6P1X{t}")).iter().filter(|o| *o != id) {
+            edit(&repo, "Mutex.tla", &format!("\\* proob:{other}\n"), "\n");
+        }
+        repo.write("src/lock.rs", "pub fn acquire() {}\n");
+        repo.write(CONFIG, &std::fs::read_to_string(fixture_dir().join("proob/config.toml")).expect("config"));
+        for (rust, tla) in
+            [("\"rust\"", "\"tla\""), ("\"nextest\"", "\"tlc\""), ("\"cargo-mutants\"", "\"spec-mutants\"")]
+        {
+            edit(&repo, CONFIG, rust, tla);
+        }
+        let rule = property_toml(id, "The lock", &["src/lock.rs"], "model").replace("kind = \"model\"\n", kind);
+        repo.write(&property_path(id), &rule);
+        let change = |r: &TempRepo| append(r, "src/lock.rs", "// a comment\n");
+        let Some(gate) = real_gate(repo, change, "TLC", "PROOB_REQUIRE_TLC") else { return };
+        assert_eq!(gate.0, code, "{id} {kind:?}: {:#}", gate.1);
+        assert_eq!(gate.1["notes"].to_string().contains("kind = \\\"model\\\""), code == 1, "{:#}", gate.1);
+    }
+}
+
+/// A precaution: whatever commit the event names, the base is the one GitHub's
+/// merge commit was made on. Here the event is older than proob on main.
+#[test]
+fn the_base_is_the_merge_commits_first_parent_in_both_jobs() {
+    let repo = TempRepo::new();
+    repo.write("src/lib.rs", "pub fn f() {}\n");
+    let old = repo.commit("bare", NOW - 5 * DAY);
+    repo.branch("pr");
+    repo.write("README.md", "hi\n");
+    let head = repo.commit("a note", NOW - 4 * DAY);
+    repo.checkout("main");
+    repo.write("proob/config.toml", CONFIG_TOML);
+    repo.write(&property_path(PROP_A), &property_toml(PROP_A, "A", &["src/lib.rs"], "test"));
+    let main = repo.commit("introduce proob", NOW - 3 * DAY);
+    repo.git(&["checkout", "-q", "--detach", "main"]);
+    repo.git(&["-c", "user.name=x", "-c", "user.email=x@x", "merge", "-q", "--no-ff", "-m", "merge", "pr"]);
+    let merge = repo.rev("HEAD");
+    let base_seen = |event_head: &str| {
+        let actions = Actions::merged_pull_request(8, &old, event_head, &merge, RUN_ID);
+        let exec = action(actions.apply(&mut repo.proob()), "check", "execute");
+        assert_eq!(exec.code, 0, "{}", exec.stderr);
+        let m: Value = serde_json::from_str(&repo.read("proob/.cache/results/manifest.json")).expect("manifest");
+        let report = action(actions.apply(repo.proob().arg("--json")), "check", "judge").json();
+        (m["base_sha"].clone(), report["inputs"]["base"].clone(), report["mode"].clone())
+    };
+    assert_eq!(base_seen(&head), (json!(main), json!(main), json!("check")));
+    // A checkout that is not this pull request's merge commit keeps the event's base.
+    assert_eq!(base_seen(&main), (json!(old), json!(old), json!("bootstrap")));
 }
 
 // ---------------------------------------------------------------------------
@@ -504,6 +828,16 @@ fn parity_the_judge_and_the_cli_print_the_same_json_from_the_same_inputs() {
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust-repo").canonicalize().expect("fixture")
+}
+
+fn edit(repo: &TempRepo, path: &str, from: &str, to: &str) {
+    let text = repo.read(path);
+    assert!(text.contains(from), "{path} has no {from}");
+    repo.write(path, &text.replace(from, to));
+}
+
+fn append(repo: &TempRepo, path: &str, text: &str) {
+    repo.write(path, &(repo.read(path) + text));
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -835,8 +1169,8 @@ fn a_helper_broken_outside_the_scope_passes_the_gate_and_the_push_run_reports_it
 
 #[test]
 fn an_execute_job_with_a_token_in_its_environment_fails_with_one_line() {
-    let k = with_pr();
     for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        let k = with_pr();
         let actions = Actions::pull_request(8, &k.c.c2, &k.c4, RUN_ID).var(name, "ghp_notatoken");
         let out = action(actions.apply(&mut k.c.proob()), "check", "execute");
         assert_eq!(out.code, 2, "{name}: {}", out.stdout);
@@ -845,6 +1179,8 @@ fn an_execute_job_with_a_token_in_its_environment_fails_with_one_line() {
         assert!(!out.stderr.contains("notatoken"), "the value is never printed");
         assert!(!results_dir(&k.c.repo).exists(), "nothing ran");
         // The judge takes it.
+        let passed = k.results(json!({ "result": "no_counterexample", "budget": 256 }));
+        write_artifact(&k.c.repo, &manifest(RUN_ID, &k.c4, "check", "pull_request", &[]), &passed);
         let out = action(actions.apply(&mut k.c.proob()), "check", "judge");
         assert_eq!(out.code, 0, "{}", out.stderr);
     }
@@ -946,6 +1282,30 @@ fn count(haystack: &str, needle: &str) -> usize {
     haystack.matches(needle).count()
 }
 
+/// GitHub counts a skipped required check as passed, and keeps a check on the
+/// commit when the pull request is pointed at another base branch. So the
+/// judge always runs, ends red first thing when the execute job did not
+/// succeed, and the workflow runs only for the default branch, again on
+/// `edited`. A run its `branches` filter leaves out stays pending, which blocks.
+#[test]
+fn a_gate_that_could_not_judge_never_looks_like_a_pass() {
+    let own = include_str!("../../../.github/workflows/proob-gate.yml");
+    for (wf, branch) in [(GATE_TEMPLATE, "@@DEFAULT_BRANCH@@"), (own, "master")] {
+        let (_, on) = wf.split_once("\non:\n  pull_request:\n").expect("the pull_request trigger");
+        let on = on.split("\n\n").next().expect("its filters");
+        assert!(on.contains("\n    types: [opened, synchronize, reopened, edited]\n"), "{on}");
+        assert!(on.ends_with(&format!("\n    branches: [{branch}]")), "{on}");
+        assert!(!job_block(wf, "execute").contains("\n    if:"), "a job an `if:` skips counts as passed");
+        let judge = job_block(wf, "judge");
+        assert!(judge.contains("\n    needs: execute\n    if: always()\n"), "{judge}");
+        let (_, steps) = judge.split_once("\n    steps:\n").expect("steps");
+        let first = steps.split("\n      - ").next().expect("a first step");
+        assert!(first.contains("if: always() && needs.execute.result != 'success'\n"), "{first}");
+        assert!(first.contains("::error title=proob gate::") && first.contains("re-run all jobs"), "{first}");
+        assert!(first.trim_end().ends_with("exit 1"), "{first}");
+    }
+}
+
 #[test]
 fn the_templates_hold_the_two_job_contract() {
     for (name, wf) in [("gate", GATE_TEMPLATE), ("evidence", EVIDENCE_TEMPLATE)] {
@@ -989,7 +1349,6 @@ fn the_templates_hold_the_two_job_contract() {
             assert!(line.contains("# v"), "{line}");
         }
     }
-    assert!(GATE_TEMPLATE.contains("\non:\n  pull_request:\n"));
     assert!(
         GATE_TEMPLATE.contains("mode: check\n          job: execute\n")
             && GATE_TEMPLATE.contains("mode: check\n          job: judge\n")

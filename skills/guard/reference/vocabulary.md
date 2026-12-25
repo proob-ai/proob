@@ -9,7 +9,7 @@ PR check, the session line, and guard all use the same one.
 | **Checked** | as Holds, but the check is a property-based test (`tested`), strength not yet measured (`strength pending`), or the approval is self-signed (`self-signed`) | none for `tested`, which is not a defect: a test samples inputs and cannot prove; otherwise wait for the scheduled run, or get a second reviewer with write access |
 | **Not checked** | approved, but no check bound, no adapter for the language, evidence pending or stale, the runner errored, or GitHub unreachable | bind a check (`/proob:falsify` or `/proob:verify`), or wait for the next run |
 | **Re-approve** | the statement, check, config, or workflow changed since its last approval; the approver lost write access; or a model spec drifted | review the amendment PR, or re-affirm (guard proposes the PR) |
-| **Broken** | a counterexample, a failed proof, or a runner error on this PR; a scope that matches nothing; or an expired waiver | fix the code, fix the runner, or amend the statement |
+| **Broken** | a counterexample, a failed proof, or a runner error on this PR (a check that left no result is one); a scope that matches nothing; or an expired waiver | fix the code, fix the runner, or amend the statement |
 | **Proposed** | never approved: not yet on the default branch, or merged without an eligible review | review and merge, or reject |
 | **Waived until d** | approved, failing, human-waived with an open tracking issue until date d | track the issue |
 

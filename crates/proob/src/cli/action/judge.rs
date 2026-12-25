@@ -3,8 +3,9 @@
 //! Its inputs are the checkout, git history, GitHub's records (through the
 //! same pipelines `check` and `status` use), and the raw results the execute
 //! job uploaded. Those results count only when their `manifest.json` names
-//! this run (run id and commit); anything else is ignored with a note, so an
-//! artifact from another run, or a hand-made one, can never reach `derive`.
+//! this run (run id and commit), so an artifact from another run, or a
+//! hand-made one, can never reach `derive`. Without its own run's results a
+//! judge cannot say anything, and ends with an error in either mode.
 //! No adapter is called here: discovery is a source scan, and nothing in
 //! this module starts a process other than `git`.
 //!
@@ -122,6 +123,10 @@ fn load_results(root: &Path, env: &ActionEnv) -> Result<Results, CliError> {
     Ok(Results::Accepted(Box::new(Own { manifest, records: own, notes })))
 }
 
+fn skipped_notes(manifest: &Manifest) -> impl Iterator<Item = String> + '_ {
+    manifest.skipped.iter().map(|s| format!("the execute job skipped `{}`: {}", s.id, s.reason))
+}
+
 fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
@@ -146,21 +151,25 @@ fn judge_check(
     results: Results,
 ) -> Result<Exit, CliError> {
     let pr = pull_request(env)?;
+    let unjudged = |what: &str| {
+        CliError::Failed(format!(
+            "{what}; this pull request was not judged. Open the execute job's log, fix what stopped it, then re-run all jobs"
+        ))
+    };
+    let own = match results {
+        Results::Accepted(own) => *own,
+        Results::Missing => return Err(unjudged("the execute job left no results under proob/.cache/results")),
+        Results::Rejected { reason } => return Err(unjudged(&reason)),
+    };
     if !has_declaration(ws) {
         return nothing(common, env, Mode::Check);
     }
     let loaded = load(common)?;
     let base = resolve_base(git, pr)?;
-    let (records, notes) = match results {
-        Results::Accepted(own) => (by_id(own.records)?, own.notes),
-        Results::Missing => (
-            BTreeMap::new(),
-            vec!["no raw results under proob/.cache/results (the execute job uploads them as proob-results); this PR's own checks show as not run".into()],
-        ),
-        Results::Rejected { reason } => (BTreeMap::new(), vec![reason]),
-    };
-    let mut report = check_report(common, &loaded, &base, &env.sha, &records, Some(pr.number))?;
-    report.notes.extend(notes);
+    let records = by_id(own.records)?;
+    let mut report = check_report(common, &loaded, &base, &env.sha, Some(&records), Some(pr.number))?;
+    report.notes.extend(own.notes);
+    report.notes.extend(skipped_notes(&own.manifest));
     let exit = if report.blocks() { Exit::Block } else { Exit::Pass };
     emit(common, env, &report, exit, &[])?;
     Ok(exit)
@@ -256,7 +265,7 @@ fn package(
     let (ok, bad): (Vec<_>, Vec<_>) = records.iter().map(|r| repackage(r, &provenance)).partition(Result::is_ok);
     let records: Vec<EvidenceRecord> = ok.into_iter().filter_map(Result::ok).collect();
     notes.extend(bad.into_iter().filter_map(Result::err).map(|e| format!("record left out: {e}")));
-    notes.extend(manifest.skipped.iter().map(|s| format!("the execute job skipped `{}`: {}", s.id, s.reason)));
+    notes.extend(skipped_notes(manifest));
     notes.extend(manifest.notes.iter().cloned());
     if env.workflow.path != EVIDENCE_WORKFLOW {
         notes.push(format!(

@@ -7,7 +7,7 @@ Inputs: head pr against base main; config from the approved base config; GitHub 
 | A holds `01J9Z3W1V8Q4K7N2M5R8T1X4A1` | Broken **blocks** | _counterexample on this PR_ | counterexample |
 | C has no check `01J9Z3W1V8Q4K7N2M5R8T1X4C3` | Not checked (warn) | _no check bound_ | not run |
 | E was amended `01J9Z3W1V8Q4K7N2M5R8T1X4E5` | Re-approve (warn) | _statement amended_ | not run |
-| J is proved `01J9Z3W1V8Q4K7N2M5R8T1X4J9` | Not checked (warn) | _evidence stale_ | not run |
+| J is proved `01J9Z3W1V8Q4K7N2M5R8T1X4J9` | Not checked (warn) | _evidence stale_ | verified |
 
 **If merged now** (governed files in this change)
 

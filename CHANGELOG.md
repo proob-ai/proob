@@ -54,6 +54,85 @@ version as a comment.
   every adapter now writes them with forward slashes. Hashes made on Linux and
   macOS do not change. Rust checks still do not run on Windows, and the guide's
   limits now say so.
+- The guide no longer advises a merge queue. The gate has no `merge_group`
+  trigger, so a queue that requires it would wait for a check that never comes.
+
+### Security
+
+Earlier versions could show a green or a skipped `proob gate`, and so let a
+pull request merge, in each case below.
+
+**Edit your gate workflow.** The first and third fixes are in
+`.github/workflows/proob-gate.yml`. A new version of the Action does not change
+a file you already have. Make these three edits:
+
+1. Replace
+
+   ```yaml
+   on:
+     pull_request:
+   ```
+
+   with the following, where `main` is your default branch:
+
+   ```yaml
+   on:
+     pull_request:
+       types: [opened, synchronize, reopened, edited]
+       branches: [main]
+   ```
+
+2. In the `judge` job, below `needs: execute`, add `if: always()`.
+3. In the `judge` job, make this the first entry under `steps:`:
+
+   ```yaml
+         - name: Stop if the checks did not finish
+           if: always() && needs.execute.result != 'success'
+           env:
+             EXECUTE_RESULT: ${{ needs.execute.result }}
+           run: |
+             message="this pull request was not judged: the proob execute job ended as '$EXECUTE_RESULT', so its results are missing. Open that job's log, fix what stopped it, then re-run all jobs."
+             echo "::error title=proob gate::$message"
+             echo "## proob gate: $message" >> "$GITHUB_STEP_SUMMARY"
+             exit 1
+   ```
+
+Then set both `uses: proob-ai/proob@…` lines to this release. An open pull
+request uses the new file from its next push or branch update on.
+
+- **The execute job failed, timed out or was cancelled.** GitHub skipped the
+  `proob gate` job, and counts a skipped required check as passed. The job now
+  always runs, and ends red with the reason.
+- **An affected property's check left no result.** The gate warned and passed.
+  The property now reads `Broken` (runner error) and blocks, and a note names
+  it. A property with no check, one never approved, and one with an approved
+  waiver in force do not block for this. A judge job that finds no results of
+  its own run at all now ends with an error.
+- **An affected property's check passed on other file contents.** A pass made
+  while a file of the check or of the scope differed from this pull request was
+  dropped without a word, and the gate passed. It now counts as no result and
+  blocks in the same cases. A pull request can newly block for this without
+  anyone cheating: a setup step in the execute job regenerates a tracked file,
+  or Git LFS or git-crypt is set up in only one of the two jobs. Commit what the
+  step generates, or set up both jobs alike. Line endings do not count as a
+  difference.
+- **A property that names no `kind`, but whose check is a proof or a model.** The
+  gate read such a property as a test and dropped the result, so it passed even
+  when the proof had failed. The result now counts as none and blocks in the same
+  cases, also when the proof passed: such a pull request newly blocks. Add the
+  line the note gives, `kind = "proof"` or `kind = "model"`, to the property
+  file. That edit needs a new approval, so merge it alone, in a pull request of
+  its own, and then update the pull request that was blocked. `proob validate`
+  already named such properties.
+- **The gate passed against another base branch.** GitHub keeps a check on the
+  commit, so the pass still counted after the pull request was pointed at the
+  default branch. The gate now runs only on pull requests into the default
+  branch, and again when the base branch changes. If you require `proob gate`
+  on another branch too, remove that requirement: the check no longer appears
+  there.
+- **As a precaution, the gate reads the base from GitHub's merge commit.** It
+  used the base commit the event names. We have not seen that commit lag behind
+  the default branch, but if it did, the gate would compare with an old tree.
 
 ## v0.2.4 (2026-12-14)
 

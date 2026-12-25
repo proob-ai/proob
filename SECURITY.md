@@ -41,6 +41,9 @@ including:
   stale evidence record, evidence accepted from a pull request run or a branch
   other than the default branch, a cache entry that changes a verdict, a parsing
   difference between the approved text and the governed text;
+- anything that lets a gate that could not judge look like a pass: a job that
+  failed, was cancelled or was skipped, a check that left no result, a pass
+  earned against another base branch;
 - anything that lets an agent approve its own work, or count as a second
   reviewer: self-signed content read as team-approved, an author counted as an
   eligible reviewer, a direct push treated as reviewed;

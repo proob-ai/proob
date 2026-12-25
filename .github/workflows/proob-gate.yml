@@ -35,6 +35,12 @@ name: proob gate
 
 on:
   pull_request:
+    # `edited` covers a change of base branch, and the branch filter keeps this
+    # check off pull requests into other branches: GitHub keeps a check on the
+    # commit, so a pass against another base would still count after the change.
+    # Do not filter with a job's `if:`; a skipped job counts as passed.
+    types: [opened, synchronize, reopened, edited]
+    branches: [master]
 
 permissions: {}
 
@@ -104,6 +110,7 @@ jobs:
     # This job's name is the status check to require on the default branch.
     name: proob gate
     needs: execute
+    if: always()
     runs-on: ubuntu-latest
     permissions:
       contents: read # governed files, their history, CODEOWNERS
@@ -111,6 +118,18 @@ jobs:
       actions: read # evidence runs and their artifacts on the default branch
       issues: read # a waiver's issue must be open
     steps:
+      - name: Stop if the checks did not finish
+        # GitHub counts a skipped required check as passed, so this job always
+        # runs, and ends red here when the execute job failed, timed out or was
+        # cancelled. An earlier attempt's results never stand in for it.
+        if: always() && needs.execute.result != 'success'
+        env:
+          EXECUTE_RESULT: ${{ needs.execute.result }}
+        run: |
+          message="this pull request was not judged: the proob execute job ended as '$EXECUTE_RESULT', so its results are missing. Open that job's log, fix what stopped it, then re-run all jobs."
+          echo "::error title=proob gate::$message"
+          echo "## proob gate: $message" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -119,7 +138,7 @@ jobs:
         run: rustup toolchain install && rustup show active-toolchain
       - name: "BRING-UP: build proob from this checkout (repository code, judge job)"
         run: cargo build --locked -p proob
-      - name: Take the raw results from the execute job
+      - name: Take the raw results from the execute job (kept 7 days; expired, re-run all jobs)
         # The judge accepts them only when their manifest names this run.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -128,9 +147,10 @@ jobs:
       - name: Judge (read-only token, no repository code)
         # Writes the job summary and a ::notice:: with the headline, an
         # ::error:: per blocking property, and exits 1 only when a property
-        # this pull request affects is Broken or unverified (GitHub was
-        # unreachable or rate-limited, or the call budget ran out: re-run the
-        # job), or when it deletes a property.
+        # this pull request affects is Broken (a check that left no result
+        # counts) or unverified (GitHub was unreachable or rate-limited, or
+        # the call budget ran out: re-run the job), or when it deletes a
+        # property.
         # BRING-UP: replace with `uses: proob-ai/proob@<sha> # vX.Y.Z` and
         # remove the `binary:` line and the two BRING-UP steps above once a
         # release containing `proob action` exists.
