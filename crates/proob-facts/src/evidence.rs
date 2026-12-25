@@ -81,7 +81,8 @@ pub enum Algo {
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OutcomeRecord {
     NoCounterexample {
-        /// The cases that ran; absent when the count could not be read, or the test generates no cases.
+        /// The cases that ran: 0 for a test that generates none (fixed examples only), absent when
+        /// the count could not be read. Older records leave it absent in both cases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         budget: Option<u64>,
     },
@@ -134,6 +135,19 @@ impl OutcomeRecord {
             OutcomeRecord::Errored { .. } => "errored",
         }
     }
+}
+
+/// How the reason of an `errored` record begins when the check ran and tried
+/// nothing. The words go to the reader as they are, up to the `;`.
+pub const SKIPPED: &str = "not tested: the test skipped itself";
+pub const SKIPPED_PART: &str = "not tested: the test skipped a part of itself";
+pub const IGNORED: &str = "not tested: the test is marked #[ignore]";
+pub const NO_INPUTS: &str = "not tested: the test generated no inputs";
+
+/// Which of those a reason begins with.
+pub fn not_tested(reason: &str) -> Option<&'static str> {
+    let start = reason.split(';').next()?;
+    [SKIPPED, SKIPPED_PART, IGNORED, NO_INPUTS].into_iter().find(|words| *words == start)
 }
 
 /// How to reproduce a test run: the seed and the case count in force, when known.

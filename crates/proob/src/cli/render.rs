@@ -4,7 +4,7 @@
 //! and a `::notice::` annotation, so it is plain Markdown without HTML.
 use crate::cli::report::*;
 use crate::cli::vocab::*;
-use proob_core::types::{Kind, Outcome, ReApproveWhy};
+use proob_core::types::{Outcome, ReApproveWhy};
 use proob_facts::paths::CONFIG;
 use std::fmt::Write as _;
 
@@ -152,7 +152,6 @@ fn property_cell(row: &Row) -> String {
 }
 
 fn table_row(row: &Row) -> String {
-    let kind: Option<Kind> = Some(row.kind);
     let outcome = match row.outcome() {
         Some(Outcome::Block) => " **blocks**",
         Some(Outcome::Warn) => " (warn)",
@@ -161,9 +160,9 @@ fn table_row(row: &Row) -> String {
     format!(
         "| {} | {}{} | _{}_ | {} |",
         property_cell(row),
-        row_word(&row.verdict),
+        row_word(row),
         outcome,
-        row_reason(&row.verdict, kind).replace('|', "\\|"),
+        row_reason(row).replace('|', "\\|"),
         this_pr(row.this_pr.as_ref())
     )
 }

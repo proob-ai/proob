@@ -6,9 +6,13 @@
 //! a build constraint can put another test of the same name in its place.
 use crate::argv::{Checked, Command};
 use crate::go::rapid::{self, Ask};
+use crate::go::scan::calls_rapid;
 use crate::go::{CheckRef, GoAdapter, parse_check_ref, tools};
 use crate::python::last;
-use crate::{AdapterError, Binding, Cases, Check, CheckOutcome, Count, Seed, Witness, WitnessPolicy, exit_text};
+use crate::{
+    AdapterError, Binding, Cases, Check, CheckOutcome, Count, Seed, Witness, WitnessPolicy, exit_text, no_inputs,
+};
+use proob_facts::evidence::{SKIPPED, SKIPPED_PART};
 use proob_facts::parsers::go_test::{GoModule, GoTestClass, GoTestReport, parse_go_test};
 use proob_spawn::Output;
 use std::ffi::OsString;
@@ -50,6 +54,8 @@ pub fn run(
 ) -> Result<Check, AdapterError> {
     let r = parse_check_ref(&binding.check_ref)?;
     let file = adapter.root_in(repo).join(r.file.as_str());
+    let source =
+        std::fs::read_to_string(&file).map_err(|e| AdapterError::Io { path: file.clone(), message: e.to_string() })?;
     let dir = file.parent().unwrap_or(repo);
     let env = adapter.tool_env();
     let done = |outcome, tool_versions| Ok(Check { outcome, tool_versions, unchecked: Vec::new() });
@@ -70,7 +76,14 @@ pub fn run(
         Err(e) => CheckOutcome::Errored { reason: format!("go test did not run: {e}") },
         Ok(out) => match parse_go_test(&String::from_utf8_lossy(&out.stdout), r.test.as_str()) {
             Err(e) => CheckOutcome::Errored { reason: format!("{e}; last output: {}", tail(&out)) },
-            Ok(report) => outcome_of(&report, &r, ask, module.as_ref(), adapter.witness(), &out, repo),
+            Ok(report) => match outcome_of(&report, &r, ask, module.as_ref(), adapter.witness(), &out, repo) {
+                CheckOutcome::NoCounterexample { ran: Count::NoCases, .. }
+                    if calls_rapid(&source, binding.token.line) =>
+                {
+                    no_inputs(&r.text(), "rapid")
+                }
+                outcome => outcome,
+            },
         },
     };
     done(outcome, versions)
@@ -116,18 +129,23 @@ pub fn outcome_of(
             None => {
                 return CheckOutcome::Counterexample {
                     witness: Witness::new(policy, &rapid::witness_text(&report.printed, ask.seed, repo)),
-                    // A test that never ran rapid took no count.
-                    budget: (rapid::count(&report.printed) != Count::NoCases).then_some(ask.checks),
+                    count: match rapid::count(&report.printed) {
+                        Count::NoCases => Count::NoCases,
+                        Count::Cases(_) | Count::Unread => Count::Cases(ask.checks),
+                    },
                     replay: ask.seed,
                 };
             }
             Some(why) => format!("bound test `{test}` has no result: {why}"),
         },
         GoTestClass::Skipped { name } if name == r.test.as_str() => {
-            format!("bound test `{test}` was skipped, so it checked nothing: {}", said(&report.printed))
+            format!(
+                "{SKIPPED}; bound test `{test}` was skipped, so it checked nothing: run it where nothing is skipped, or remove the skip; it said: {}",
+                said(&report.printed)
+            )
         }
         GoTestClass::Skipped { name } => format!(
-            "bound test `{test}` skipped its subtest `{name}`, so that part was not checked; run it on a system where nothing is skipped, or move the subtests that can be skipped into a test of their own"
+            "{SKIPPED_PART}; bound test `{test}` skipped its subtest `{name}`, so that part was not checked; run it on a system where nothing is skipped, or move the subtests that can be skipped into a test of their own"
         ),
         GoTestClass::Unfinished => format!(
             "bound test `{test}` started and never finished (exit {}): the process exited, crashed or ran out of time; last output: {}",
@@ -198,11 +216,11 @@ mod tests {
 
     #[test]
     fn only_a_failure_under_rapid_has_a_count() {
-        let budget = |printed| match outcome(GoTestClass::Failed, printed, 1) {
-            CheckOutcome::Counterexample { budget, .. } => budget,
+        let count = |printed| match outcome(GoTestClass::Failed, printed, 1) {
+            CheckOutcome::Counterexample { count, .. } => count,
             other => panic!("{other:?}"),
         };
-        assert_eq!(budget("    x_test.go:9: got 1\n--- FAIL: TestX (0.00s)\n"), None);
-        assert_eq!(budget("    x_test.go:9: [rapid] failed after 0 tests: big\n"), Some(Budget(256)));
+        assert_eq!(count("    x_test.go:9: got 1\n--- FAIL: TestX (0.00s)\n"), Count::NoCases);
+        assert_eq!(count("    x_test.go:9: [rapid] failed after 0 tests: big\n"), Count::Cases(Budget(256)));
     }
 }

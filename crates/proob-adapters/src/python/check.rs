@@ -17,6 +17,7 @@ use crate::{
     AdapterError, Binding, Budget, Cases, Check, CheckOutcome, Count, Seed, ToolVersions, Witness, WitnessPolicy,
     exit_text,
 };
+use proob_facts::evidence::SKIPPED;
 use proob_facts::parsers::junit::{CaseStatus, JUnitReport, TestCase, parse_junit};
 use proob_spawn::Output;
 use std::ffi::OsString;
@@ -202,7 +203,12 @@ pub fn outcome_of(
         (None, ..) => CheckOutcome::Errored { reason: not_found(report, r, out) },
         (_, Some((case, message, body)), ..) => CheckOutcome::Counterexample {
             witness: Witness::new(policy, &named(case, r, hypothesis::witness_text(message, body))),
-            budget: records.iter().filter(|x| x.name == case.name).filter_map(|x| x.max_examples).max().map(Budget),
+            count: records
+                .iter()
+                .filter(|x| x.name == case.name)
+                .filter_map(|x| x.max_examples)
+                .max()
+                .map_or(Count::Unread, |n| Count::Cases(Budget(n))),
             replay: seed,
         },
         (_, None, Some((case, message, body)), _) => CheckOutcome::Errored {
@@ -212,9 +218,12 @@ pub fn outcome_of(
                 last(&hypothesis::witness_text(message, body), TAIL)
             ),
         },
-        (_, None, None, Some(case)) => {
-            CheckOutcome::Errored { reason: format!("bound test `{}` was skipped by pytest", node_of(case, r)) }
-        }
+        (_, None, None, Some(case)) => CheckOutcome::Errored {
+            reason: format!(
+                "{SKIPPED}; bound test `{}` was skipped by pytest: run it where nothing is skipped, or remove the skip",
+                node_of(case, r)
+            ),
+        },
         (Some(_), None, None, None) => cases
             .iter()
             .map(|c| examples_run(&node_of(c, r), records.iter().filter(|x| x.name == c.name), budget))

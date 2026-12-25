@@ -60,7 +60,8 @@ proptest! {
 }
 ```
 
-Why: `#[ignore]` makes nextest skip the test, which the adapter reports as `errored`.
+Why: `#[ignore]` makes nextest skip the test, which the adapter reports as `errored` with
+"not tested: the test is marked #[ignore]".
 
 Case count: a new test sets none. When a test the team already has sets one in
 `#![proptest_config(…)]`, leave it: `run check` runs the test at that count, and never below 256,

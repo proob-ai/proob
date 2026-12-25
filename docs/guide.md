@@ -71,7 +71,7 @@ Every status uses one of seven words:
 |---|---|---|
 | Holds | approved statement, check, and config; a proof or model verified; check proven able to fail | nothing |
 | Checked | as above, but tested rather than proved, strength not yet measured, or self-signed | for a test, nothing; otherwise wait for the nightly run, or get a second reviewer |
-| Not checked | approved, but no check, no adapter, no recent evidence, or GitHub unreachable | bind a check, or wait for the next run; if GitHub was unreachable, re-run |
+| Not checked | approved, but no check, no adapter, no recent evidence, a check that tried nothing on this pull request, or GitHub unreachable | bind a check, or wait for the next run; if the check tried nothing, see [A test that tried nothing](#a-test-that-tried-nothing); if GitHub was unreachable, re-run |
 | Re-approve | statement, check, config, or workflow changed since approval, and no check failed on this pull request | review the amendment |
 | Broken | on this pull request a counterexample, a failed proof, or a check that errored, left no result, passed on other file contents, or is of another kind than the property; an empty scope; or an expired waiver | fix the code or the runner, or amend the statement |
 | Proposed | never approved | review and merge, or reject |
@@ -171,7 +171,22 @@ proob --shadow <command>    # run any command above against the private copy
 
 Some Rust tests ignore the count proob gives: one that calls `TestRunner` itself, one written with `#[property_test]`, and any test on proptest before 1.2. They run the number they set, with `--budget` too. proob cannot read that number, so it says so and leaves the count out of the record. To let proob read it, write the test with the `proptest!` macro. The count is also left out when one test holds several `proptest!` blocks with different counts.
 
-A plain Rust `#[test]` or Go test that generates no cases runs once and gets no count either; proob says that the test generates no cases it can count. A Python test without Hypothesis ends as `errored`: bind a `@given` test.
+A plain Rust `#[test]` or Go test that generates no inputs runs once. It counts as a pass, and proob says `passed, fixed examples only`. When it fails, proob says the same and prints no seed, because a seed does nothing there. A Python test without Hypothesis ends as `errored`: bind a `@given` test.
+
+#### A test that tried nothing
+
+A test that ran and tried nothing is not a pass. The "This PR" column and `proob run check` then say one of these:
+
+| proob says | What happened | What to do |
+|---|---|---|
+| `not tested: the test skipped itself` | the runner reports the test as skipped (`t.Skip`, `pytest.skip`) | run it where nothing is skipped, or remove the skip |
+| `not tested: the test skipped a part of itself` | a Go test skipped one of its subtests | the same, or move the subtests that can be skipped into a test of their own |
+| `not tested: the test is marked #[ignore]` | nextest leaves an ignored Rust test out | remove the attribute |
+| `not tested: the test generated no inputs` | the test calls rapid or proptest, but ended before the library tried any input, for example at `if os.Getenv("DB_URL") == "" { return }` or in a loop over an empty table | run it where it generates inputs, or let it fail instead of returning early |
+
+The status is then `Not checked`. If the pull request touches the rule, this blocks as a runner error does.
+
+proob reads only the source of the bound test itself for the last row. It does not see a call to rapid or proptest in a helper function, a dot import of rapid, a plain test that returns early, or an early return inside the property. Those pass as before. A Rust test that sets up its own `TestRunner` and then never runs it also passes, as a test whose count proob could not read.
 
 proptest before 1.7 ignores the seed proob gives it, so there a printed seed does not bring a failure back. Upgrade proptest to replay.
 
@@ -260,7 +275,7 @@ For a proof, strength is measured by mutation under proof: proob changes the cod
 - On Windows, only Python checks are tested. Rust checks fail there: nextest makes a directory named after proob's profile, `@tool:proob:check`, and Windows allows no `:` in a name. Use WSL, or let the workflows check them on Linux.
 - proob does not measure yet whether a Go test can fail, so a Go property reads `Checked (tested, strength pending)` at best, and `/proob:verify` cannot score it.
 - A Go check covers one build: the code for one operating system and processor and one set of build tags. Code in `x_linux.go` is checked only where the check runs on Linux, and code behind a tag only when `GOFLAGS=-tags=<tag>` is set, in the workflows' `execute` job too.
-- A Go property is one top-level test function that uses rapid. testify suites and native fuzzing (`go test -fuzz`) are not supported, and a test that skips one of its subtests ends as `errored`.
+- A Go property is one top-level test function that uses rapid. testify suites and native fuzzing (`go test -fuzz`) are not supported, and a test that skips one of its subtests counts as not tested.
 - A `TestMain` written to print a false result deceives `go test` itself. Every test file of the directory is part of the check your team approves, so review it there.
 - The workflows' `execute` job holds no credentials, so a Go project with private modules must vendor them.
 - A Kani proof holds only within its harness's bounds, and Kani cannot run on Windows (see [Proofs on ordinary Rust](#proofs-on-ordinary-rust-kani)).

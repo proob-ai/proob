@@ -140,7 +140,7 @@ fn the_printed_command_replays_a_failure_found_beyond_the_default_count() {
     assert_eq!((again.code, again.stdout), (1, first.stdout));
     let short = run(r.proob().args(["run", "check", B, "--seed", "7", "--budget", "256"]));
     assert_eq!(short.code, 0, "{}{}", short.stdout, short.stderr);
-    assert!(short.stdout.contains("in 256 cases (set with --budget;"), "{}", short.stdout);
+    assert!(short.stdout.contains("passed 256 inputs (set with --budget;"), "{}", short.stdout);
 }
 
 #[test]

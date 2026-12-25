@@ -7,13 +7,15 @@
 //! tool config only adds the profile. The build goes to the tree's own
 //! directory (`target::target_base`), never one another copy builds in.
 use crate::argv::{Checked, Command};
+use crate::rust::scan::{calls_proptest, is_ignored};
 use crate::rust::tools::{Need, Resolution, resolve};
 use crate::rust::{CheckRef, Features, RustAdapter, parse_check_ref, proptest};
 use crate::target::{build_in, target_base};
 use crate::{
     AdapterError, Binding, Cases, Check, CheckOutcome, Count, Seed, ToolVersions, Witness, WitnessPolicy, cap,
-    exit_text,
+    exit_text, no_inputs,
 };
+use proob_facts::evidence::{IGNORED, SKIPPED};
 use proob_facts::parsers::junit::{CaseStatus, JUnitReport, parse_junit};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -102,7 +104,26 @@ pub fn run(
         let _ = std::fs::remove_file(&plan.junit);
         Ok(reported(&plan, adapter))
     };
-    let judged = |report: &JUnitReport, ran| outcome_of(report, &r, ran, seed, adapter.witness());
+    let file = repo.join(&binding.token.path);
+    let source = std::fs::read_to_string(&file).map_err(|e| AdapterError::Io { path: file, message: e.to_string() })?;
+    let judged = |report: &JUnitReport, ran| match outcome_of(report, &r, ran, seed, adapter.witness()) {
+        CheckOutcome::NoCounterexample { ran: Count::NoCases, .. } if calls_proptest(&source, binding.token.line) => {
+            no_inputs(r.test_path.as_str(), "proptest")
+        }
+        // nextest leaves an ignored test out of its report.
+        CheckOutcome::Errored { .. }
+            if report.case(r.binary_id.as_str(), r.test_path.as_str()).is_none()
+                && is_ignored(&source, binding.token.line) =>
+        {
+            CheckOutcome::Errored {
+                reason: format!(
+                    "{IGNORED}; nextest leaves bound test `{}` out: remove the attribute so that it runs",
+                    r.test_path.as_str()
+                ),
+            }
+        }
+        outcome => outcome,
+    };
     let outcome = match cases {
         Cases::Exactly(budget) => once(&budget.0.to_string())?
             .map(|report| judged(&report, proptest::given_count(printed(&report, &r), budget))),
@@ -154,10 +175,7 @@ pub fn outcome_of(report: &JUnitReport, r: &CheckRef, ran: Count, seed: Seed, po
         Some(CaseStatus::Passed) => CheckOutcome::NoCounterexample { ran, replay: seed },
         Some(CaseStatus::Failed { message, body }) => CheckOutcome::Counterexample {
             witness: Witness::new(policy, &proptest::witness_text(message, body)),
-            budget: match ran {
-                Count::Cases(n) => Some(n),
-                Count::Unread | Count::NoCases => None,
-            },
+            count: ran,
             replay: seed,
         },
         Some(CaseStatus::Errored { message, .. }) => CheckOutcome::Errored {
@@ -166,9 +184,9 @@ pub fn outcome_of(report: &JUnitReport, r: &CheckRef, ran: Count, seed: Seed, po
                 r.test_path.as_str()
             ),
         },
-        Some(CaseStatus::Skipped) => {
-            CheckOutcome::Errored { reason: format!("bound test `{}` was skipped by nextest", r.test_path.as_str()) }
-        }
+        Some(CaseStatus::Skipped) => CheckOutcome::Errored {
+            reason: format!("{SKIPPED}; bound test `{}` was skipped by nextest", r.test_path.as_str()),
+        },
         None => CheckOutcome::Errored {
             reason: format!(
                 "bound test not found: nextest ran no test `{}` in `{}`; was it renamed or removed?",

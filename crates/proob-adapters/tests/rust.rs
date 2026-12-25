@@ -524,6 +524,26 @@ fn plain() {
     let runs = concat!(env!("CARGO_MANIFEST_DIR"), "/runs");
     std::fs::OpenOptions::new().create(true).append(true).open(runs).unwrap().write_all(b".").unwrap();
 }
+
+// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHE
+#[test]
+fn guarded() {
+    if std::env::var_os("PROOB_NO_SUCH").is_none() {
+        return;
+    }
+    proptest!(|(x in 0..9u32)| { prop_assert!(x < 9); });
+}
+
+// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHF
+#[test]
+#[ignore]
+fn ignored() {}
+
+// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHG
+#[test]
+fn plain_failure() {
+    assert_eq!(1 + 1, 3);
+}
 "#;
 
 /// Also pins the words proptest prints: were they to change, the first count here would be `None`.
@@ -540,7 +560,7 @@ fn a_test_runs_the_count_it_asks_for_and_never_fewer_than_the_minimum() {
 
     let found = check(A, minimum);
     assert!(
-        matches!(found, CheckOutcome::Counterexample { budget: Some(Budget(3000)), replay: Seed(7), .. }),
+        matches!(found, CheckOutcome::Counterexample { count: Count::Cases(Budget(3000)), replay: Seed(7), .. }),
         "{found:?}"
     );
     assert_eq!(check(A, Cases::Exactly(Budget(3000))), found, "seed and count replay it");
@@ -555,6 +575,15 @@ fn a_test_runs_the_count_it_asks_for_and_never_fewer_than_the_minimum() {
     assert_eq!(check(D, minimum), passed(Count::NoCases), "a plain test generates nothing to count");
     assert_eq!(std::fs::read_to_string(copy.path().join("runs")).expect("it ran"), ".", "and runs once");
     assert_eq!(check(D, Cases::Exactly(Budget(40))), passed(Count::NoCases));
+
+    let not_tested = |id: &str, words: &str| match check(id, minimum) {
+        CheckOutcome::Errored { reason } => assert!(reason.starts_with(words), "{reason}"),
+        other => panic!("{other:?}"),
+    };
+    not_tested("01K8V5NQ4A0F3R7Y2M9D6P1XHE", "not tested: the test generated no inputs; ");
+    not_tested("01K8V5NQ4A0F3R7Y2M9D6P1XHF", "not tested: the test is marked #[ignore]; ");
+    let failed = check("01K8V5NQ4A0F3R7Y2M9D6P1XHG", minimum);
+    assert!(matches!(failed, CheckOutcome::Counterexample { count: Count::NoCases, .. }), "{failed:?}");
 }
 
 /// The one mutation run of this suite: around twenty seconds on a laptop

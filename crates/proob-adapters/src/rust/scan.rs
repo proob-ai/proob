@@ -15,7 +15,7 @@
 //! A `fn` marked `#[kani::proof]` or `#[kani::proof_for_contract(…)]`, bare
 //! or under `#[cfg_attr(kani, …)]`, is a Kani harness, even when it also
 //! carries `#[test]`: its token is Kani's, never the Rust adapter's.
-use crate::{TokenProblem, commented_out};
+use crate::{TokenProblem, commented_out, declaration};
 use proob_facts::ulid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,25 @@ pub fn scan(text: &str) -> Scan {
         state.line(i + 1, orig, m);
     }
     state.finish()
+}
+
+/// Whether the test whose token is on `line` calls proptest itself. One inside
+/// a `proptest!` block does not: the block does.
+// shortcut: a call in a helper function goes unseen; the guide says so.
+pub fn calls_proptest(text: &str, line: usize) -> bool {
+    let masked = mask(text);
+    let test = declaration(&masked, line);
+    test.contains("proptest!") || test.contains("TestRunner")
+}
+
+/// Whether an attribute of the test whose token is on `line` marks it `#[ignore]`.
+pub fn is_ignored(text: &str, line: usize) -> bool {
+    let masked = mask(text);
+    declaration(&masked, line)
+        .lines()
+        .map(str::trim)
+        .take_while(|l| fn_name(l).is_none())
+        .any(|l| l.starts_with("#[") && cfg_names(l, "ignore"))
 }
 
 /// The `fn` a line that is nothing but the start of its declaration names;
@@ -581,6 +600,26 @@ fn versioned() {}
 
 // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHE
 "##;
+
+    #[test]
+    fn only_the_tests_own_source_says_that_it_calls_proptest() {
+        let calls = |test: &str| {
+            calls_proptest(&format!("// proob:x\n{test}\nfn helper() {{ proptest!(|(x in y)| {{}}) }}"), 1)
+        };
+        assert!(calls("#[test]\nfn t() {\n    if no() { return; }\n    proptest!(|(x in y)| {});\n}"));
+        assert!(calls("#[test]\nfn t() { proptest::test_runner::TestRunner::default(); }"));
+        assert!(!calls(
+            "#[cases({ 1 })]\n#[test]\nfn t() {\n    // proptest!(|(x in y)| {})\n    helper(\"proptest!\");\n}"
+        ));
+    }
+
+    #[test]
+    fn an_ignored_test_is_known_by_its_attributes() {
+        let ignored = |test: &str| is_ignored(&format!("// proob:x\n{test}"), 1);
+        assert!(ignored("#[test]\n#[ignore = \"slow\"]\nfn t() {}"));
+        assert!(ignored("#[cfg_attr(windows, ignore)]\n#[test]\nfn t() {}"));
+        assert!(!ignored("/// ignore\n#[test]\nfn ignore() {}\n#[ignore]\nfn next() {}"));
+    }
 
     #[test]
     fn a_label_whose_test_is_commented_out_is_a_problem() {

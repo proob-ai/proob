@@ -10,7 +10,10 @@
 //! so it is reachable only through `Verified`; `derive_row` in the pipeline
 //! refuses it anywhere else.
 use proob_core::preview::Preview;
-use proob_core::types::{Governance, Grace, Kind, Known, Oid, Outcome, ReApproveWhy, Secs, Severity, Status, Verdict};
+use proob_core::types::{
+    BrokenWhy, Governance, Grace, Kind, Known, Oid, Outcome, ReApproveWhy, Secs, Severity, Status, Verdict,
+};
+use proob_facts::evidence::{OutcomeRecord, not_tested};
 use proob_facts::results::RunResultRecord;
 
 pub const GATE_CHECK_NAME: &str = "proob gate";
@@ -140,6 +143,13 @@ impl Row {
         }
     }
 
+    /// This pull request's check ran and tried nothing.
+    pub fn not_tested(&self) -> bool {
+        let errored = |d: &Derived| d.verdict == Verdict::Broken(BrokenWhy::RunnerErrored);
+        matches!(&self.verdict, RowVerdict::Derived(d) if errored(d))
+            && matches!(&self.this_pr, Some(r) if matches!(&r.outcome, OutcomeRecord::Errored { reason } if not_tested(reason).is_some()))
+    }
+
     pub fn blocks(&self) -> bool {
         self.outcome() == Some(Outcome::Block)
     }
@@ -236,6 +246,7 @@ pub struct Counts {
 impl Counts {
     fn add(mut self, row: &Row) -> Counts {
         match &row.verdict {
+            _ if row.not_tested() => self.not_checked += 1,
             RowVerdict::Derived(d) => match d.verdict {
                 Verdict::Holds => self.holds += 1,
                 Verdict::Checked { .. } => self.checked += 1,

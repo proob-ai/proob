@@ -35,6 +35,7 @@ pub mod verus;
 use proob_core::types::Kind;
 pub use proob_facts::config::Language;
 use proob_facts::config::{Adapter as AdapterConfig, Config, Witness as WitnessName};
+use proob_facts::evidence::NO_INPUTS;
 use proob_facts::ulid::{self, UlidError};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -51,6 +52,33 @@ pub struct Budget(pub u32);
 impl Budget {
     /// proptest's own default, so an unconfigured run matches a plain `cargo test`.
     pub const DEFAULT: Budget = Budget(256);
+}
+
+/// The masked source of the test whose token is on 1-based `line`: its
+/// attributes, its signature and its body, to the brace that closes it.
+pub(crate) fn declaration(masked: &str, line: usize) -> &str {
+    let below = &masked[masked.split_inclusive('\n').take(line).map(str::len).sum()..];
+    let mut depth = 0usize;
+    for (i, c) in below.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if c == '}' && depth == 0 {
+            return &below[..=i];
+        }
+    }
+    below
+}
+
+/// Why a pass without generated inputs is none, for a test that calls `library`.
+pub(crate) fn no_inputs(test: &str, library: &str) -> CheckOutcome {
+    CheckOutcome::Errored {
+        reason: format!(
+            "{NO_INPUTS}; bound test `{test}` calls {library}, but it ended before {library} tried any input, for example because a setting was missing or a table was empty: run it where it does generate inputs, or let it fail instead of returning early"
+        ),
+    }
 }
 
 /// How many cases a check runs.
@@ -194,8 +222,8 @@ pub enum CheckOutcome {
     },
     Counterexample {
         witness: Witness,
-        /// The count in force, which `--budget` needs to replay; `None` when it is not known.
-        budget: Option<Budget>,
+        /// The count in force, which `--budget` needs to replay.
+        count: Count,
         replay: Seed,
     },
     /// A proof: the verifier accepted the bound item; the measure says what
