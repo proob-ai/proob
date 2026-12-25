@@ -732,3 +732,11 @@ fn status_json_lists_uncovered_work_including_uncommitted_files_and_text_is_unch
     let on_main = run(with_fixture(&repo, &fixture).args(["status", "--json"])).json();
     assert_eq!(on_main["uncovered"], json!(["src/limits.rs"]), "the untracked file follows the checkout");
 }
+
+#[test]
+fn a_run_of_zero_cases_is_a_usage_error() {
+    let c = composite();
+    let out = run(c.proob().args(["run", "check", PROP_A, "--budget", "0"]));
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("--budget") && out.stderr.contains("0 is not in 1.."), "{}", out.stderr);
+}

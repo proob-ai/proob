@@ -292,6 +292,10 @@ fn check_ranges(config: &Config) -> Result<(), ParseError> {
             field: "kill_floor",
             message: "must be at least 1; the schema minimum cannot be lowered",
         }),
+        Config { scheduled_cases: 0, .. } => Err(ParseError::Invalid {
+            field: "scheduled_cases",
+            message: "must be at least 1; a run of no cases checks nothing",
+        }),
         Config { policy, .. } => match blocking_row(policy) {
             Some(field) => Err(ParseError::Invalid {
                 field,

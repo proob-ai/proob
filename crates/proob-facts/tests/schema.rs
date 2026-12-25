@@ -172,6 +172,15 @@ fn waiver_longer_than_the_maximum_is_rejected() {
 }
 
 #[test]
+fn zero_scheduled_cases_are_rejected_naming_the_field() {
+    let text = fixture("config.toml");
+    let with = |n: u32| parse_config(&format!("scheduled_cases = {n}\n{text}"));
+    let err = with(0).expect_err("zero cases");
+    assert!(matches!(err, ParseError::Invalid { field: "scheduled_cases", .. }), "{err:?}");
+    assert_eq!(with(1).expect("one case").scheduled_cases, 1);
+}
+
+#[test]
 fn kill_floor_zero_is_rejected_naming_the_field() {
     let err = parse_config(&fixture("config-floor-zero.toml")).expect_err("floor zero");
     assert!(matches!(err, ParseError::Invalid { field: "kill_floor", .. }), "{err:?}");

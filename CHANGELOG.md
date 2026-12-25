@@ -28,6 +28,9 @@ version as a comment.
   Remove the label together with its test, or move it to the test that checks
   the rule. Other comments, blank lines and an old version of the same test
   may stay. A deleted test that leaves only its label behind is not noticed.
+- **A run of no cases is refused.** `proob run check --budget 0` passed with
+  "no counterexample in 0 cases"; it is now a usage error, and
+  `scheduled_cases = 0` in `proob/config.toml` is refused.
 
 ## v0.2.5 (2026-12-25)
 
