@@ -86,7 +86,7 @@ fn token_problem(files: &[(&str, &str)]) -> TokenProblem {
 }
 
 #[test]
-fn discovery_binds_each_label_to_every_test_file_of_its_directory() {
+fn discovery_binds_each_label_to_the_test_files_that_can_change_it() {
     let a = bound(&fixture(), A);
     assert_eq!(a.check_ref, "interval/interval_test.go::TestMergeKeepsEveryPoint");
     assert_eq!(a.files, ["interval/gen_test.go", "interval/interval_test.go"].map(PathBuf::from));
@@ -103,8 +103,16 @@ fn a_helper_file_changes_the_hash_and_the_code_under_test_does_not() {
     let before = bound(dir.path(), A).binding_hash;
     std::fs::write(dir.path().join("x.go"), "package p\n\nvar V = 1\n").expect("write");
     assert_eq!(bound(dir.path(), A).binding_hash, before);
-    std::fs::write(dir.path().join("tagged_test.go"), "//go:build never\n\npackage p\n").expect("write");
-    assert_ne!(bound(dir.path(), A).binding_hash, before);
+    let other = |text: &str| {
+        std::fs::write(dir.path().join("other_test.go"), text).expect("write");
+        bound(dir.path(), A)
+    };
+    let unrelated = other("package p_test\n\nimport \"testing\"\n\nfunc TestY(t *testing.T) {}\n");
+    assert_eq!(unrelated.binding_hash, before, "a test file it cannot reach");
+    assert_eq!(unrelated.files, [PathBuf::from("x_test.go")]);
+    let method = other("package p\n\nfunc (t T) String() string { return \"\" }\n");
+    assert_ne!(method.binding_hash, before, "a method on a type of the code under test");
+    assert_ne!(other("//go:build never\n\npackage p\n\nfunc TestX() {}\n").binding_hash, before, "a variant");
 }
 
 #[test]

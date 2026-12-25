@@ -14,8 +14,9 @@
 //! A comment-only line holding exactly one token, above a top-level `func
 //! TestXxx(t *testing.T)` of a `_test.go` file, with only blank lines and
 //! comments between. The check reference is `<file>::<TestXxx>`, the file
-//! relative to the adapter root. The binding set is every `_test.go` file of
-//! that directory (`discover`). go.mod and go.sum are not members, as
+//! relative to the adapter root. The binding set is that file and the other
+//! `_test.go` files of its directory that can change what the test does
+//! (`members`). go.mod and go.sum are not members, as
 //! `Cargo.lock` is not for Rust.
 //!
 //! # Running
@@ -25,6 +26,7 @@
 //! `go test -json` itself; it is in the binding set, for a reviewer to see.
 pub mod check;
 pub mod discover;
+pub mod members;
 pub mod rapid;
 pub mod scan;
 pub mod tools;

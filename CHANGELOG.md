@@ -15,7 +15,11 @@ version as a comment.
   line above a `func TestXxx(t *testing.T)` binds it; `proob init` finds
   `go.mod` and `go.work`, and `--project go:<dir>` names a project below the
   root. Only a pass of exactly the labelled test counts: one that was skipped,
-  left out by a build tag, or did not run is errored. proob does not measure
+  left out by a build tag, or did not run is errored. The approval covers the
+  test's file and the test files beside it that can change what it does, so an
+  edit to an unrelated test asks for no new approval. A counterexample shows
+  what the test logged, not what the program itself printed, and Go test files
+  are not listed as new code without a property. proob does not measure
   yet whether a Go test can fail, so a Go property reads `Checked (tested,
   strength pending)` at best, and `proob run score` says so.
 

@@ -322,8 +322,12 @@ with the outer one rapid neither shrinks nor prints the example. Build valid inp
 of skipping bad ones: rapid gives up when too many are skipped, and the check ends as `errored`. When the scoped code is behind a build tag, the test file needs the same
 tag, and `run check` needs `GOFLAGS=-tags=<tag>`; say so in the PR, since the workflows need it too.
 
-Binding set: every `_test.go` file of the test's directory. Helpers in another package are not in
-it. Strength is not measured for Go yet, so the property stays at `strength pending`.
+Binding set: the test's file and the `_test.go` files of its directory that can change what it does:
+each that declares a name (or a method of a type) used in a file already in the set, and each that
+acts without being named: `TestMain`, `init`, a package-level `var` set by a call, a blank import, a
+method on a type of the code under test. Helpers in another package, `testdata` and `//go:embed`
+files are not in it. Keep the test's helpers in a file of their own, so edits for other tests do not
+reopen the approval. Strength is not measured for Go yet, so the property stays at `strength pending`.
 
 ## Verus: a proof, not a test
 
