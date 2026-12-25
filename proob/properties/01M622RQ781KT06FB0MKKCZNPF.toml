@@ -1,7 +1,7 @@
 # Checked by the proof of `policy` in
 # crates/proob-core/src/policy.rs.
 id = "01M622RQ781KT06FB0MKKCZNPF"
-title = "The gate blocks only a broken property this change affects"
+title = "A verdict blocks only when it is Broken and this change affects the property"
 statement = "Whatever the policy table says, a property's verdict blocks a pull request only when it is Broken and the pull request affects the property."
 scope = ["crates/proob-core/src/policy.rs"]
 severity = "high"
