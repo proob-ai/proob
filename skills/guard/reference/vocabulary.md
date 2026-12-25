@@ -20,7 +20,7 @@ Modifiers that may follow a word: `(tested)`, `(strength pending)`, `(self-signe
 Two markers travel with any rendering:
 
 - `unverified: <reason>`: GitHub's records were not read in this run (no
-  token, no remote, unreachable, or rate-limited). Nothing can read Holds in
+  token, no remote, `origin` on another server, unreachable, or rate-limited). Nothing can read Holds in
   an unverified view; what you see is the tree plus cached facts of the age
   shown.
 - `Re-approve (config amended; workflow amended)` in the headline: governed

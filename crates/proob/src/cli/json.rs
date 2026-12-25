@@ -548,6 +548,11 @@ impl From<&Verification> for VerificationJ {
             Verification::Unverified(UnverifiedReason::NoRemote { cache_age }) => {
                 VerificationJ::Unverified { reason: "no_remote", cache_age_secs: *cache_age, message: None }
             }
+            Verification::Unverified(UnverifiedReason::NotOnGitHub { host, .. }) => VerificationJ::Unverified {
+                reason: "not_on_github",
+                cache_age_secs: None,
+                message: Some(format!("origin is on {host}")),
+            },
             Verification::Unverified(UnverifiedReason::GitHubUnreachable { message }) => VerificationJ::Unverified {
                 reason: "github_unreachable",
                 cache_age_secs: None,
@@ -575,7 +580,7 @@ struct RowJ<'a> {
     kind: KindJ,
     severity: SeverityJ,
     /// `verified`, `git_only` (a proposal git alone establishes),
-    /// `rate_limited`, `no_token`, or `github_unreachable`.
+    /// `rate_limited`, `no_token`, `not_on_github`, or `github_unreachable`.
     verification: &'static str,
     message: Option<String>,
     word: String,
@@ -596,6 +601,7 @@ fn row_json(r: &Row) -> RowJ<'_> {
         RowVerdict::Proposal => ("git_only", None),
         RowVerdict::Unverified(RowUnverified::RateLimited) => ("rate_limited", None),
         RowVerdict::Unverified(RowUnverified::NoToken) => ("no_token", None),
+        RowVerdict::Unverified(RowUnverified::NotOnGitHub) => ("not_on_github", None),
         RowVerdict::Unverified(RowUnverified::Unreachable { message }) => ("github_unreachable", Some(message.clone())),
     };
     let derived = match &r.verdict {
@@ -681,6 +687,8 @@ struct FooterJ {
 
 #[derive(Serialize)]
 struct InputsJ<'a> {
+    /// `host/owner/name` of the GitHub repository the facts are about.
+    repository: Option<&'a str>,
     default_branch: &'a str,
     default_head: Option<String>,
     base: Option<&'a str>,
@@ -741,6 +749,7 @@ pub fn report_json(r: &Report, headline: String, exit: u8) -> ReportJ<'_> {
         schema_version: SCHEMA_VERSION,
         mode,
         inputs: InputsJ {
+            repository: r.repository.as_deref(),
             default_branch: &r.default_branch,
             default_head: r.default_head.map(|h| hex::encode_oid(&h)),
             base,

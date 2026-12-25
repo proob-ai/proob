@@ -18,7 +18,8 @@ property look more approved than GitHub's records say.
   round, or infer a count; if a value is absent, say it is absent.
 - Say the view is verified only when `verification.state` is `"verified"`.
   Otherwise lead with the `unverified` marker and its reason (`no_token`,
-  `no_remote`, `github_unreachable`, `rate_limited`) and the cache age.
+  `no_remote`, `not_on_github`, `github_unreachable`, `rate_limited`) and the
+  cache age.
 - Never write a `status` key anywhere. Status is derived, never stored.
 - Never write or change `waiver`. Never edit `statement`, `scope`,
   `severity`, `rationale`, `kind`, or `id`. Never touch a workflow file.
@@ -53,6 +54,7 @@ Then read `${TMPDIR:-/tmp}/proob-status.json`. Field map:
 |---|---|
 | counts | `counts.{holds,checked,not_checked,re_approve,broken,proposed,waived,unverified,total}` |
 | verified? | `verification.state` (`verified`/`unverified`/`not_consulted`), `verification.reason`, `verification.cache_age_secs` |
+| repository asked | `inputs.repository` (`host/owner/name`, or `null`) |
 | config in force | `config.in_force` (`approved`/`defaults`/`unknown`), `config.why` |
 | footer | `footer.{approvals_verified,branch_requires_review,gate_required,codeowners,scheduled_evidence_age_secs}` |
 | governance | `governance.{config,evidence_workflow,gate_workflow}.state` (+ `.sig`, `.pr`), `governance.floor` |

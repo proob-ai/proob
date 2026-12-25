@@ -184,6 +184,16 @@ request uses the new file from its next push or branch update on.
   `autotests = false`, a `[[test]]` without a `path` whose code is in
   `tests/<name>/main.rs` read as having no check, although Cargo builds it. The
   same held for `autobins = false` and `src/bin/<name>/main.rs`.
+- **Approvals could come from somebody else's repository.** Outside GitHub
+  Actions, proob took `owner/name` from `origin` and asked GitHub about it,
+  even when `origin` was on another server. `proob status` and `proob check`
+  could then report the approvals of a GitHub repository that only has the same
+  name. proob now asks GitHub only when `origin` is there (an ssh alias and
+  `insteadOf` are followed); for any other server it says so, and every property
+  on the default branch is unverified. Both commands name the repository they
+  read, in the text and as `inputs.repository` in `--json`. Answers that earlier
+  versions saved in `proob/.cache/facts` are no longer used. The gate in GitHub
+  Actions was not affected.
 
 ## v0.2.4 (2026-12-14)
 

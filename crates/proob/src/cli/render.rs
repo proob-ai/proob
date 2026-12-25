@@ -46,6 +46,9 @@ pub fn marker(v: &Verification) -> Option<String> {
         Verification::Unverified(UnverifiedReason::NoRemote { cache_age }) => {
             Some(format!("unverified: no GitHub remote{}", age(*cache_age)))
         }
+        Verification::Unverified(UnverifiedReason::NotOnGitHub { host, asks }) => {
+            Some(format!("unverified: origin is on {host}, not on {asks}"))
+        }
         Verification::Unverified(UnverifiedReason::GitHubUnreachable { message }) => {
             Some(format!("unverified: GitHub unreachable ({message})"))
         }
@@ -283,6 +286,9 @@ pub fn markdown(r: &Report) -> String {
     }
     if !r.notes.is_empty() {
         out.push('\n');
+    }
+    if let Some(repository) = &r.repository {
+        let _ = writeln!(out, "- GitHub repository: {repository}");
     }
     out.push_str(&footer_lines(&r.footer));
     let _ = write!(out, "\n{LEGEND}\n");

@@ -1,5 +1,6 @@
 //! The fact cache: fetched GitHub payloads under `<repo>/proob/.cache/facts/`,
-//! or, in GitHub Actions, in a temporary directory of the run's own.
+//! in a directory per GitHub repository asked (a pull request's number means
+//! nothing without it), or, in GitHub Actions, in a temporary directory of the run's own.
 //!
 //! What it may hold, and nothing else (plan: "The cache holds facts, never
 //! verdicts"):
@@ -53,9 +54,11 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// `<repo>/proob/.cache/facts`.
-    pub fn in_repo(repo: &Path) -> Cache {
-        Cache::at(&repo.join(CACHE_DIR).join("facts"))
+    /// `<repo>/proob/.cache/facts/<asked>`, where `asked` is a short hash of
+    /// `host/owner/name`: GitHub ignores its case, and a hash is filename-safe.
+    pub fn in_repo(repo: &Path, asked: &str) -> Cache {
+        let digest = proob_core::content_hash(asked.to_ascii_lowercase().as_bytes());
+        Cache::at(&repo.join(CACHE_DIR).join("facts").join(&hex::encode(&digest)[..16]))
     }
 
     pub fn at(dir: &Path) -> Cache {

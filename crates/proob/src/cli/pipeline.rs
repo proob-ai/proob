@@ -80,6 +80,7 @@ fn classify_api(e: &ApiError) -> RowUnverified {
     match e {
         ApiError::RateLimited => RowUnverified::RateLimited,
         ApiError::NoToken => RowUnverified::NoToken,
+        ApiError::NotOnGitHub => RowUnverified::NotOnGitHub,
         other => RowUnverified::Unreachable { message: other.to_string() },
     }
 }
@@ -100,14 +101,32 @@ fn classify_facts(e: FactsError) -> Blocker {
     }
 }
 
-fn unverified_reason(source: Source, blocker: &RowUnverified) -> UnverifiedReason {
+fn unverified_reason(source: &Source, blocker: &RowUnverified) -> UnverifiedReason {
     match (source, blocker) {
         (_, RowUnverified::RateLimited) => UnverifiedReason::RateLimited,
-        (Source::Offline { why: OfflineWhy::NoRemote, cache_age }, _) => UnverifiedReason::NoRemote { cache_age },
-        (Source::Offline { why: OfflineWhy::NoToken, cache_age }, _) => UnverifiedReason::NoToken { cache_age },
-        (_, RowUnverified::NoToken) => UnverifiedReason::NoToken { cache_age: None },
+        (Source::Offline { why, cache_age }, _) => offline_reason(why, *cache_age),
         (_, RowUnverified::Unreachable { message }) => UnverifiedReason::GitHubUnreachable { message: message.clone() },
+        // Only an offline run answers `NotOnGitHub`.
+        (_, RowUnverified::NoToken | RowUnverified::NotOnGitHub) => UnverifiedReason::NoToken { cache_age: None },
     }
+}
+
+fn offline_reason(why: &OfflineWhy, cache_age: Option<u64>) -> UnverifiedReason {
+    match why {
+        OfflineWhy::NoToken => UnverifiedReason::NoToken { cache_age },
+        OfflineWhy::NoRemote => UnverifiedReason::NoRemote { cache_age },
+        OfflineWhy::NotOnGitHub { host, asks } => {
+            UnverifiedReason::NotOnGitHub { host: host.clone(), asks: asks.clone() }
+        }
+    }
+}
+
+/// What a repository on another server can still do with proob.
+fn origin_note(verification: &Verification) -> Option<String> {
+    let Verification::Unverified(UnverifiedReason::NotOnGitHub { host, asks }) = verification else { return None };
+    Some(format!(
+        "origin is on {host}, and proob reads approvals only from {asks}, so it can verify none here; `proob run` still works"
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -571,16 +590,11 @@ fn footer(verification: &Verification, rows: &[Row], g: Option<&Governance>, evi
     }
 }
 
-fn verified_source(source: Source) -> Verification {
+fn verified_source(source: &Source) -> Verification {
     match source {
         Source::Live => Verification::Verified { source: VerifiedSource::Live },
         Source::Fixture => Verification::Verified { source: VerifiedSource::Fixture },
-        Source::Offline { why: OfflineWhy::NoRemote, cache_age } => {
-            Verification::Unverified(UnverifiedReason::NoRemote { cache_age })
-        }
-        Source::Offline { why: OfflineWhy::NoToken, cache_age } => {
-            Verification::Unverified(UnverifiedReason::NoToken { cache_age })
-        }
+        Source::Offline { why, cache_age } => Verification::Unverified(offline_reason(why, *cache_age)),
     }
 }
 
@@ -601,13 +615,15 @@ fn blocked_report(
     affected: &BTreeMap<String, bool>,
     results: Option<&BTreeMap<PropertyId, RunResultRecord>>,
 ) -> Result<Report, CliError> {
-    let verification = Verification::Unverified(unverified_reason(inp.backend.source, &blocker));
+    let verification = Verification::Unverified(unverified_reason(&inp.backend.source, &blocker));
     let rows = git_only_rows(inp, &blocker, affected, results)?;
     let evidence = Evidence::Failed(blocker);
     let footer = footer(&verification, &rows, None, &evidence, inp.ws.now);
     Ok(Report {
         mode,
+        notes: origin_note(&verification).into_iter().collect(),
         verification,
+        repository: inp.backend.repository.clone(),
         default_branch: inp.default_branch.to_string(),
         default_head,
         config: ConfigInForce::Unknown,
@@ -617,7 +633,6 @@ fn blocked_report(
         if_merged_now: Vec::new(),
         pull_request: None,
         footer,
-        notes: Vec::new(),
         calls_spent: inp.backend.budget.spent(),
         uncovered: None,
         deleted: Vec::new(),
@@ -684,7 +699,8 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         ));
     }
 
-    let verification = verified_source(inp.backend.source);
+    let verification = verified_source(&inp.backend.source);
+    notes.extend(origin_note(&verification));
     let derivation = Derivation {
         ctx: &ctx,
         g: &g,
@@ -715,6 +731,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
     Ok(Report {
         mode,
         verification,
+        repository: inp.backend.repository.clone(),
         default_branch: inp.default_branch.to_string(),
         default_head: Some(default_head),
         config,
@@ -739,6 +756,7 @@ pub fn bootstrap(inp: &Inputs<'_>, base: &str, head: &str) -> Report {
     Report {
         mode: Mode::Bootstrap { base: base.to_string(), head: head.to_string() },
         verification: Verification::NotConsulted,
+        repository: None,
         default_branch: inp.default_branch.to_string(),
         default_head: None,
         config: ConfigInForce::Defaults(DefaultsWhy::Bootstrap),
