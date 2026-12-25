@@ -17,7 +17,7 @@ A failure counts as catching the bug only if it is a counterexample at the buggy
 
 ## Measure 1: real bugs detected (the headline)
 
-The number of bugs in the set for which proob's full flow catches the bug: `/proob:sense`, `/proob:declare`, then `/proob:falsify`, run by the agent with no knowledge of the bug. The repository is copied at the buggy commit into a fresh history, so the fix is unreachable, and web tools are disabled.
+The number of bugs in the set for which proob's full flow catches the bug: `/proob:sense`, `/proob:declare`, then `/proob:falsify`, run by an agent that is not told about the bug. The repository is copied at the buggy commit into a fresh history, so the fix is unreachable, and web tools are disabled. The setup is not fully blind: the agent's working folder is named after the bug, and the proob folder it is given holds the bug lists.
 
 The agent stage is non-deterministic and expensive, so each bug gets `k` independent trials (k = 3 at minimum). Report the per-bug detection rate and the overall rate with a 95% Wilson interval. Report the model id, the cost, and the wall time per trial.
 
@@ -94,7 +94,7 @@ cargo xtask bench replay <entry>...    # some of them
 
 The replayer, `bench/harness/replay.py`, clones each repository once into `~/.cache/proob-bench` (or `$PROOB_BENCH_CACHE`; a few GB, all regenerable), resets the tree to the buggy commit before every entry, overlays the entry, and runs `proob run check <property> --json --seed <seed>`. It prints one line per entry and a summary, and exits 1 on any mismatch. CI runs it in the `bench-replay` job.
 
-To add an entry from a judged blind trial:
+To add an entry from a judged trial:
 
 ```sh
 python3 -I bench/harness/replay.py add --from-trial <trial dir> --property <id>          # a credited catch
@@ -105,4 +105,4 @@ python3 -I bench/harness/replay.py add --from-trial <trial dir> --property <id> 
 
 ## Reporting
 
-`bench/results/<proob-version>.md` holds one table per measure, the bug-set version, the model ids, the tool pins, and the commands that produced it. Each release appends a new file; old files are never edited.
+`bench/results/<proob-version>.md` holds one table per measure, the bug-set version, the model ids, the tool pins, and the commands that produced it. Each release appends a new file; old files are never edited, except to add a dated correction.
