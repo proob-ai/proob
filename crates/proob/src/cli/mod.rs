@@ -9,10 +9,12 @@ pub mod error;
 pub mod hash;
 pub mod init;
 pub mod json;
+pub mod new;
 pub mod pipeline;
 pub mod render;
 pub mod report;
 pub mod run;
+pub mod run_all;
 pub mod shadow;
 pub mod uncovered;
 pub mod validate;
@@ -69,6 +71,8 @@ pub struct Common {
 enum Command {
     /// Check proob's files: schemas, binding tokens, an untracked cache, no secrets.
     Validate,
+    /// Write an empty rule file with a fresh id under proob/properties/, to fill in by hand.
+    New,
     /// Print a property's content, binding, and scope hashes for the current tree.
     Hash {
         /// The property's ULID.
@@ -102,8 +106,14 @@ enum Command {
     Run {
         #[arg(value_enum)]
         what: run::What,
-        /// The property's ULID.
-        id: String,
+        /// The property's ULID (or `--all`).
+        id: Option<String>,
+        /// Check every property, one after the other; exit 0 only when each one's check ran and passed.
+        #[arg(long, conflicts_with_all = ["id", "seed"])]
+        all: bool,
+        /// With --all: only the properties of this kind (repeatable); proofs can take minutes.
+        #[arg(long, value_enum, requires = "all")]
+        kind: Vec<run_all::KindArg>,
         /// Cases for the property-based test (check only), whatever the test sets; default: the test's own count, and at least 256.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         budget: Option<u32>,
@@ -217,12 +227,16 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
     let common = &shadow::redirect(common)?;
     match command {
         Command::Validate => cmd_validate(common),
+        Command::New => cmd_new(common),
         Command::Hash { id } => cmd_hash(common, &id),
         Command::Status { base, summary } => cmd_status(common, base.as_deref(), summary),
         Command::Check { base, head, results, pr } => cmd_check(common, &base, &head, results.as_deref(), pr),
-        Command::Run { what, id, budget, seed, record } => {
+        Command::Run { what, id, all, kind, budget, seed, record } => {
+            if id.is_none() && !all {
+                return Err(CliError::Usage("name a property's id, or pass --all for every property".into()));
+            }
             let cases = budget.map_or(Cases::AtLeast(Budget::DEFAULT), |n| Cases::Exactly(Budget(n)));
-            cmd_run(common, what, &id, run::Options { cases, seed, record, json: common.json })
+            cmd_run(common, what, id.as_deref(), &kind, run::Options { cases, seed, record, json: common.json })
         }
         Command::Init { kani, tla, project } => {
             cmd_init(common, init::Options { kani: kani.then_some(init::KaniSetup::default()), tla }, &project)
@@ -353,22 +367,35 @@ pub fn summary_for(ws: &Workspace, common: &Common) -> Result<String, CliError> 
 struct ValidateJ<'a> {
     ok: bool,
     problems: &'a [validate::Problem],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    without_check: &'a [validate::Unchecked],
 }
 
 fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
     let ws = Workspace::open(common.repo.as_deref())?;
     ws.require_proob_dir()?;
     let repo = proob_effects::git::Git::open(&ws.root);
-    let problems = validate::run(&ws, &repo)?;
+    let validate::Findings { problems, unchecked } = validate::run(&ws, &repo)?;
     let ok = problems.is_empty();
     if common.json {
-        println!("{}", serde_json::to_string_pretty(&ValidateJ { ok, problems: &problems }).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&ValidateJ { ok, problems: &problems, without_check: &unchecked })
+                .unwrap_or_default()
+        );
     } else if ok {
         println!(
             "proob validate: ok ({} property file{})",
             ws.property_paths()?.len(),
             vocab::plural(ws.property_paths()?.len() as u64)
         );
+        if !unchecked.is_empty() {
+            println!(
+                "without a check: {}. Write the label in a comment on the line directly above the test, proof or model that checks it:",
+                unchecked.len()
+            );
+            unchecked.iter().for_each(|u| println!("  proob:{}  {}", u.id, u.title));
+        }
     } else {
         for p in &problems {
             println!("{p}");
@@ -376,6 +403,16 @@ fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
         println!("proob validate: {} problem{}", problems.len(), vocab::plural(problems.len() as u64));
     }
     Ok(if ok { Exit::Pass } else { Exit::Block })
+}
+
+fn cmd_new(common: &Common) -> Result<Exit, CliError> {
+    let made = new::run(&Workspace::open(common.repo.as_deref())?)?;
+    if common.json {
+        println!("{}", serde_json::to_string_pretty(&made).unwrap_or_default());
+    } else {
+        print!("{}", new::text(&made));
+    }
+    Ok(Exit::Pass)
 }
 
 fn cmd_doctor(common: &Common) -> Result<Exit, CliError> {
@@ -773,7 +810,7 @@ fn require_checked_out(repo: &dyn Repo, head: &str) -> Result<(), CliError> {
 /// as proposed. Invalid files are an error (exit 2): a bootstrap PR must be
 /// well-formed before the gate it introduces can mean anything.
 fn bootstrap(loaded: &Loaded, inputs: &Inputs<'_>, base: &str, head: &str) -> Result<Report, CliError> {
-    let problems = validate::run(&loaded.ws, inputs.backend.repo)?;
+    let problems = validate::run(&loaded.ws, inputs.backend.repo)?.problems;
     if let Some(first) = problems.first() {
         let rest = problems.len() - 1;
         return Err(CliError::Usage(format!(
@@ -784,11 +821,26 @@ fn bootstrap(loaded: &Loaded, inputs: &Inputs<'_>, base: &str, head: &str) -> Re
     Ok(pipeline::bootstrap(inputs, base, head))
 }
 
-fn cmd_run(common: &Common, what: run::What, id: &str, opts: run::Options) -> Result<Exit, CliError> {
+/// `id` is `None` for `--all`, which `kinds` narrows.
+fn cmd_run(
+    common: &Common,
+    what: run::What,
+    id: Option<&str>,
+    kinds: &[run_all::KindArg],
+    opts: run::Options,
+) -> Result<Exit, CliError> {
     let loaded = load(common)?;
     // In a shadow every run is recorded: `proob shadow report` reads them.
     let opts = run::Options { record: opts.record || shadow::is_shadow(&loaded.ws.root), ..opts };
-    run::run(&loaded.ws, &loaded.config.candidate(), &loaded.properties, what, id, opts)
+    let config = loaded.config.candidate();
+    match (id, what) {
+        (Some(id), _) => run::run(&loaded.ws, &config, &loaded.properties, what, id, opts),
+        (None, run::What::Check) => run_all::run(&loaded.ws, &config, &loaded.properties, kinds, opts),
+        (None, run::What::Score) => Err(CliError::Usage(
+            "`run score` takes one property's id: a score runs the check once per mutant, which takes too long for all of them"
+                .into(),
+        )),
+    }
 }
 
 fn cmd_init(common: &Common, opts: init::Options, projects: &[String]) -> Result<Exit, CliError> {

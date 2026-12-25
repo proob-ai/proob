@@ -9,15 +9,15 @@ use crate::cli::adapters::registry;
 use crate::cli::error::CliError;
 use crate::cli::workspace::{Workspace, parse_config_text};
 use proob_adapters::{AdapterError, Availability, availability};
-use proob_core::types::Kind;
+use proob_core::types::{Kind, Secs};
 use proob_effects::git::Repo;
 use proob_facts::config::{Config, Language};
 use proob_facts::convert;
 use proob_facts::paths::{CACHE_DIR, CONFIG};
-use proob_facts::property::{KindName, parse_property};
+use proob_facts::property::{KindName, PropertyFile, parse_property};
 use proob_facts::ulid;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
@@ -42,16 +42,35 @@ impl std::fmt::Display for Problem {
     }
 }
 
-/// Every problem in the working tree, in file order.
-pub fn run(ws: &Workspace, repo: &dyn Repo) -> Result<Vec<Problem>, CliError> {
+/// A property no check carries the label of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unchecked {
+    pub id: String,
+    pub title: String,
+}
+
+pub struct Findings {
+    pub problems: Vec<Problem>,
+    /// Empty while there are problems: one of them may be why a check was not found.
+    pub unchecked: Vec<Unchecked>,
+}
+
+/// Every problem in the working tree, in file order, and the properties without a check.
+pub fn run(ws: &Workspace, repo: &dyn Repo) -> Result<Findings, CliError> {
     let mut problems = Vec::new();
     let config = check_config(ws, &mut problems)?;
     let ids = check_properties(ws, config.waiver_max_days, &mut problems)?;
     let tracked = repo.ls_files().map_err(CliError::failed)?;
     check_cache_untracked(&tracked, &mut problems);
-    let owned = check_bindings(ws, &config, &ids, &mut problems);
+    let mut bound = BTreeSet::new();
+    let owned = check_bindings(ws, &config, &ids, &mut bound, &mut problems);
     check_tokens(ws, &tracked, &owned, &mut problems)?;
-    Ok(problems)
+    let unchecked = ids
+        .into_iter()
+        .filter(|(id, _)| problems.is_empty() && !bound.contains(id))
+        .map(|(id, d)| Unchecked { id: ulid::encode(id), title: d.title })
+        .collect();
+    Ok(Findings { problems, unchecked })
 }
 
 fn check_config(ws: &Workspace, problems: &mut Vec<Problem>) -> Result<Config, CliError> {
@@ -80,7 +99,15 @@ fn check_config(ws: &Workspace, problems: &mut Vec<Problem>) -> Result<Config, C
 /// A property file as `check_bindings` needs it: its path and declared kind.
 pub struct Declared {
     pub path: String,
+    pub title: String,
     pub kind: Option<KindName>,
+}
+
+/// What is wrong inside one property file that parses: a text left empty, or a value the core refuses.
+pub fn file_problems(file: &PropertyFile, now: Secs, waiver_max_days: u32) -> Vec<String> {
+    let texts = [("title", &file.title), ("statement", &file.statement), ("rationale", &file.rationale)];
+    let empty = texts.iter().filter(|(_, t)| t.trim().is_empty()).map(|(key, _)| format!("{key}: empty; fill it in"));
+    empty.chain(convert::property(file, now, waiver_max_days).err().map(|e| e.to_string())).collect()
 }
 
 /// Checks every property file and returns the declarations by id.
@@ -100,11 +127,10 @@ fn check_properties(
                 continue;
             }
         };
-        if let Err(e) = convert::property(&file, ws.now, waiver_max_days) {
-            problems.push(Problem::at(&path, None, e.to_string()));
-        }
+        problems.extend(file_problems(&file, ws.now, waiver_max_days).into_iter().map(|p| Problem::at(&path, None, p)));
         if let Ok(id) = ulid::decode(&file.id)
-            && let Some(other) = seen.insert(id, Declared { path: path.clone(), kind: file.kind })
+            && let Some(other) =
+                seen.insert(id, Declared { path: path.clone(), title: file.title.clone(), kind: file.kind })
         {
             problems.push(Problem::at(&path, None, format!("id {} is also the id of {}", file.id, other.path)));
         }
@@ -126,13 +152,15 @@ fn check_cache_untracked(tracked: &[String], problems: &mut Vec<Problem>) {
 /// Discovery through every configured adapter: a malformed, dangling, or
 /// duplicated token is a problem at its line, and so is a token whose id
 /// names no property, or a proof bound to a property that does not say
-/// `kind = "proof"` (its evidence would never count as positive). Returns
+/// `kind = "proof"` (its evidence would never count as positive). Adds the
+/// ids it finds a check for to `bound`. Returns
 /// the source suffix and roots the adapters own, which the grep below then
 /// leaves alone.
 fn check_bindings(
     ws: &Workspace,
     config: &Config,
     ids: &BTreeMap<u128, Declared>,
+    bound: &mut BTreeSet<u128>,
     problems: &mut Vec<Problem>,
 ) -> Vec<(&'static str, String)> {
     let adapters = match registry(config) {
@@ -149,6 +177,7 @@ fn check_bindings(
     for adapter in &adapters {
         match adapter.discover(&ws.root) {
             Ok(bindings) => {
+                bound.extend(bindings.iter().map(|b| b.id));
                 for b in &bindings {
                     match ids.get(&b.id) {
                         None => {

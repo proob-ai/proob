@@ -94,6 +94,12 @@ fn validate_rejects_a_versioned_token_and_a_token_without_a_property() {
     let r = RustRepo::new();
     let out = run(r.proob().arg("validate"));
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let (ok, named) = out.stdout.split_once('\n').expect("two parts");
+    assert_eq!(ok, "proob validate: ok (4 property files)");
+    assert!(named.starts_with("without a check: 1. Write the label"), "{named}");
+    assert!(named.ends_with(&format!(":\n  proob:{C}  Counting evens never exceeds the length\n")), "{named}");
+    let json = run(r.proob().args(["validate", "--json"])).json();
+    assert_eq!(json["without_check"].as_array().map(Vec::len), Some(1), "{json}");
     r.repo.write(
         "tests/props.rs",
         &r.repo.read("tests/props.rs").replace(&format!("// proob:{A}"), &format!("// proob:{A}:v2")),
@@ -732,4 +738,101 @@ fn a_shared_build_directory_never_lends_one_copys_proof_to_another() {
     }
     let second = check(&bad);
     assert_eq!(second.json()["outcome"]["result"], "proof_failed", "{}{}", second.stdout, second.stderr);
+}
+
+// ---------------------------------------------------------------------------
+// run check --all
+// ---------------------------------------------------------------------------
+
+#[test]
+fn run_all_goes_on_after_a_failure_and_names_what_has_no_check() {
+    let r = RustRepo::new();
+
+    // B fails, C has no check, and D after both still runs.
+    let out = run(r.proob().args(["run", "check", "--all"]));
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    let entries: Vec<&str> = out.stdout.lines().filter(|l| !l.starts_with(' ')).collect();
+    assert_eq!(
+        entries,
+        [
+            format!("passed     Sorting preserves length ({A})"),
+            format!("FAILED     Clamping stays within its bounds ({B})"),
+            format!("no check   Counting evens never exceeds the length ({C})"),
+            format!("passed     Evens are counted ({D})"),
+            "proob run check --all: 2 passed, 1 failed, 1 without a check (local run, unverified)".to_string(),
+        ]
+    );
+    assert!(out.stdout.contains("           counterexample: "), "{}", out.stdout);
+    assert!(out.stdout.contains("replay with --seed "), "{}", out.stdout);
+}
+
+#[test]
+fn run_all_passes_only_when_every_property_has_a_check_that_passed() {
+    let r = RustRepo::new();
+    let all = |args: &[&str]| run(r.proob().args(["run", "check", "--all"]).args(args));
+    r.repo.write(
+        "src/bounds.rs",
+        "pub fn clamp_to(x: i64, lo: i64, hi: i64) -> i64 {\n    if x < lo { lo } else { x.min(hi) }\n}\n",
+    );
+    let out = all(&["--json"]);
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    let report = out.json();
+    assert_eq!(report["exit"], 2);
+    let results: Vec<&Value> = report["rules"].as_array().expect("rules").iter().map(|r| &r["result"]).collect();
+    assert_eq!(results, ["passed", "passed", "no_check", "passed"]);
+    assert_eq!(report["rules"][1]["record"]["outcome"]["result"], "no_counterexample", "{report}");
+    assert!(report["rules"][2].get("record").is_none());
+
+    std::fs::remove_file(r.repo.root().join(format!("proob/properties/{C}.toml"))).expect("remove");
+    let out = all(&["--kind", "test"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.ends_with("proob run check --all: 3 passed (local run, unverified)\n"), "{}", out.stdout);
+
+    // A test that is left out tried nothing, and a file nobody filled in is an error of that
+    // property, not a property without a test.
+    let vacuous = r.repo.read("tests/vacuous.rs");
+    r.repo.write("tests/vacuous.rs", &vacuous.replace("#[test]\n", "#[test]\n#[ignore]\n"));
+    let made = run(r.proob().args(["new", "--json"])).json();
+    let out = all(&[]);
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    let unfilled = format!("errored    (no title) ({})", made["id"].as_str().expect("id"));
+    assert!(
+        out.stdout.contains(&unfilled) && out.stdout.contains("2 passed, 1 not tested, 1 errored"),
+        "{}",
+        out.stdout
+    );
+    let left_out = format!("not tested Evens are counted ({D})\n           not tested: the test is marked #[ignore]");
+    assert!(out.stdout.contains(&left_out), "{}", out.stdout);
+}
+
+#[test]
+fn run_all_never_passes_when_nothing_ran() {
+    let r = RustRepo::new();
+    let refused = |args: &[&str], why: &str| {
+        let out = run(r.proob().arg("run").args(args));
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{args:?}: {}", out.stderr);
+        assert!(out.stderr.contains(why), "{args:?}: {}", out.stderr);
+    };
+    refused(&["check"], "--all");
+    refused(&["check", "--all", A], "cannot be used with");
+    refused(&["check", "--all", "--seed", "7"], "cannot be used with");
+    refused(&["score", "--all"], "takes one property's id");
+    refused(&["check", "--all", "--kind", "proof"], "no check ran: no property of that kind");
+
+    // One label proob cannot read hides which checks exist.
+    let props = r.repo.read("tests/props.rs");
+    r.repo.write("tests/props.rs", &props.replace(&format!("// proob:{A}"), &format!("// proob:{A}:v2")));
+    refused(&["check", "--all"], "no check ran: tests/props.rs:12: binding token");
+
+    // Without an adapter no property can have a check.
+    let config = r.repo.read("proob/config.toml");
+    let policy = &config[config.find("[policy]").expect("a policy")..];
+    let before = config.split("[[adapters]]").next().expect("text");
+    r.repo.write("proob/config.toml", &format!("{}\n{policy}", before.split("[policy]").next().expect("text")));
+    let out = run(r.proob().args(["run", "check", "--all"]));
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("4 without a check"), "{}", out.stdout);
+
+    std::fs::remove_dir_all(r.repo.root().join("proob/properties")).expect("remove");
+    refused(&["check", "--all"], "no check ran: there is no property");
 }
