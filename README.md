@@ -21,11 +21,11 @@ A real run in Claude Code on python-semver, rolled back to the commit before its
 
 ## Does it find real bugs?
 
-We collected 15 bugs from popular Python and Rust libraries, among them more-itertools, cattrs, packaging, tomlkit, bytes, and time. Each had slipped past the library's own test suite and was later fixed by its maintainers. We rolled each library back to the commit before the fix and ran proob with no hint that anything was wrong.
+We collected 15 bugs from popular Python and Rust libraries, among them more-itertools, cattrs, packaging, tomlkit, bytes, and time. Each had slipped past the library's own test suite and was later fixed by its maintainers. We rolled each library back to the commit before the fix and ran proob. We did not tell the agent about the bug, but the test was not fully blind: its working folder was named after the bug, and a list of the bugs was probably within its reach. We can no longer check whether that helped; without it, the counts below might be lower.
 
 **It found 14 of the 15.** Ten of those bugs were fixed after the AI model's training data ends, so it could not have remembered them. It found 9 of the 10.
 
-On 29 October 2026, it also found **10 unfixed bugs** in the latest attrs, rich, vaultwarden, python-semver, rust-url, and tomlkit. Three have been fixed since: one each in python-semver 3.1.3 and vaultwarden 1.38.0, and one in tomlkit, merged but not yet released as of 24 December 2026. About four of every five failures it reported were real bugs (46 of 59). Of the rest, 11 were checks that assumed more than the library promises, and 2 are disputed.
+On 29 October 2026, it also found **10 unfixed bugs** in the latest attrs, rich, vaultwarden, python-semver, rust-url, and tomlkit. Three have been fixed since: one each in python-semver 3.1.3 and vaultwarden 1.38.0, and one in tomlkit, merged but not yet released as of 24 December 2026. About four of every five failures it reported were real bugs (46 of 59). Of the rest, 11 were checks that assumed more than the library promises, and 2 are disputed. Of the 46, 26 were catches of already fixed bugs, in runs set up the same way as above, so this share may be too high as well.
 
 In 501 simulated scenarios, some built to trick it, proob **never once reported a broken property as holding**.
 

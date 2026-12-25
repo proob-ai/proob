@@ -8,7 +8,7 @@ Each release is measured the same way, with methods taken from software testing 
 - **Time to bug.** Many independent seeds per bug, reported as distributions, following Klees et al., "Evaluating Fuzz Testing" (CCS 2018).
 - **Verdict soundness.** Verdicts scored with the SV-COMP scheme, where a wrong `Holds` costs sixteen times what a right one earns.
 
-Results for v0.0.1 ([full report](../bench/results/v0.0.1.md)), on 11 developer-fixed bugs from 11 libraries, 3 blind trials each:
+Results for v0.0.1 ([full report](../bench/results/v0.0.1.md)), on 11 developer-fixed bugs from 11 libraries, 3 trials each:
 
 | Measure | Result |
 |---|---|
@@ -18,6 +18,8 @@ Results for v0.0.1 ([full report](../bench/results/v0.0.1.md)), on 11 developer-
 | Reported failures that were real bugs | 39 of 44, 89% |
 | New bugs found in current releases | 5, in python-semver, rust-url, and tomlkit |
 | Cost of the full agent flow | median 7 minutes and $1.85 per trial |
+
+**No run on the bug sets was fully blind, in any release on this page.** The agent was not told about the bug, but its working folder was named after it, and a list of the bugs was probably within its reach. We can no longer check whether that helped. Without it, the catches, and the share of reported failures that were real bugs, might be lower.
 
 The libraries: more-itertools, tomlkit, humanize, cachetools, python-semver, packaging, bidict (Python); chrono, unicode-segmentation, rust-url, toml (Rust). The one miss, bidict, was missed in all three trials. All fixes date from 2025 and 2026, so the agent's model may have seen some of them; the next bug set adds bugs fixed after its training cutoff.
 
@@ -49,4 +51,4 @@ Every change to proob is measured against the previous version on the bug set's 
 | v0.2.4 ([results](../bench/results/v0.2.4.md)) | fail-closed: short Hypothesis runs and plain tests, TLC over no state, deleted properties, JUnit `<error>` | not rerun | not rerun |
 | v0.2.5 ([results](../bench/results/v0.2.5.md)) | the gate ends red when it cannot judge or a check is removed; a test runs its own number of cases; approvals only from the repository `origin` names | not rerun | not rerun |
 
-The [v0.1.0-rc1 results](../bench/results/v0.1.0-rc1.md) add a second, stricter test: **10 real bugs fixed after the agent model's training cutoff, so it cannot have seen them. proob caught 9, one trial each.** Across every held-out bug, 18 of 20 trials caught their bug (90%, 95% interval 70% to 97%). On 260 generated verdicts, scored the SV-COMP way, proob never said `Holds` where the code did not hold. A strength score on indexmap now takes 66 seconds instead of 700.
+The [v0.1.0-rc1 results](../bench/results/v0.1.0-rc1.md) add a second, stricter test: **10 real bugs fixed after the agent model's training cutoff, so it cannot have seen them. proob caught 9, one trial each.** These trials were not fully blind either (see above). Across every held-out bug, 18 of 20 trials caught their bug (90%, 95% interval 70% to 97%). On 260 generated verdicts, scored the SV-COMP way, proob never said `Holds` where the code did not hold. A strength score on indexmap now takes 66 seconds instead of 700.

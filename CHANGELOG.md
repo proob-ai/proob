@@ -89,6 +89,12 @@ version as a comment.
 - **A run of no cases is refused.** `proob run check --budget 0` passed with
   "no counterexample in 0 cases"; it is now a usage error, and
   `scheduled_cases = 0` in `proob/config.toml` is refused.
+- The README no longer says that proob found 14 of 15 known bugs "with no hint
+  that anything was wrong". The agent was not told about the bug, but its
+  working folder was named after it, and a list of the bugs was probably within
+  its reach. The counts stay as measured; without these hints they might be
+  lower. The benchmark page, its method and the reports for v0.0.1, v0.1.0-rc1
+  and v0.1.0 say so too.
 
 ## v0.2.5 (2026-12-25)
 

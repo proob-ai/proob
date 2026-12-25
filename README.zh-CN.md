@@ -1,4 +1,4 @@
-<!-- translated from README.md sha256:567afb82bbbccef82552a89df00b7c1ad3c1cfa3125d7118404f67b4bd72e899 -->
+<!-- translated from README.md sha256:824d585a1a5edac1165750fd5b9935f134ceec2dc4bef13b3b90c197399fb414 -->
 # proob
 
 [![ci](https://github.com/proob-ai/proob/actions/workflows/ci.yml/badge.svg)](https://github.com/proob-ai/proob/actions/workflows/ci.yml)
@@ -22,11 +22,11 @@
 
 ## 它真的能找到缺陷吗？
 
-我们从流行的 Python 和 Rust 库中收集了 15 个缺陷，包括 more-itertools、cattrs、packaging、tomlkit、bytes 和 time。每一个都曾逃过该库自己的测试套件，后来由维护者修复。我们把每个库回退到修复之前的提交，然后在没有任何提示的情况下运行 proob。
+我们从流行的 Python 和 Rust 库中收集了 15 个缺陷，包括 more-itertools、cattrs、packaging、tomlkit、bytes 和 time。每一个都曾逃过该库自己的测试套件，后来由维护者修复。我们把每个库回退到修复之前的提交，然后运行 proob。我们没有把缺陷告诉智能体，但这个测试并非完全盲测：它的工作文件夹以该缺陷命名，而且它很可能可以读到一份缺陷清单。我们已无法查证这是否帮到了它；如果没有这些线索，下面的数字可能会更低。
 
 **它找到了 15 个中的 14 个。** 其中 10 个缺陷是在 AI 模型的训练数据截止之后才修复的，所以它不可能记得它们。这 10 个中它找到了 9 个。
 
-2026 年 10 月 29 日，它还在 attrs、rich、vaultwarden、python-semver、rust-url 和 tomlkit 当时的最新版本中找到了 **10 个尚未修复的缺陷**。其中 3 个后来已修复：python-semver 3.1.3 和 vaultwarden 1.38.0 各修复一个，tomlkit 的一个修复已合并，但截至 2026 年 12 月 24 日尚未发布。它报告的失败中，大约每五个有四个是真实缺陷（59 个中的 46 个）。其余的里面，11 个是检查假设了库并未承诺的行为，另外 2 个是否算缺陷尚有争议。
+2026 年 10 月 29 日，它还在 attrs、rich、vaultwarden、python-semver、rust-url 和 tomlkit 当时的最新版本中找到了 **10 个尚未修复的缺陷**。其中 3 个后来已修复：python-semver 3.1.3 和 vaultwarden 1.38.0 各修复一个，tomlkit 的一个修复已合并，但截至 2026 年 12 月 24 日尚未发布。它报告的失败中，大约每五个有四个是真实缺陷（59 个中的 46 个）。其余的里面，11 个是检查假设了库并未承诺的行为，另外 2 个是否算缺陷尚有争议。这 46 个中有 26 个是找到了已经修复的缺陷，来自与上文设置相同的运行，所以这个比例也可能偏高。
 
 在 501 个模拟场景中（其中一些专门用来欺骗它），proob **从未把一条已被破坏的性质报告为成立**。
 
