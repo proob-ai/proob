@@ -71,8 +71,9 @@ vacuous example per language. The rules that hold in every language:
   vacuous; verify will score it `killed 0` and the property will never leave
   `Checked (tested, strength pending)`.
 - No seed, no case count, no `ProptestConfig`, no `@settings(max_examples=…)`, no `derandomize`,
-  no `#[ignore]`, no skip marker. proob passes the seed and budget to the runner itself; anything
-  you hard-code is overridden or, worse, hides a counterexample from the seed that replays it.
+  no `#[ignore]`, no skip marker. proob passes the seed and at least 256 cases to the runner itself. A
+  count you hard-code sets how long every gate run takes, and a hard-coded seed always tries the
+  same inputs.
 - Place it where the team places tests of that module (the same `tests/` crate or `#[cfg(test)]`
   module, the same pytest package), reusing their strategy helpers. Do not create a new test
   layout for proob.
@@ -134,15 +135,16 @@ out are what the team approves:
 "${CLAUDE_PLUGIN_ROOT}/scripts/proob" run check <id> --json --record
 ```
 
-`validate` catches a malformed or misplaced token (`binding token … is not proob:<ULID>`, `names no
-property`, `is already bound at`); fix the token, not the property. `run check` compiles and runs
-the one bound test through the language runner with the adapter's seed and budget, prints one JSON
-line, and with `--record` appends the same line to `proob/.cache/results/results.jsonl` (an
-untracked file). Keep the line verbatim; quote from it rather than retyping numbers. Exit codes:
-0 passed, verified, or no violation; 1 counterexample, proof failed, or violation; 2 errored or
-usage. A Kani run compiles the crate under Kani's own nightly and can take minutes. A TLC run
-needs `java` on `PATH` and `PROOB_TLA2TOOLS` naming a `tla2tools.jar`; proob copies the spec to a
-temporary directory and writes nothing into the repository.
+`validate` catches a malformed or misplaced token (`binding token … is not proob:<ULID>`, `names
+no property`, `is already bound at`); fix the token, not the property. `run check` compiles and
+runs the one bound test through the language runner with the adapter's seed, at the test's own
+case count and at least 256, prints one JSON line, and with `--record` appends the same line to
+`proob/.cache/results/results.jsonl` (an untracked file). Keep the line verbatim; quote from it
+rather than retyping numbers. Exit codes: 0 passed, verified, or no violation; 1 counterexample,
+proof failed, or violation; 2 errored or usage. A Kani run compiles the crate under Kani's own
+nightly and can take minutes. A TLC run needs `java` on `PATH` and `PROOB_TLA2TOOLS` naming a
+`tla2tools.jar`; proob copies the spec to a temporary directory and writes nothing into the
+repository.
 
 The result that counts is the one `run check` gives from `proob/config.toml` as it will be
 committed: the gate and the evidence run replay that and nothing else. A Rust test that compiles
@@ -161,10 +163,11 @@ Never run the check in a scratch copy, or with flags of your own, and report tha
 Quote the JSON `outcome` and `replay` fields. The wording per `outcome.result`:
 
 - `no_counterexample`: "passed locally (seed `replay.seed`, `outcome.budget` cases): unverified
-  until the default-branch run". Not "holds", not "verified", not "proven". A local pass is a
-  reason to open the PR, nothing more.
+  until the default-branch run". When `outcome.budget` is absent, write "no case count".
+  Not "holds", not "verified", not "proven". A local pass is a reason to open the PR, nothing more.
 - `counterexample`: give `outcome.witness` and `replay.seed` verbatim, the replay command
-  `proob run check <id> --seed <seed>`, and exactly two exits for the human: fix the code, or amend
+  `proob run check <id> --seed <seed> --budget <replay.cases>` (no `--budget` when `replay.cases` is
+  absent), and exactly two exits for the human: fix the code, or amend
   the statement as a new PR to the property file, which re-enters review. Then stop. You do not
   pick an exit, do not edit the property file, do not loosen the generators or the assertion, and
   do not add `#[ignore]`. Until an exit is taken the gate will show this property as

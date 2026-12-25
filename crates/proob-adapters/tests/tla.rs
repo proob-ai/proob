@@ -8,7 +8,8 @@ use proob_adapters::tla::TlaAdapter;
 use proob_adapters::tla::check::{outcome, plan, stopped};
 use proob_adapters::tla::tools::{JAR_ENV, Resolution, Tools, resolve};
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, CheckOutcome, RegistryError, ScoreOutcome, Seed, TokenProblem, WITNESS_CAP,
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, RegistryError, ScoreOutcome, Seed, TokenProblem,
+    WITNESS_CAP,
 };
 use proob_core::types::Kind;
 use proob_facts::parsers::tlc::classify;
@@ -256,7 +257,7 @@ fn a_run_that_never_finished_is_errored() {
 fn without_the_jar_check_and_score_are_errored_with_how_to_set_it() {
     let adapter = TlaAdapter::at(".").with_tool_env(vec![(OsString::from(JAR_ENV), OsString::new())]);
     let b = binding(MUTUAL_EXCLUSION);
-    let check = adapter.check(&fixture(), &b, Budget::DEFAULT, Seed(0)).expect("runs");
+    let check = adapter.check(&fixture(), &b, Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs");
     assert!(reason(&check.outcome).contains("set PROOB_TLA2TOOLS"), "{:?}", check.outcome);
     let score = adapter.score(&fixture(), &b, &[]).expect("runs");
     assert!(matches!(&score.outcome, ScoreOutcome::Errored { reason } if reason.starts_with("TLC was not found")));
@@ -308,15 +309,18 @@ fn tlc_finds_no_violation_of_the_holding_invariant_and_a_trace_for_the_others() 
     }
     let before = listing(&fixture());
     let adapter = TlaAdapter::at(".");
-    let holds = adapter.check(&fixture(), &binding(MUTUAL_EXCLUSION), Budget::DEFAULT, Seed(0)).expect("runs");
+    let holds =
+        adapter.check(&fixture(), &binding(MUTUAL_EXCLUSION), Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs");
     assert_eq!(holds.outcome, CheckOutcome::NoViolation);
     assert_eq!(holds.unchecked, ["CountBelowTwo", "SomeoneEnters"], "the cfg's other checks are named");
     let names: Vec<&str> = holds.tool_versions.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(names, ["java", "tlc"]);
-    let fails = adapter.check(&fixture(), &binding(COUNT_BELOW_TWO), Budget::DEFAULT, Seed(0)).expect("runs");
+    let fails =
+        adapter.check(&fixture(), &binding(COUNT_BELOW_TWO), Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs");
     let CheckOutcome::Violation { trace } = &fails.outcome else { panic!("{:?}", fails.outcome) };
     assert!(trace.starts_with("Invariant CountBelowTwo is violated.\nState 1:"), "{trace}");
-    let temporal = adapter.check(&fixture(), &binding(SOMEONE_ENTERS), Budget::DEFAULT, Seed(0)).expect("runs");
+    let temporal =
+        adapter.check(&fixture(), &binding(SOMEONE_ENTERS), Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs");
     assert!(
         matches!(&temporal.outcome, CheckOutcome::Violation { trace } if trace.starts_with("Temporal property SomeoneEnters"))
     );
@@ -345,7 +349,7 @@ fn an_init_that_admits_no_state_is_errored_not_a_pass() {
         .into_iter()
         .find(|b| b.id == id(MUTUAL_EXCLUSION))
         .expect("bound");
-    let out = adapter.check(copy.path(), &b, Budget::DEFAULT, Seed(0)).expect("runs");
+    let out = adapter.check(copy.path(), &b, Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs");
     assert!(reason(&out.outcome).contains("0 reachable states"), "{:?}", out.outcome);
 }
 

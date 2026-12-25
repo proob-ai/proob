@@ -20,6 +20,8 @@ pub struct TestCase {
     /// nextest: the test path inside the binary, such as `m::my_test`.
     pub name: String,
     pub status: CaseStatus,
+    /// What the test printed (`system-out`, then `system-err`), when the report stores it.
+    pub printed: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +67,8 @@ pub fn parse_junit(text: &str) -> Result<JUnitReport, ParseError> {
 fn case_of(e: &Element) -> Result<TestCase, ParseError> {
     let name = e.attr("name").ok_or_else(|| ParseError::Schema("junit: testcase without a name".into()))?;
     let classname = e.attr("classname").unwrap_or_default();
-    Ok(TestCase { classname: classname.to_string(), name: name.to_string(), status: status_of(e) })
+    let printed = ["system-out", "system-err"].iter().flat_map(|s| e.children_named(s)).map(Element::text).collect();
+    Ok(TestCase { classname: classname.to_string(), name: name.to_string(), status: status_of(e), printed })
 }
 
 /// A `failure` wins over an `error` on the same case (pytest adds a teardown

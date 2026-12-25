@@ -15,7 +15,7 @@ use proob_adapters::verus::score::{Fate, fate};
 use proob_adapters::verus::tools::{Resolution, Toolchain, resolve};
 use proob_adapters::verus::{VerusAdapter, parse_check_ref};
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, CheckOutcome, ProofMeasure, ScoreOutcome, Seed, TokenProblem,
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, ProofMeasure, ScoreOutcome, Seed, TokenProblem,
 };
 use proob_core::types::Kind;
 use proob_facts::ulid;
@@ -320,7 +320,10 @@ fn property_derived_values_pass_the_grammars_first() {
     assert!(Checked::identifier("clamp").is_ok());
     let mut b = binding(&fixture(), A);
     b.check_ref = "clamp clamp*".to_string();
-    assert!(matches!(adapter().check(&fixture(), &b, Budget(1), Seed(1)), Err(AdapterError::Binding { .. })));
+    assert!(matches!(
+        adapter().check(&fixture(), &b, Cases::Exactly(Budget(1)), Seed(1)),
+        Err(AdapterError::Binding { .. })
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +433,8 @@ fn the_annotated_item_verifies_and_the_versions_are_recorded() {
         return;
     }
     let started = Instant::now();
-    let out = adapter().check(&fixture(), &binding(&fixture(), A), Budget(1), Seed(1)).expect("check runs");
+    let out =
+        adapter().check(&fixture(), &binding(&fixture(), A), Cases::Exactly(Budget(1)), Seed(1)).expect("check runs");
     eprintln!("check(clamp) took {:?}", started.elapsed());
     assert_eq!(
         out.outcome,
@@ -457,7 +461,7 @@ fn a_second_check_of_an_unchanged_crate_still_reports_a_verdict() {
     let copy = copy_fixture();
     let adapter = copy_adapter();
     let b = adapter.discover(copy.path()).expect("discovery").into_iter().find(|b| b.id == id(A)).expect("bound");
-    let first = adapter.check(copy.path(), &b, Budget(1), Seed(1)).expect("check runs");
+    let first = adapter.check(copy.path(), &b, Cases::Exactly(Budget(1)), Seed(1)).expect("check runs");
     assert_eq!(
         first.outcome,
         CheckOutcome::Verified { measure: ProofMeasure::Verus { rlimit: 10 } },
@@ -470,7 +474,7 @@ fn a_second_check_of_an_unchanged_crate_still_reports_a_verdict() {
             .join(proob_adapters::verus::check::CACHEDIR_TAG)
             .is_file()
     );
-    let second = adapter.check(copy.path(), &b, Budget(1), Seed(1)).expect("check runs");
+    let second = adapter.check(copy.path(), &b, Cases::Exactly(Budget(1)), Seed(1)).expect("check runs");
     assert_eq!(
         second.outcome,
         CheckOutcome::Verified { measure: ProofMeasure::Verus { rlimit: 10 } },
@@ -488,7 +492,9 @@ fn a_bug_in_the_implementation_fails_the_proof_with_diagnostics() {
     edit(copy.path(), "clamp/src/lib.rs", |t| {
         t.replace("    if x < lo {\n        lo\n", "    if x < lo {\n        hi\n")
     });
-    let out = copy_adapter().check(copy.path(), &binding(copy.path(), A), Budget(1), Seed(1)).expect("check runs");
+    let out = copy_adapter()
+        .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(1)), Seed(1))
+        .expect("check runs");
     match out.outcome {
         CheckOutcome::ProofFailed { diagnostics } => {
             assert!(!diagnostics.is_empty());
@@ -499,7 +505,9 @@ fn a_bug_in_the_implementation_fails_the_proof_with_diagnostics() {
     }
     // The weak item is still fine: a failed crate fails every property in it,
     // because any proof in the crate may rest on the broken one.
-    let weak = copy_adapter().check(copy.path(), &binding(copy.path(), B), Budget(1), Seed(1)).expect("check runs");
+    let weak = copy_adapter()
+        .check(copy.path(), &binding(copy.path(), B), Cases::Exactly(Budget(1)), Seed(1))
+        .expect("check runs");
     assert!(matches!(weak.outcome, CheckOutcome::ProofFailed { .. }), "{:?}", weak.outcome);
 }
 
@@ -512,7 +520,9 @@ fn a_type_error_is_errored_not_a_failed_proof() {
     edit(copy.path(), "clamp/src/lib.rs", |t| {
         t.replace("    if a < b {\n        a\n", "    let _bad: u8 = a;\n    if a < b {\n        a\n")
     });
-    let out = copy_adapter().check(copy.path(), &binding(copy.path(), B), Budget(1), Seed(1)).expect("check runs");
+    let out = copy_adapter()
+        .check(copy.path(), &binding(copy.path(), B), Cases::Exactly(Budget(1)), Seed(1))
+        .expect("check runs");
     match out.outcome {
         CheckOutcome::Errored { reason } => assert!(reason.contains("mismatched types"), "{reason}"),
         other => panic!("{other:?}"),
@@ -616,7 +626,9 @@ fn a_missing_toolchain_yields_errored_with_the_hint() {
         (OsString::from("HOME"), home.path().as_os_str().to_os_string()),
     ];
     let none = VerusAdapter::at(".").with_tool_env(env);
-    let out = none.check(&fixture(), &binding(&fixture(), A), Budget(1), Seed(1)).expect("check returns a result");
+    let out = none
+        .check(&fixture(), &binding(&fixture(), A), Cases::Exactly(Budget(1)), Seed(1))
+        .expect("check returns a result");
     assert!(
         matches!(&out.outcome, CheckOutcome::Errored { reason } if reason.contains("Verus toolchain was not found")),
         "{:?}",

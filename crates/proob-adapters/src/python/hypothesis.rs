@@ -3,7 +3,7 @@
 //! that load the profile and fix the seed, the environment that keeps
 //! `.hypothesis/` out of the tree, and the shape of a failure's text, from
 //! which the witness is read.
-use crate::Budget;
+use crate::{Budget, Cases};
 
 pub const PROFILE: &str = "proob";
 pub const PLUGIN_MODULE: &str = "proob_hypothesis";
@@ -25,7 +25,17 @@ pub const NO_BYTECODE_ENV: &str = "PYTHONDONTWRITEBYTECODE";
 /// ([`RECORDS_FILE`] beside the module, one line per [`Ran`]): a test's own
 /// `@settings` overrides the profile, and a plain test never runs Hypothesis
 /// at all, so the budget alone does not say how many examples ran.
-pub fn plugin_text(budget: Budget) -> String {
+///
+/// In a check (`Some`) the profile takes the larger of the minimum and the
+/// count of the profile the project loads, or with `--budget` that number,
+/// which then also replaces the test's own. A score (`None`) runs
+/// [`Budget::DEFAULT`] or the test's own.
+pub fn plugin_text(cases: Option<Cases>) -> String {
+    let (budget, raise, exact) = match cases {
+        None => (Budget::DEFAULT, "False", "False"),
+        Some(Cases::AtLeast(b)) => (b, "True", "False"),
+        Some(Cases::Exactly(b)) => (b, "False", "True"),
+    };
     format!(
         "\"\"\"Written by proob for one run; never read from the repository.\"\"\"\n\
          from hypothesis import settings\n\
@@ -38,8 +48,9 @@ pub fn plugin_text(budget: Budget) -> String {
          \x20   derandomize=False,\n\
          \x20   print_blob=True,\n\
          )\n\
+         _CASES, _RAISE, _EXACT = {}, {raise}, {exact}\n\
          {RECORDER}",
-        budget.0
+        budget.0, budget.0
     )
 }
 
@@ -84,11 +95,21 @@ def _valid(stats):
         return "-"
 
 
+@_pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    # After Hypothesis's own hook and the project's: settings.default is the project's profile.
+    cases = max(_CASES, settings.default.max_examples) if _RAISE else _CASES
+    settings.register_profile("proob", settings.get_profile("proob"), max_examples=cases)
+    settings.load_profile("proob")
+
+
 @_pytest.hookimpl(hookwrapper=True, trylast=True)
 def pytest_runtest_call(item):
     obj = getattr(item, "obj", None)
     given = obj is not None and _is_given(obj)
     own = getattr(obj, "_hypothesis_internal_use_settings", None) if given else None
+    if own is not None and _EXACT:
+        own = obj._hypothesis_internal_use_settings = settings(own, max_examples=_CASES)
     current = own if own is not None else settings.default
     runs = []
     outer = _collector.value
@@ -280,7 +301,7 @@ mod tests {
 
     #[test]
     fn plugin_carries_the_budget_and_the_profile_name() {
-        let text = plugin_text(Budget(40));
+        let text = plugin_text(Some(Cases::Exactly(Budget(40))));
         assert!(
             text.contains("max_examples=40,")
                 && text.contains("\"proob\",")

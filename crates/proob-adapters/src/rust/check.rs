@@ -1,7 +1,8 @@
 //! `check` for a Rust binding: one `cargo nextest run` selecting exactly the
-//! bound test, with the adapter's seed and budget in proptest's environment,
+//! bound test, with the adapter's seed and case count in proptest's environment,
 //! and a tool-specific nextest profile whose only setting is a JUnit report
-//! at a temporary path. The repository's own `.config/nextest.toml` stays in
+//! at a temporary path. A run nobody gave a budget goes first at the test's own
+//! count, which proptest prints, and again at the minimum when that is higher. The repository's own `.config/nextest.toml` stays in
 //! force underneath (it is a member of the binding set for that reason); the
 //! tool config only adds the profile. The build goes to the tree's own
 //! directory (`target::target_base`), never one another copy builds in.
@@ -10,7 +11,8 @@ use crate::rust::tools::{Need, Resolution, resolve};
 use crate::rust::{CheckRef, Features, RustAdapter, parse_check_ref, proptest};
 use crate::target::{build_in, target_base};
 use crate::{
-    AdapterError, Binding, Budget, Check, CheckOutcome, Seed, ToolVersions, Witness, WitnessPolicy, cap, exit_text,
+    AdapterError, Binding, Cases, Check, CheckOutcome, Count, Seed, ToolVersions, Witness, WitnessPolicy, cap,
+    exit_text,
 };
 use proob_facts::parsers::junit::{CaseStatus, JUnitReport, parse_junit};
 use std::path::{Path, PathBuf};
@@ -33,6 +35,8 @@ pub struct Plan {
 pub fn config_text(junit: &Path) -> String {
     let mut junit_table = toml::Table::new();
     junit_table.insert("path".into(), toml::Value::String(junit.to_string_lossy().into_owned()));
+    // proptest prints the count a test sets for itself; a passing test's output is dropped otherwise.
+    junit_table.insert("store-success-output".into(), toml::Value::Boolean(true));
     let mut profile = toml::Table::new();
     profile.insert("junit".into(), toml::Value::Table(junit_table));
     let mut profiles = toml::Table::new();
@@ -52,7 +56,7 @@ pub fn plan(
     r: &CheckRef,
     features: &Features,
     tmp: &Path,
-    budget: Budget,
+    cases: &str,
     seed: Seed,
 ) -> Result<Plan, AdapterError> {
     let junit = tmp.join(JUNIT_FILE);
@@ -71,7 +75,8 @@ pub fn plan(
         .cwd(root)
         .env("CARGO_TERM_COLOR", "never")
         .env(proptest::RNG_SEED, seed.0.to_string())
-        .env(proptest::CASES, budget.0.to_string())
+        .env(proptest::CASES, cases)
+        .env(proptest::MARKER, "1")
         .env(proptest::DISABLE_FAILURE_PERSISTENCE, "1");
     Ok(Plan { command, junit })
 }
@@ -80,7 +85,7 @@ pub fn run(
     adapter: &RustAdapter,
     repo: &Path,
     binding: &Binding,
-    budget: Budget,
+    cases: Cases,
     seed: Seed,
 ) -> Result<Check, AdapterError> {
     let r = parse_check_ref(&binding.check_ref)?;
@@ -91,26 +96,52 @@ pub fn run(
     };
     let tmp = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
     let target = target_base(&root, adapter.tool_env())?;
-    let plan = plan(&tools.cargo, &root, &target, &r, adapter.features(), tmp.path(), budget, seed)?;
-    let out = match plan.command.clone().envs(adapter.tool_env()).run() {
-        Ok(out) => out,
-        Err(e) => return Ok(errored(format!("nextest did not run: {e}"), tools.versions)),
+    let once = |count: &str| -> Result<Result<JUnitReport, String>, AdapterError> {
+        let plan = plan(&tools.cargo, &root, &target, &r, adapter.features(), tmp.path(), count, seed)?;
+        // A second run must never read the first one's report.
+        let _ = std::fs::remove_file(&plan.junit);
+        Ok(reported(&plan, adapter))
     };
-    let report = match std::fs::read_to_string(&plan.junit) {
-        Ok(text) => text,
-        Err(_) => {
-            let tail = cap(String::from_utf8_lossy(&out.stderr).trim(), 600);
-            return Ok(errored(
-                format!("nextest produced no report (exit {}); last output: {tail}", exit_text(out.code)),
-                tools.versions,
-            ));
-        }
-    };
-    let outcome = match parse_junit(&report) {
-        Ok(parsed) => outcome_of(&parsed, &r, budget, seed, adapter.witness()),
-        Err(e) => CheckOutcome::Errored { reason: format!("nextest's JUnit report could not be read: {e}") },
-    };
+    let judged = |report: &JUnitReport, ran| outcome_of(report, &r, ran, seed, adapter.witness());
+    let outcome = match cases {
+        Cases::Exactly(budget) => once(&budget.0.to_string())?
+            .map(|report| judged(&report, proptest::given_count(printed(&report, &r), budget))),
+        Cases::AtLeast(least) => match once(proptest::OWN_COUNT)? {
+            Err(reason) => Err(reason),
+            Ok(report) => {
+                let own = proptest::own_count(printed(&report, &r));
+                let raised = match own {
+                    Count::Cases(n) if n < least => Some(Count::Cases(least)),
+                    // Unknown, and so maybe below the minimum.
+                    Count::Unread => Some(Count::Unread),
+                    Count::Cases(_) | Count::NoCases => None,
+                };
+                match (judged(&report, own), raised) {
+                    (CheckOutcome::NoCounterexample { .. }, Some(raised)) => {
+                        once(&least.0.to_string())?.map(|report| judged(&report, raised))
+                    }
+                    (outcome, _) => Ok(outcome),
+                }
+            }
+        },
+    }
+    .unwrap_or_else(|reason| CheckOutcome::Errored { reason });
     Ok(Check { outcome, tool_versions: tools.versions, unchecked: Vec::new() })
+}
+
+/// One nextest run's report, or why there is none.
+fn reported(plan: &Plan, adapter: &RustAdapter) -> Result<JUnitReport, String> {
+    let out = plan.command.clone().envs(adapter.tool_env()).run().map_err(|e| format!("nextest did not run: {e}"))?;
+    let text = std::fs::read_to_string(&plan.junit).map_err(|_| {
+        let tail = cap(String::from_utf8_lossy(&out.stderr).trim(), 600);
+        format!("nextest produced no report (exit {}); last output: {tail}", exit_text(out.code))
+    })?;
+    parse_junit(&text).map_err(|e| format!("nextest's JUnit report could not be read: {e}"))
+}
+
+/// What the bound test printed.
+fn printed<'a>(report: &'a JUnitReport, r: &CheckRef) -> &'a str {
+    report.case(r.binary_id.as_str(), r.test_path.as_str()).map_or("", |c| c.printed.as_str())
 }
 
 fn errored(reason: String, tool_versions: ToolVersions) -> Check {
@@ -118,17 +149,15 @@ fn errored(reason: String, tool_versions: ToolVersions) -> Check {
 }
 
 /// The bound test's case in the report, mapped to an outcome.
-pub fn outcome_of(
-    report: &JUnitReport,
-    r: &CheckRef,
-    budget: Budget,
-    seed: Seed,
-    policy: WitnessPolicy,
-) -> CheckOutcome {
+pub fn outcome_of(report: &JUnitReport, r: &CheckRef, ran: Count, seed: Seed, policy: WitnessPolicy) -> CheckOutcome {
     match report.case(r.binary_id.as_str(), r.test_path.as_str()).map(|c| &c.status) {
-        Some(CaseStatus::Passed) => CheckOutcome::NoCounterexample { budget, replay: seed },
+        Some(CaseStatus::Passed) => CheckOutcome::NoCounterexample { ran, replay: seed },
         Some(CaseStatus::Failed { message, body }) => CheckOutcome::Counterexample {
             witness: Witness::new(policy, &proptest::witness_text(message, body)),
+            budget: match ran {
+                Count::Cases(n) => Some(n),
+                Count::Unread | Count::NoCases => None,
+            },
             replay: seed,
         },
         Some(CaseStatus::Errored { message, .. }) => CheckOutcome::Errored {
@@ -153,6 +182,7 @@ pub fn outcome_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Budget;
     use crate::rust::parse_check_ref;
 
     #[test]
@@ -162,7 +192,7 @@ mod tests {
         )
         .expect("parses");
         let r = parse_check_ref("pkg::props m::t").expect("ref");
-        match outcome_of(&report, &r, Budget(256), Seed(1), WitnessPolicy::Full) {
+        match outcome_of(&report, &r, Count::Cases(Budget(256)), Seed(1), WitnessPolicy::Full) {
             CheckOutcome::Errored { reason } => {
                 assert!(reason.contains("signal 9") && reason.contains("m::t"), "{reason}")
             }

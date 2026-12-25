@@ -5,7 +5,9 @@
 use proob_adapters::argv::Checked;
 use proob_adapters::mutation::Limits;
 use proob_adapters::rust::{Features, RustAdapter, check, parse_check_ref, score};
-use proob_adapters::{Adapter, AdapterError, Binding, Budget, CheckOutcome, ScoreOutcome, Seed, TokenProblem, Witness};
+use proob_adapters::{
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, Count, ScoreOutcome, Seed, TokenProblem, Witness,
+};
 use proob_facts::ulid;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -248,7 +250,7 @@ fn the_check_argv_selects_exactly_the_bound_test_and_sets_proptests_environment(
         &r,
         &Features::default(),
         tmp.path(),
-        Budget(40),
+        "40",
         Seed(9),
     )
     .expect("plan");
@@ -272,7 +274,7 @@ fn the_check_argv_selects_exactly_the_bound_test_and_sets_proptests_environment(
     assert!(env.contains(&("PROPTEST_CASES".into(), "40".into())));
     assert!(env.contains(&("PROPTEST_DISABLE_FAILURE_PERSISTENCE".into(), "1".into())));
     let config = std::fs::read_to_string(tmp.path().join("nextest.toml")).expect("config written");
-    assert!(config.contains("junit.xml"), "{config}");
+    assert!(config.contains("junit.xml") && config.contains("store-success-output = true"), "{config}");
 }
 
 // proob:01M622RQ7D1NN8MNXJA62ABZNB
@@ -333,10 +335,9 @@ fn cargo_features_go_identically_on_every_cargo_invocation_each_name_after_its_f
     let features = Features { names, all: true, no_default: true };
     let flags = ["--all-features", "--no-default-features", "--features", "sqlite", "--features", "serde/std"]
         .map(String::from);
-    let check =
-        check::plan(Path::new("cargo"), &fixture(), Path::new("/t"), &r, &features, tmp.path(), Budget(40), Seed(9))
-            .expect("plan")
-            .command;
+    let check = check::plan(Path::new("cargo"), &fixture(), Path::new("/t"), &r, &features, tmp.path(), "40", Seed(9))
+        .expect("plan")
+        .command;
     let listing = score::list_plan(Path::new("cargo"), &fixture(), &r, &features, &files);
     let run = score::plan(
         Path::new("cargo"),
@@ -439,8 +440,10 @@ fn a_leading_dash_glob_never_reaches_spawn() {
 fn passing_property_yields_no_counterexample_with_the_adapters_seed_and_budget() {
     let copy = copy_fixture();
     let started = Instant::now();
-    let out = adapter().check(copy.path(), &binding(copy.path(), A), Budget(37), Seed(11)).expect("check runs");
-    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(37), replay: Seed(11) });
+    let out = adapter()
+        .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(37)), Seed(11))
+        .expect("check runs");
+    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(37)), replay: Seed(11) });
     let names: Vec<&str> = out.tool_versions.iter().map(|(k, _)| k.as_str()).collect();
     assert!(names.contains(&"cargo") && names.contains(&"cargo-nextest"), "{names:?}");
     assert!(out.tool_versions.iter().any(|(k, v)| k == "proptest" && v.starts_with("1.12")), "{:?}", out.tool_versions);
@@ -451,16 +454,16 @@ fn passing_property_yields_no_counterexample_with_the_adapters_seed_and_budget()
 fn failing_property_yields_a_shrunk_counterexample_that_the_seed_reproduces() {
     let copy = copy_fixture();
     let b = binding(copy.path(), B);
-    let first = adapter().check(copy.path(), &b, Budget(256), Seed(5)).expect("check runs");
-    let CheckOutcome::Counterexample { witness: Witness::Full(text), replay } = &first.outcome else {
+    let first = adapter().check(copy.path(), &b, Cases::Exactly(Budget(256)), Seed(5)).expect("check runs");
+    let CheckOutcome::Counterexample { witness: Witness::Full(text), replay, .. } = &first.outcome else {
         panic!("{:?}", first.outcome)
     };
     assert_eq!(*replay, Seed(5));
     assert!(text.contains("(lo, hi) = (0, 0)"), "shrunk to the smallest bounds: {text}");
     assert!(text.contains("clamp_to("), "carries the reason: {text}");
-    let again = adapter().check(copy.path(), &b, Budget(256), Seed(5)).expect("check runs");
+    let again = adapter().check(copy.path(), &b, Cases::Exactly(Budget(256)), Seed(5)).expect("check runs");
     assert_eq!(again.outcome, first.outcome, "the seed replays the same counterexample");
-    let other = adapter().check(copy.path(), &b, Budget(256), Seed(6)).expect("check runs");
+    let other = adapter().check(copy.path(), &b, Cases::Exactly(Budget(256)), Seed(6)).expect("check runs");
     assert!(matches!(other.outcome, CheckOutcome::Counterexample { replay: Seed(6), .. }));
 }
 
@@ -468,9 +471,9 @@ fn failing_property_yields_a_shrunk_counterexample_that_the_seed_reproduces() {
 fn a_seed_only_policy_withholds_the_witness() {
     let copy = copy_fixture();
     let a = adapter().with_witness(proob_adapters::WitnessPolicy::SeedOnly);
-    let out = a.check(copy.path(), &binding(copy.path(), B), Budget(64), Seed(5)).expect("check runs");
+    let out = a.check(copy.path(), &binding(copy.path(), B), Cases::Exactly(Budget(64)), Seed(5)).expect("check runs");
     assert!(
-        matches!(out.outcome, CheckOutcome::Counterexample { witness: Witness::SeedOnly, replay: Seed(5) }),
+        matches!(out.outcome, CheckOutcome::Counterexample { witness: Witness::SeedOnly, replay: Seed(5), .. }),
         "{:?}",
         out.outcome
     );
@@ -481,11 +484,77 @@ fn a_renamed_bound_test_is_errored_as_not_found() {
     let copy = copy_fixture();
     let mut b = binding(copy.path(), A);
     b.check_ref = "rust-repo::props sorted_preserves_length_renamed".to_string();
-    let out = adapter().check(copy.path(), &b, Budget(8), Seed(1)).expect("check runs");
+    let out = adapter().check(copy.path(), &b, Cases::Exactly(Budget(8)), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::Errored { reason } => assert!(reason.contains("bound test not found"), "{reason}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// One input in 2000 fails: with seed 7 it is the 1369th case, so a run of 256 misses it.
+const OWN_COUNTS: &str = r#"
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3000))]
+    // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHA
+    #[test]
+    fn rare(x in 0..2000u32) { prop_assert!(x != 777); }
+}
+
+const FEW: u32 = 50;
+proptest! {
+    #![proptest_config(ProptestConfig { cases: FEW, ..ProptestConfig::default() })]
+    // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHB
+    #[test]
+    fn few(_x in 0..2000u32) {}
+}
+
+// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHC
+#[test]
+fn own_runner() {
+    let config = ProptestConfig::with_cases(3000);
+    proptest::test_runner::TestRunner::new(config).run(&(0..9u32), |_| Ok(())).unwrap();
+}
+
+// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHD
+#[test]
+fn plain() {
+    use std::io::Write;
+    let runs = concat!(env!("CARGO_MANIFEST_DIR"), "/runs");
+    std::fs::OpenOptions::new().create(true).append(true).open(runs).unwrap().write_all(b".").unwrap();
+}
+"#;
+
+/// Also pins the words proptest prints: were they to change, the first count here would be `None`.
+#[test]
+fn a_test_runs_the_count_it_asks_for_and_never_fewer_than_the_minimum() {
+    let copy = copy_fixture();
+    edit(copy.path(), "tests/props.rs", |_| OWN_COUNTS.to_string());
+    std::fs::remove_file(copy.path().join("tests/vacuous.rs")).expect("its token is bound here");
+    let check = |id: &str, cases: Cases| {
+        adapter().check(copy.path(), &binding(copy.path(), id), cases, Seed(7)).expect("check runs").outcome
+    };
+    let minimum = Cases::AtLeast(Budget::DEFAULT);
+    let passed = |ran: Count| CheckOutcome::NoCounterexample { ran, replay: Seed(7) };
+
+    let found = check(A, minimum);
+    assert!(
+        matches!(found, CheckOutcome::Counterexample { budget: Some(Budget(3000)), replay: Seed(7), .. }),
+        "{found:?}"
+    );
+    assert_eq!(check(A, Cases::Exactly(Budget(3000))), found, "seed and count replay it");
+    assert_eq!(check(A, Cases::Exactly(Budget(256))), passed(Count::Cases(Budget(256))), "a person's budget is exact");
+
+    assert_eq!(check(B, minimum), passed(Count::Cases(Budget(256))), "fewer than the minimum is raised to it");
+    assert_eq!(check(B, Cases::AtLeast(Budget(2000))), passed(Count::Cases(Budget(2000))));
+
+    assert_eq!(check(C, minimum), passed(Count::Unread), "a TestRunner's count is unknown, never guessed");
+    assert_eq!(check(C, Cases::Exactly(Budget(40))), passed(Count::Unread), "and no budget reaches it");
+
+    assert_eq!(check(D, minimum), passed(Count::NoCases), "a plain test generates nothing to count");
+    assert_eq!(std::fs::read_to_string(copy.path().join("runs")).expect("it ran"), ".", "and runs once");
+    assert_eq!(check(D, Cases::Exactly(Budget(40))), passed(Count::NoCases));
 }
 
 /// The one mutation run of this suite: around twenty seconds on a laptop
@@ -494,8 +563,8 @@ fn a_renamed_bound_test_is_errored_as_not_found() {
 fn the_vacuous_test_passes_and_kills_nothing_even_though_an_unrelated_test_would() {
     let copy = copy_fixture();
     let d = binding(copy.path(), D);
-    let checked = adapter().check(copy.path(), &d, Budget(64), Seed(3)).expect("check runs");
-    assert_eq!(checked.outcome, CheckOutcome::NoCounterexample { budget: Budget(64), replay: Seed(3) });
+    let checked = adapter().check(copy.path(), &d, Cases::Exactly(Budget(64)), Seed(3)).expect("check runs");
+    assert_eq!(checked.outcome, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(64)), replay: Seed(3) });
     let started = Instant::now();
     let scored = adapter().score(copy.path(), &d, &paths(&["src/parity.rs"])).expect("score runs");
     eprintln!("score(vacuous) took {:?}", started.elapsed());
@@ -551,7 +620,9 @@ fn a_missing_runner_yields_errored_with_the_install_hint() {
         (OsString::from("CARGO_HOME"), sandbox.path().join("home").into_os_string()),
     ];
     let sandboxed = adapter().with_tool_env(env);
-    let out = sandboxed.check(&fixture(), &binding(&fixture(), A), Budget(8), Seed(1)).expect("check returns a result");
+    let out = sandboxed
+        .check(&fixture(), &binding(&fixture(), A), Cases::Exactly(Budget(8)), Seed(1))
+        .expect("check returns a result");
     match out.outcome {
         CheckOutcome::Errored { reason } => {
             assert!(reason.contains("cargo-nextest is not installed") && reason.contains("cargo install"), "{reason}")
@@ -560,6 +631,8 @@ fn a_missing_runner_yields_errored_with_the_install_hint() {
     }
     assert!(out.tool_versions.iter().any(|(k, _)| k == "cargo"), "cargo itself was found: {:?}", out.tool_versions);
     let none = adapter().with_tool_env(vec![(OsString::from("PATH"), sandbox.path().join("empty").into_os_string())]);
-    let out = none.check(&fixture(), &binding(&fixture(), A), Budget(8), Seed(1)).expect("check returns a result");
+    let out = none
+        .check(&fixture(), &binding(&fixture(), A), Cases::Exactly(Budget(8)), Seed(1))
+        .expect("check returns a result");
     assert!(matches!(out.outcome, CheckOutcome::Errored { reason } if reason.contains("cargo was not found")));
 }

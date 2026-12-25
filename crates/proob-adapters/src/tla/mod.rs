@@ -46,7 +46,7 @@ pub mod score;
 pub mod tools;
 
 use crate::argv::Checked;
-use crate::{Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed, slashed};
+use crate::{Adapter, AdapterError, Binding, Cases, Check, Language, Readiness, RegistryError, Score, Seed, slashed};
 use proob_facts::config::Adapter as AdapterConfig;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -171,7 +171,7 @@ impl Adapter for TlaAdapter {
         discover::bindings(self, repo)
     }
 
-    fn check(&self, repo: &Path, binding: &Binding, _budget: Budget, _seed: Seed) -> Result<Check, AdapterError> {
+    fn check(&self, repo: &Path, binding: &Binding, _cases: Cases, _seed: Seed) -> Result<Check, AdapterError> {
         check::run(self, repo, binding)
     }
 

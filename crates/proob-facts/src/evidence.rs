@@ -81,7 +81,9 @@ pub enum Algo {
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OutcomeRecord {
     NoCounterexample {
-        budget: u64,
+        /// The cases that ran; absent when the count could not be read, or the test generates no cases.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<u64>,
     },
     Counterexample {
         witness: String,
@@ -134,7 +136,7 @@ impl OutcomeRecord {
     }
 }
 
-/// How to reproduce a test run: the adapter's seed and case budget.
+/// How to reproduce a test run: the seed and the case count in force, when known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replay {

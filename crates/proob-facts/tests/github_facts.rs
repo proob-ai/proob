@@ -74,6 +74,7 @@ fn timestamps() {
 fn record_lines() {
     let good = r#"{"schema_version":1,"id":"01J9Z3W1V8Q4K7N2M5R8T1X4C6","kind":"check","algo":"sha256","content_hash":"00","binding_hash":"00","scope_hash":"00","outcome":{"result":"no_counterexample","budget":1},"run_id":1,"head_sha":"00","workflow_blob":"00","at":1}"#;
     assert!(matches!(parse_line(good), Ok(Line::Record(_))));
+    assert!(matches!(parse_line(&good.replace(r#","budget":1"#, "")), Ok(Line::Record(_))), "an unknown case count");
     assert_eq!(parse_line(""), Ok(Line::Blank));
     assert_eq!(parse_line(r#"{"kind":"fuzz","anything":true}"#), Ok(Line::UnknownKind("fuzz".into())));
     assert!(parse_line(r#"{"kind":"check","schema_version":"one"}"#).is_err());

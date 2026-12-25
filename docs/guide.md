@@ -158,6 +158,23 @@ proob shadow adopt          # put the shadow's work on a new branch of your repo
 proob --shadow <command>    # run any command above against the private copy
 ```
 
+#### How many cases a test runs
+
+`proob run check`, the gate, the evidence run on a push, and a private copy all run a property-based test at the count the test sets for itself, and never below 256. The scheduled run does the same with `scheduled_cases` (2000 unless you change it) as its minimum. A test that asks for 3000 cases therefore takes longer in the gate than one that asks for none. In detail:
+
+- **Rust (proptest).** proob first runs the test at its own count, which proptest prints, and runs it again at the minimum when its own count is lower.
+- **Python (Hypothesis).** The larger of the minimum and `max_examples` in the profile your project loads applies. A test's own `@settings(max_examples=N)` wins over both: a larger N runs in full, and an N below 256 ends as `errored`. The scheduled run accepts any N from 256 up, even below `scheduled_cases`.
+
+`proob run check <id> --budget N` runs exactly N cases, whatever the test sets. A failure prints the seed and the count that bring it back, such as `replay with --seed 7 --budget 3000`.
+
+Some Rust tests ignore the count proob gives: one that calls `TestRunner` itself, one written with `#[property_test]`, and any test on proptest before 1.2. They run the number they set, with `--budget` too. proob cannot read that number, so it says so and leaves the count out of the record. To let proob read it, write the test with the `proptest!` macro. The count is also left out when one test holds several `proptest!` blocks with different counts.
+
+A plain Rust `#[test]` that generates no cases runs once and gets no count either; proob says that the test generates no cases it can count. A Python test without Hypothesis ends as `errored`: bind a `@given` test.
+
+proptest before 1.7 ignores the seed proob gives it, so there a printed seed does not bring a failure back. Upgrade proptest to replay.
+
+`proob run score` asks for 256 cases per mutant and does not raise that to the test's own count: a check that notices a change with fewer cases is at least that strong. A Python test's own `@settings`, and the Rust tests that ignore proob's count, keep their number there too.
+
 ## Team use
 
 `proob init` commits a `.claude/settings.json` that recommends the plugin to everyone who opens the repository in Claude Code. A teammate trusts the folder, installs the plugin once (`/plugin install proob@proob`), and from then on sees a one-line status at the start of each session. Reviewing and approving needs no plugin at all. More: [`skills/guard/reference/team-install.md`](../skills/guard/reference/team-install.md).
