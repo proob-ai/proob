@@ -91,7 +91,7 @@ pub fn plan(
     chosen
         .iter()
         .fold(command, |c, re| c.opt("--re", re))
-        .tail_opt("-E", &Checked::filterset(&r.binary_id, &r.test_path))
+        .opt("-E", &Checked::filterset(&r.binary_id, &r.test_path))
         .cwd(root)
         .env("CARGO_TERM_COLOR", "never")
         .env(proptest::RNG_SEED, seed.0.to_string())
