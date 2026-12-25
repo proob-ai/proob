@@ -151,6 +151,27 @@ version as a comment.
   check, which blocks if it fails, or lose one that sat in a string. A binding
   whose files were found wrongly covers more files or fewer now, and needs one
   new approval. No other approval is reopened.
+- **Verus: a change to a helper crate the proof trusts did not run the check.**
+  This happened when a verified crate the proof reaches by path was
+  - listed under `[target.<…>.dependencies]`;
+  - at a path that goes up with `..`, as in `path = "../helper"`, in any table;
+  - listed with `workspace = true` when the adapter's root is below the
+    workspace's, or in another workspace;
+  - named by a `[patch]` in the workspace's `Cargo.toml`, or in the crate's own
+    when no workspace has it;
+  - reached through a crate that is not verified.
+
+  A false lemma added there reached the default branch with no request to
+  re-approve, and later let broken code pass. Such a change now runs the check
+  and asks for re-approval. If a verified crate has a dependency of one of these
+  kinds, itself or through another one, each property its proofs carry needs one
+  new approval after upgrading, because the files that approval covers changed.
+  Other bindings keep theirs. A `workspace = true` whose workspace proob cannot
+  find is now an error instead of being skipped, and so is a `[replace]` with a
+  path: use `[patch]`. With one workspace inside another, or below a package that
+  names another in `package.workspace`, a verified crate that the nearest one
+  does not list is an error too, because cargo may take the other one; the
+  message says how to settle it. The guide lists what is still not watched.
 
 ## v0.2.5 (2026-12-25)
 

@@ -4,7 +4,9 @@
 //! the property renders `Not checked (no adapter)` rather than silently
 //! `Not checked (no check)`.
 use crate::rust::discover::{hash_of, resolve_mod};
-use crate::rust::manifest::{CrateKind, Package, crate_roots, is_verus_verified, package_at, packages, read_manifest};
+use crate::rust::manifest::{
+    CrateKind, Package, crate_roots, expand_member, is_verus_verified, package_at, packages, read_manifest, strings,
+};
 use crate::rust::scan as rust_scan;
 use crate::verus::scan::{Bound, scan};
 use crate::verus::{VerusAdapter, check_ref};
@@ -12,7 +14,7 @@ use crate::{AdapterError, Binding, Location, Uncovered, slashed};
 use proob_core::types::Kind;
 use proob_facts::ulid;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use toml::Table;
 
 pub const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
@@ -167,7 +169,6 @@ fn binding_files(
     sources: &[SourceFile],
     toolchain: Option<&Path>,
 ) -> Result<Vec<PathBuf>, AdapterError> {
-    let root = adapter.root_in(repo);
     let mut files: Vec<PathBuf> = sources.iter().map(|f| f.rel.clone()).collect();
     files.push(slashed(&pkg.rel.join("Cargo.toml")));
     if root_manifest.contains_key("workspace") {
@@ -175,49 +176,179 @@ fn binding_files(
     }
     files.extend(toolchain.map(Path::to_path_buf));
     let mut seen: BTreeSet<PathBuf> = BTreeSet::from([pkg.dir.clone()]);
-    for dep in verified_path_deps(repo, &root, root_manifest, pkg, &mut seen)? {
-        files.extend(verified_sources(repo, &dep)?.into_iter().map(|f| f.rel));
-        files.push(slashed(&dep.rel.join("Cargo.toml")));
-    }
+    let named = path_deps(pkg)?.into_iter().chain(patches(pkg)?).collect();
+    files.extend(trusted_files(repo, named, &mut seen)?);
     files.sort();
     files.dedup();
     Ok(files)
 }
 
-/// Path dependencies that are themselves verified crates, transitively: the
-/// trusted base a proof rests on.
-fn verified_path_deps(
-    repo: &Path,
-    root: &Path,
-    root_manifest: &Table,
-    pkg: &Package,
-    seen: &mut BTreeSet<PathBuf>,
-) -> Result<Vec<Package>, AdapterError> {
-    let mut out = Vec::new();
-    let deps = pkg.manifest.get("dependencies").and_then(toml::Value::as_table).cloned().unwrap_or_default();
-    for (name, spec) in &deps {
-        let Some(dir) = dep_dir(root, root_manifest, &pkg.dir, name, spec) else { continue };
+/// A directory a manifest names a package in.
+struct Named {
+    dir: PathBuf,
+    /// The workspace root's manifest, when the path is written there.
+    by: Option<PathBuf>,
+}
+
+/// The files of the verified crates among `named` and what they depend on by
+/// path: the trusted base a proof rests on. The workspace manifest that says
+/// where one is belongs to them.
+fn trusted_files(repo: &Path, named: Vec<Named>, seen: &mut BTreeSet<PathBuf>) -> Result<Vec<PathBuf>, AdapterError> {
+    let mut files = Vec::new();
+    for Named { dir, by } in named {
+        let dir = as_git_names(repo, dir);
         if !dir.join("Cargo.toml").is_file() || !seen.insert(dir.clone()) {
             continue;
         }
         let dep = package_at(&dir, &repo_relative(repo, &dir))?;
+        // Through an unverified one too: it can hand on a lemma with `pub use`.
+        let mut found = trusted_files(repo, path_deps(&dep)?, seen)?;
         if is_verus_verified(&dep.manifest) {
-            out.extend(verified_path_deps(repo, root, root_manifest, &dep, seen)?);
-            out.push(dep);
+            found.extend(verified_sources(repo, &dep)?.into_iter().map(|f| f.rel));
+            found.push(slashed(&dep.rel.join("Cargo.toml")));
+        }
+        if !found.is_empty() {
+            files.extend(by.map(|manifest| repo_relative(repo, &manifest)));
+        }
+        files.extend(found);
+    }
+    Ok(files)
+}
+
+/// The `path = "…"` dependencies of a package, and the `workspace = true` ones
+/// whose `[workspace.dependencies]` entry has a path.
+fn path_deps(pkg: &Package) -> Result<Vec<Named>, AdapterError> {
+    let mut out = Vec::new();
+    for (name, spec) in dependencies(&pkg.manifest) {
+        if let Some(path) = spec.get("path").and_then(toml::Value::as_str) {
+            out.push(Named { dir: pkg.dir.join(path), by: None });
+        } else if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+            let found = workspace_of(pkg)?;
+            let entry =
+                found.as_ref().and_then(|(root, w)| Some((root, w.get("workspace")?.get("dependencies")?.get(name)?)));
+            let (root, entry) = entry.ok_or_else(|| AdapterError::Manifest {
+                path: pkg.dir.join("Cargo.toml"),
+                message: format!("`{name}` says `workspace = true`, but proob found no workspace that lists it"),
+            })?;
+            let path = entry.get("path").and_then(toml::Value::as_str);
+            out.extend(path.map(|p| Named { dir: root.join(p), by: Some(root.join("Cargo.toml")) }));
         }
     }
     Ok(out)
 }
 
-/// The directory of a `path = "…"` dependency, or of a `workspace = true`
-/// dependency whose `[workspace.dependencies]` entry has a path.
-fn dep_dir(root: &Path, root_manifest: &Table, pkg_dir: &Path, name: &str, spec: &toml::Value) -> Option<PathBuf> {
-    if let Some(path) = spec.get("path").and_then(toml::Value::as_str) {
-        return Some(pkg_dir.join(path));
+/// Every `[patch.<registry>]` entry with a path in the manifest cargo reads
+/// patches from: the package builds that crate in place of the registry's.
+fn patches(pkg: &Package) -> Result<Vec<Named>, AdapterError> {
+    let (root, manifest) = workspace_of(pkg)?.unwrap_or_else(|| (pkg.dir.clone(), pkg.manifest.clone()));
+    let mut replaced = manifest.get("replace").and_then(toml::Value::as_table).into_iter().flat_map(Table::values);
+    if replaced.any(|spec| spec.get("path").is_some()) {
+        return Err(AdapterError::Manifest {
+            path: root.join("Cargo.toml"),
+            message: "proob does not follow a `[replace]` with a path, so it cannot tell which crates a Verus proof rests on; use `[patch]`".into(),
+        });
     }
-    if spec.get("workspace").and_then(toml::Value::as_bool) != Some(true) {
-        return None;
+    let tables = manifest.get("patch").and_then(toml::Value::as_table).into_iter().flat_map(Table::values);
+    let entries = tables.filter_map(toml::Value::as_table).flat_map(Table::values);
+    let paths = entries.filter_map(|spec| spec.get("path")?.as_str());
+    Ok(paths.map(|p| Named { dir: root.join(p), by: Some(root.join("Cargo.toml")) }).collect())
+}
+
+/// The root of the workspace a package belongs to and its manifest:
+/// `package.workspace`, else the nearest `[workspace]` upward that does not
+/// exclude the package. Cargo's own search goes on past one that does not list
+/// it, and follows the `package.workspace` of a package on the way; proob does
+/// neither, so more than one candidate is an error, never a guess.
+fn workspace_of(pkg: &Package) -> Result<Option<(PathBuf, Table)>, AdapterError> {
+    let dir = plain(&pkg.dir);
+    if let Some(root) = pointer(&dir, &pkg.manifest) {
+        let manifest = read_manifest(&root.join("Cargo.toml"))?;
+        return Ok(manifest.contains_key("workspace").then_some((root, manifest)));
     }
-    let path = root_manifest.get("workspace")?.get("dependencies")?.get(name)?.get("path")?.as_str()?;
-    Some(root.join(path))
+    let mut nearest: Option<(PathBuf, Table)> = None;
+    // Where else cargo may end: the manifest that says so, and the root it names.
+    let mut others: Vec<(&Path, PathBuf)> = Vec::new();
+    for up in dir.ancestors().filter(|d| d.join("Cargo.toml").is_file()) {
+        let manifest = read_manifest(&up.join("Cargo.toml"))?;
+        if !manifest.contains_key("workspace") {
+            others.extend(pointer(up, &manifest).map(|root| (up, root)));
+            continue;
+        }
+        if up != dir && excludes(up, &manifest, &dir) {
+            continue;
+        }
+        let settled = up == dir || lists(up, &manifest, &dir)?;
+        match nearest {
+            None => nearest = Some((up.to_path_buf(), manifest)),
+            Some(_) => others.push((up, up.to_path_buf())),
+        }
+        if settled {
+            break;
+        }
+    }
+    let found = nearest.as_ref().map(|(root, _)| root.as_path());
+    match others.iter().find(|(_, root)| Some(root.as_path()) != found) {
+        Some((by, root)) => Err(unsettled(&dir, found, by, root)),
+        None => Ok(nearest),
+    }
+}
+
+/// The directory a manifest's `package.workspace` names.
+fn pointer(dir: &Path, manifest: &Table) -> Option<PathBuf> {
+    Some(plain(&dir.join(manifest.get("package")?.get("workspace")?.as_str()?)))
+}
+
+/// Cargo's `is_excluded`: by path, never as a glob, and a member named in full stays one.
+fn excludes(root: &Path, manifest: &Table, dir: &Path) -> bool {
+    let named = |key| strings(manifest, "workspace", key).iter().any(|d| dir.starts_with(root.join(d)));
+    named("exclude") && !named("members")
+}
+
+/// Whether `members` names the package, in full or by a pattern.
+fn lists(root: &Path, manifest: &Table, dir: &Path) -> Result<bool, AdapterError> {
+    let members = strings(manifest, "workspace", "members");
+    let found = members.iter().map(|m| expand_member(root, m)).collect::<Result<Vec<_>, _>>()?;
+    Ok(found.iter().flatten().any(|d| plain(&root.join(d)) == dir))
+}
+
+fn unsettled(dir: &Path, found: Option<&Path>, by: &Path, root: &Path) -> AdapterError {
+    let at = |d: &Path| format!("`{}`", d.join("Cargo.toml").display());
+    let other = if by == root { at(root) } else { format!("{} (named by {})", at(root), at(by)) };
+    let which = found.map_or(other.clone(), |found| format!("{} or {other}", at(found)));
+    AdapterError::Manifest {
+        path: dir.join("Cargo.toml"),
+        message: format!(
+            "proob cannot tell which workspace this crate belongs to: {which}. List the crate in `members` of its workspace, and either put it in `exclude` of the other or write `workspace = \"<path to its workspace>\"` under `[package]` here"
+        ),
+    }
+}
+
+/// `clamp/../dep` as `dep`.
+fn plain(dir: &Path) -> PathBuf {
+    dir.components().fold(PathBuf::new(), |mut out, c| {
+        match c {
+            Component::ParentDir => drop(out.pop()),
+            c => out.push(c),
+        }
+        out
+    })
+}
+
+/// The gate finds a changed file among the members by the path git gives it.
+/// A directory outside the repository stays as it is.
+fn as_git_names(repo: &Path, dir: PathBuf) -> PathBuf {
+    Some(plain(&dir)).filter(|p| p.starts_with(repo)).unwrap_or(dir)
+}
+
+/// The entries of `[dependencies]` and of every `[target.<…>.dependencies]`,
+/// for whatever system: approval covers the proof on all of them. Not
+/// `build-dependencies` or `dev-dependencies`: the crate's own code cannot
+/// name either, so no proof can rest on them.
+fn dependencies(manifest: &Table) -> impl Iterator<Item = (&String, &toml::Value)> {
+    let targets = manifest.get("target").and_then(toml::Value::as_table).into_iter().flat_map(Table::values);
+    std::iter::once(manifest.get("dependencies"))
+        .chain(targets.map(|t| t.get("dependencies")))
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .flatten()
 }

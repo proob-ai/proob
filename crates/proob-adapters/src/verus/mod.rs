@@ -37,13 +37,24 @@
 //!
 //! Every source file the verified crate compiles (its lib and bin roots and
 //! the files their `mod` declarations reach), the crate's `Cargo.toml`, the
-//! workspace root `Cargo.toml` when the crate is a workspace member (it
-//! usually pins `vstd`), `rust-toolchain.toml` at the adapter root (the
-//! channel the Verus release requires), and the same files of every path
-//! dependency that is itself a verified crate (a trusted base such as
+//! `Cargo.toml` at the adapter root when it has a `[workspace]` (it usually
+//! pins `vstd`; with the adapter root below the workspace, the workspace's is
+//! a member only when it gives the path of a crate named below),
+//! `rust-toolchain.toml` at the adapter root (the
+//! channel the Verus release requires), and the same files of every crate
+//! with `verify = true` the proof can reach by path (a trusted base such as
 //! `proob-trusted`, whose `external_body` specifications any proof in the
-//! crate may rest on). Any spec in a verified crate can weaken any proof in
-//! it, so the crate is the unit of approval, as the plan says; `Cargo.lock`
+//! crate may rest on): listed under `[dependencies]` or
+//! `[target.<…>.dependencies]`, with a `path` or with `workspace = true`, named
+//! by a `[patch]` of the workspace, or a dependency of one of these, also
+//! through a crate that is not verified. When the path stands in a workspace
+//! root's `Cargo.toml`, that file too. Any spec in a verified crate can weaken
+//! any proof in it, so the crate is the unit of approval, as the plan says.
+//!
+//! Not members, though a proof can depend on them: the files of an unverified
+//! crate on the way, what a file pulls in with `include!`, `build.rs`, a
+//! `[patch]` in `.cargo/config.toml`, and the real place of a directory reached
+//! through a symbolic link. A `[replace]` with a path is an error. `Cargo.lock`
 //! is not a member. The Verus binary, its commit, and the Z3 version are not
 //! files of the repository and are not in the hash: every result records
 //! them in `tool_versions`, so evidence says which verifier produced it and a
