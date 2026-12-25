@@ -9,12 +9,13 @@
 //! then walks the masked lines with a brace depth and a stack of inline
 //! `mod` frames, and reads token lines from the original text. A token is a
 //! comment-only line `// proob:<text>`; it binds the first `fn` that follows
-//! with only blank lines, comments, and attributes between.
+//! with only blank lines, comments, and attributes between, none of the
+//! comments declaring another `fn`.
 //!
 //! A `fn` marked `#[kani::proof]` or `#[kani::proof_for_contract(…)]`, bare
 //! or under `#[cfg_attr(kani, …)]`, is a Kani harness, even when it also
 //! carries `#[test]`: its token is Kani's, never the Rust adapter's.
-use crate::TokenProblem;
+use crate::{TokenProblem, commented_out};
 use proob_facts::ulid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,11 +73,23 @@ pub struct ModDecl {
 
 pub fn scan(text: &str) -> Scan {
     let masked = mask(text);
-    let mut state = State::default();
+    let mut state = State { text, masked: &masked, ..State::default() };
     for (i, (orig, m)) in text.lines().zip(masked.lines()).enumerate() {
         state.line(i + 1, orig, m);
     }
     state.finish()
+}
+
+/// The `fn` a line that is nothing but the start of its declaration names;
+/// prose that mentions a `fn` declares none.
+pub(crate) fn declared_fn(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace().skip_while(|w| {
+        w.starts_with("pub")
+            || matches!(*w, "async" | "const" | "unsafe" | "open" | "closed" | "broadcast" | "spec" | "proof" | "exec")
+    });
+    words.next().filter(|w| *w == "fn")?;
+    let name = fn_name(line)?;
+    line.split_once(&name)?.1.trim_start().starts_with(['(', '<']).then_some(name)
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +295,9 @@ struct Pending {
 }
 
 #[derive(Debug, Default)]
-struct State {
+struct State<'a> {
+    text: &'a str,
+    masked: &'a str,
     depth: usize,
     stack: Vec<Frame>,
     pending: Pending,
@@ -293,7 +308,7 @@ struct State {
 
 const TOKEN_PREFIX: &str = "proob:";
 
-impl State {
+impl State<'_> {
     fn module_path(&self) -> Vec<String> {
         self.stack.iter().map(|f| f.name.clone()).collect()
     }
@@ -332,7 +347,7 @@ impl State {
             return;
         }
         let Some(text) = rest.trim_start().strip_prefix(TOKEN_PREFIX) else { return };
-        self.flush_token(None);
+        self.flush_token(n, None);
         self.pending.token = Some((n, text.trim_end().to_string()));
     }
 
@@ -371,7 +386,7 @@ impl State {
             });
         }
         let function = fn_name(masked);
-        self.flush_token(function.as_deref());
+        self.flush_token(n, function.as_deref());
         let inline = match decl {
             Some((name, ModShape::Inline)) => Some(Frame {
                 depth_at_open: 0,
@@ -386,13 +401,18 @@ impl State {
         self.braces(n, masked, inline);
     }
 
-    /// Resolves the pending token against the item that follows it.
-    fn flush_token(&mut self, function: Option<&str>) {
+    /// Resolves the pending token against the item that follows it, on line `n`.
+    fn flush_token(&mut self, n: usize, function: Option<&str>) {
         let Some((line, text)) = self.pending.token.take() else { return };
         let bound = match (ulid::decode(&text), function, self.pending.marker) {
             (Err(error), _, _) => Bound::Problem(TokenProblem::NotUlid { text, error }),
             (Ok(_), None, _) => Bound::Problem(TokenProblem::NoFunction),
             (Ok(_), Some(f), Marker::None) => Bound::Problem(TokenProblem::NotATest { function: f.to_string() }),
+            (Ok(_), Some(f), _)
+                if let Some(gone) = commented_out(self.text, self.masked, line..n - 1, f, declared_fn) =>
+            {
+                Bound::Problem(gone)
+            }
             (Ok(id), Some(f), Marker::Test) => {
                 Bound::Test { id, function: f.to_string(), module_path: self.module_path() }
             }
@@ -428,7 +448,7 @@ impl State {
     }
 
     fn finish(mut self) -> Scan {
-        self.flush_token(None);
+        self.flush_token(0, None);
         Scan { tokens: self.tokens, mods: self.mods, kani_spans: self.kani_spans }
     }
 }
@@ -561,6 +581,32 @@ fn versioned() {}
 
 // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHE
 "##;
+
+    #[test]
+    fn a_label_whose_test_is_commented_out_is_a_problem() {
+        let one = |text: &str| scan(&format!("// proob:01K8V5NQ4A0F3R7Y2M9D6P1XHA\n{text}")).tokens.remove(0).bound;
+        for (gone, below) in [
+            ("// #[test]\n// fn gone(v in any::<u8>()) {\n// }\n\n", "#[test]\nfn next() {"),
+            ("/*\n#[test]\nfn gone() {}\n*/\n", "#[test]\nfn next() {"),
+            ("//pub async fn gone<T>() {}\n", "#[tokio::test]\nasync fn next() {"),
+            ("", "#[test]\n// fn gone() {}\nfn next() {"),
+            ("", "#[test]\n#[cases(next)]\n// fn gone() {}\nfn next() {"),
+            ("// #[kani::proof]\n// fn gone() {}\n", "#[kani::proof]\nfn next() {"),
+        ] {
+            let problem = TokenProblem::CommentedOut { removed: "gone".into(), next: "next".into() };
+            assert_eq!(one(&format!("{gone}{below}")), Bound::Problem(problem), "{gone}{below}");
+        }
+        for comment in [
+            "/// This fn checks (x); the fn below too.\n",
+            "// fn names are long here\n",
+            "// `fn gone()` was merged into this one.\n",
+            "// #[test]\n",
+            "// fn next(old: u8) {\n//     fn helper() {}\n// }\n",
+        ] {
+            let bound = one(&format!("{comment}\n#[test]\nfn next() {{"));
+            assert!(matches!(&bound, Bound::Test { function, .. } if function == "next"), "{comment}: {bound:?}");
+        }
+    }
 
     #[test]
     fn finds_tokens_tests_and_module_paths() {

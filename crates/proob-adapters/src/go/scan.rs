@@ -4,8 +4,9 @@
 //! `mask` blanks strings, runes and comments, keeping the `//` of a line
 //! comment, so a token inside a block comment or a raw string is not one. A
 //! token is a comment-only line `// proob:<text>`; it binds the `func` that
-//! follows with only blank lines and comments between.
-use crate::TokenProblem;
+//! follows with only blank lines and comments between, none of which declares
+//! another test.
+use crate::{TokenProblem, commented_out};
 use proob_facts::ulid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,11 +35,16 @@ pub fn scan(text: &str) -> Vec<Token> {
         .iter()
         .enumerate()
         .filter_map(|(i, line)| {
-            let text = token_at(line)?;
-            let next = lines[i + 1..].iter().find(|l| !matches!(l.1, "" | "//") || token_at(l).is_some());
-            let bound = match ulid::decode(&text) {
-                Err(error) => Err(TokenProblem::NotUlid { text, error }),
-                Ok(id) => test_name(next.map_or("", |l| l.1)).map(|function| Bound { id, function }),
+            let label = token_at(line)?;
+            let next =
+                (i + 1..lines.len()).find(|&j| !matches!(lines[j].1, "" | "//") || token_at(&lines[j]).is_some());
+            let bound = match ulid::decode(&label) {
+                Err(error) => Err(TokenProblem::NotUlid { text: label, error }),
+                Ok(id) => test_name(next.map_or("", |j| lines[j].1)).and_then(|function| {
+                    let removed =
+                        commented_out(text, &masked, i + 1..next.unwrap_or(i + 1), &function, |l| test_name(l).ok());
+                    removed.map_or(Ok(Bound { id, function }), Err)
+                }),
             };
             Some(Token { line: i + 1, bound })
         })
@@ -141,7 +147,7 @@ mod tests {
         for text in [
             "func TestX(t *testing.T) {\n",
             "func TestX(t *testing.T) {}",
-            "// TestX says something.\n//\n/* more\nfunc TestNo(t *testing.T) */\n\nfunc TestX(tt *testing.T) {\n",
+            "// TestX says something.\n//\n/* more\nfunc helper(t *testing.T) */\n\nfunc TestX(tt *testing.T) {\n",
             "func TestX(*testing.T) {\r\n",
         ] {
             assert_eq!(one(text), Ok("TestX".to_string()), "{text}");
@@ -172,6 +178,24 @@ mod tests {
                 other => panic!("{text}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_label_whose_test_is_commented_out_is_a_problem() {
+        for comment in [
+            "// func TestGone(t *testing.T) {\n//\tcheck(t)\n// }\n\n",
+            "//func TestGone(t *testing.T) {}\n",
+            "// TestGone says something.\n// func TestGone(t *testing.T) {\n",
+            "/*\nfunc TestGone(t *testing.T) {\n}\n*/\n",
+            "/* func TestGone(t *testing.T) {} */\n",
+        ] {
+            let gone = TokenProblem::CommentedOut { removed: "TestGone".into(), next: "TestX".into() };
+            assert_eq!(one(&format!("{comment}func TestX(t *testing.T) {{")), Err(gone), "{comment}");
+        }
+        let old = "// func TestX(t *testing.T) { old(t) }\nfunc TestX(t *testing.T) {";
+        assert_eq!(one(old), Ok("TestX".to_string()), "an old version of the same test");
+        let after = "func TestX(t *testing.T) {\n}\n\n// func TestGone(t *testing.T) {\n";
+        assert_eq!(one(after), Ok("TestX".to_string()), "a comment below the test");
     }
 
     #[test]

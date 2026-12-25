@@ -288,6 +288,8 @@ pub struct Score {
 pub enum TokenProblem {
     /// What follows `proob:` is not one ULID (a version suffix, a truncation).
     NotUlid { text: String, error: UlidError },
+    /// A comment between the token and the test it would bind declares another test: the token's own, commented out.
+    CommentedOut { removed: String, next: String },
     /// No `fn` follows the token before the next item.
     NoFunction,
     /// A `fn` follows, but no `#[test]` (or `#[…::test]`, `#[proptest]`) is between.
@@ -318,12 +320,37 @@ pub enum TokenProblem {
     NoTlaConfig { config: String },
 }
 
+/// The problem of a token that would bind `next` although the first test
+/// declared in the comments between them (0-based lines) is another one.
+/// `declares` names the test a line of source declares. An old version of `next` itself
+/// is no problem: the token still binds the test it was written for.
+pub(crate) fn commented_out(
+    text: &str,
+    masked: &str,
+    between: std::ops::Range<usize>,
+    next: &str,
+    declares: impl Fn(&str) -> Option<String>,
+) -> Option<TokenProblem> {
+    text.lines()
+        .zip(masked.lines())
+        .take(between.end)
+        .skip(between.start)
+        .filter(|(_, code)| !code.contains(char::is_alphanumeric))
+        .find_map(|(orig, _)| declares(orig.trim_start_matches(|c: char| c.is_whitespace() || "/*!#\\".contains(c))))
+        .filter(|removed| removed != next)
+        .map(|removed| TokenProblem::CommentedOut { removed, next: next.to_string() })
+}
+
 impl fmt::Display for TokenProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TokenProblem::NotUlid { text, error } => {
                 write!(f, "binding token `proob:{text}` is not `proob:<ULID>`: {error}")
             }
+            TokenProblem::CommentedOut { removed, next } => write!(
+                f,
+                "binding token belongs to `{removed}`, which is commented out, and would bind `{next}` instead: remove the token together with `{removed}`, or move it to the line directly above the test that checks the property"
+            ),
             TokenProblem::NoFunction => {
                 write!(f, "binding token binds nothing: write it on the line directly above a `#[test]` fn")
             }

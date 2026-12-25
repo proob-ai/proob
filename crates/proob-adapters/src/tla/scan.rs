@@ -7,7 +7,7 @@
 //! shortcut: a definition is recognised only when its name starts a line
 //! (the convention of hand-written and PlusCal-translated specs); infix
 //! operator definitions are not recognised, so they are never bound or mutated.
-use crate::TokenProblem;
+use crate::{TokenProblem, commented_out};
 use proob_facts::ulid;
 use std::ops::Range;
 
@@ -143,10 +143,13 @@ pub struct Token {
 }
 
 /// Each comment-only `\* proob:<ULID>` line, bound to the definition that
-/// follows it with only blank and `\*` comment lines between.
-pub fn tokens(text: &str) -> Vec<Token> {
-    let defs = definitions(&masked(text));
-    let all: Vec<&str> = text.lines().collect();
+/// follows it with only blank and `\*` comment lines between, none of which
+/// is another such definition.
+pub fn tokens(module: &str) -> Vec<Token> {
+    let code = masked(module);
+    let defs = definitions(&code);
+    let declared = |line: &str| header(line).filter(|(_, params, _)| !params).map(|(name, ..)| name);
+    let all: Vec<&str> = module.lines().collect();
     fn comment(l: &str) -> Option<&str> {
         l.trim_start().strip_prefix("\\*").map(str::trim)
     }
@@ -159,7 +162,10 @@ pub fn tokens(text: &str) -> Vec<Token> {
                 Ok(id) => {
                     let next = (n + 1..all.len()).find(|&j| !all[j].trim().is_empty() && comment(all[j]).is_none());
                     match next.and_then(|j| defs.iter().find(|d| d.line == j)) {
-                        Some(d) if !d.params => Bound::Definition { id, name: d.name.clone() },
+                        Some(d) if !d.params => match commented_out(module, &code, n + 1..d.line, &d.name, declared) {
+                            Some(problem) => Bound::Problem(problem),
+                            None => Bound::Definition { id, name: d.name.clone() },
+                        },
                         _ => Bound::Problem(TokenProblem::NoTlaDefinition),
                     }
                 }
@@ -247,6 +253,20 @@ mod tests {
         assert_eq!(above_nothing[0].bound, Bound::Problem(TokenProblem::NoTlaDefinition));
         let versioned = tokens("\\* proob:01K8V5NQ4A0F3R7Y2M9D6P1XTA:v2\nInv == TRUE\n");
         assert!(matches!(versioned[0].bound, Bound::Problem(TokenProblem::NotUlid { .. })));
+    }
+
+    #[test]
+    fn a_token_whose_definition_is_commented_out_is_a_problem() {
+        let one = |comment: &str| {
+            let text =
+                format!("---- MODULE M ----\n\\* proob:01K8V5NQ4A0F3R7Y2M9D6P1XTA\n{comment}\nNext == x\n====\n");
+            tokens(&text).remove(0).bound
+        };
+        let problem = TokenProblem::CommentedOut { removed: "Gone".into(), next: "Next".into() };
+        assert_eq!(one("\\* Gone == x > 0\n"), Bound::Problem(problem));
+        for comment in ["\\* Here x == y holds.", "\\* Op(a) == a", "\\* Next == x > 0"] {
+            assert!(matches!(one(comment), Bound::Definition { .. }), "{comment}");
+        }
     }
 
     #[test]
