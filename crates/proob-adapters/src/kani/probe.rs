@@ -12,6 +12,7 @@
 use crate::argv::Checked;
 use crate::kani::check::{TIMEOUT, judge, stopped};
 use crate::kani::score::Lab;
+use crate::kani::settings::refusal;
 use crate::kani::tools::{Resolution, resolve};
 use crate::kani::{CheckRef, KaniAdapter};
 use crate::rust::manifest::{CrateKind, crate_roots, packages};
@@ -54,6 +55,11 @@ pub fn run(adapter: &KaniAdapter, repo: &Path) -> Probe {
         Resolution::Ready(tc) => tc,
         Resolution::Missing { reason, .. } => return Probe::Failed { reason },
     };
+    match refusal(&root) {
+        Ok(None) => {}
+        Ok(Some(reason)) => return Probe::Failed { reason },
+        Err(e) => return Probe::Failed { reason: e.to_string() },
+    }
     let ran = target(&root).and_then(|(package, file)| {
         let r = CheckRef { package, harness: Checked::rust_path(HARNESS)? };
         let lab = Lab::new(adapter, &tc, &root, &r).map_err(|e| e.to_string())?;

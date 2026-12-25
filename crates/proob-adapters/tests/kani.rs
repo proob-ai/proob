@@ -450,6 +450,78 @@ fn a_passing_harness_is_verified_within_its_bounds_and_the_versions_are_recorded
     }
 }
 
+/// `fill` sets the first `n` bytes; the bug leaves the last one. The bound of
+/// 3 cuts longer runs short, which only Kani's unwinding check notices.
+fn loop_crate(root: &Path, dir: &str, code: &str, unwind: &str, settings: &str) {
+    let manifest = format!("[package]\nname = \"kc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{settings}\n");
+    write(root, &format!("{dir}Cargo.toml"), &manifest);
+    let source = format!(
+        "pub fn fill(a: &mut [u8; 6], n: usize) {{\n    let mut i = 0;\n    while i < n {{ a[i] = {code}; i += 1; }}\n}}\n\n#[cfg(kani)]\nmod proofs {{\n    // proob:{PASSING}\n    #[kani::proof]\n    {unwind}\n    fn fills() {{\n        let (mut a, n, k): ([u8; 6], usize, usize) = ([0; 6], kani::any(), kani::any());\n        kani::assume(n <= 6 && k < n);\n        super::fill(&mut a, n);\n        assert!(a[k] == 1);\n    }}\n}}\n"
+    );
+    write(root, &format!("{dir}src/lib.rs"), &source);
+}
+
+/// Kani reads settings from the manifest at the adapter root; proob's
+/// arguments do not take them back.
+#[test]
+fn a_manifest_setting_that_weakens_kani_is_errored_and_named_and_a_harmless_one_is_not() {
+    if !kani_present() {
+        return;
+    }
+    const BROKEN: &str = "if i == 5 { 0 } else { 1 }";
+    const SHORT: &str = "#[kani::unwind(3)]";
+    let checked = |adapter_root: &str, root: &Path| {
+        let adapter = KaniAdapter::at(adapter_root)
+            .with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), OsString::from("target"))]);
+        let b = adapter.discover(root).expect("discovery succeeds").remove(0);
+        let check = adapter.check(root, &b, Cases::Exactly(Budget(1)), Seed(1)).expect("check runs").outcome;
+        let score = adapter.score(root, &b, &b.files).expect("score runs").outcome;
+        (check, score)
+    };
+    let crate_with = |code: &str, unwind: &str, settings: &str| {
+        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        loop_crate(tmp.path(), "", code, unwind, &format!("[workspace]\n{settings}"));
+        tmp
+    };
+    let refused = |(check, score): (CheckOutcome, ScoreOutcome), named: &str| {
+        let CheckOutcome::Errored { reason } = check else { panic!("{named}: {check:?}") };
+        assert!(reason.contains(named), "{reason}");
+        let ScoreOutcome::Errored { reason } = score else { panic!("{named}: {score:?}") };
+        assert!(reason.contains(named), "{reason}");
+    };
+
+    for table in ["package.metadata.kani", "workspace.metadata.kani", "kani"] {
+        let tmp = crate_with(BROKEN, SHORT, &format!("[{table}.flags]\nno-unwinding-checks = true"));
+        refused(checked(".", tmp.path()), &format!("`no-unwinding-checks` in [{table}.flags]"));
+    }
+    // A virtual workspace's root manifest counts; a member's own does not, from there.
+    let virtual_root = |root: &str, member: &str| {
+        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        write(tmp.path(), "sub/Cargo.toml", &format!("[workspace]\nmembers = [\"kc\"]\nresolver = \"2\"\n{root}\n"));
+        loop_crate(tmp.path(), "sub/kc/", BROKEN, SHORT, member);
+        tmp
+    };
+    const SETTING: &str = "metadata.kani.flags]\nno-unwinding-checks = true";
+    let tmp = virtual_root(&format!("[workspace.{SETTING}"), "");
+    refused(checked("sub", tmp.path()), "`no-unwinding-checks` in [workspace.metadata.kani.flags]");
+    let unwound = |outcome: CheckOutcome| {
+        let CheckOutcome::Errored { reason } = outcome else { panic!("{outcome:?}") };
+        assert!(reason.starts_with("the harness's unwind bound is too small"), "{reason}");
+    };
+    let tmp = virtual_root("", &format!("[package.{SETTING}"));
+    unwound(checked("sub", tmp.path()).0);
+    // From an adapter root inside the workspace it is the other way round.
+    refused(checked("sub/kc", tmp.path()), "`no-unwinding-checks` in [package.metadata.kani.flags]");
+    let tmp = virtual_root(&format!("[workspace.{SETTING}"), "");
+    unwound(checked("sub/kc", tmp.path()).0);
+
+    let harmless = "[package.metadata.kani.flags]\ndefault-unwind = \"7\"\nsolver = \"kissat\"";
+    let honest = checked(".", crate_with("1", "", harmless).path()).0;
+    assert!(matches!(honest, CheckOutcome::Verified { .. }), "{honest:?}");
+    let broken = checked(".", crate_with(BROKEN, "", harmless).path()).0;
+    assert!(matches!(broken, CheckOutcome::ProofFailed { .. }), "{broken:?}");
+}
+
 #[test]
 fn a_planted_bug_fails_the_proof_with_kanis_failed_check() {
     if !kani_present() {

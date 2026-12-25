@@ -32,7 +32,8 @@
 //! `check` resolves the pinned toolchain (`tools`) and runs `cargo kani -p
 //! <package> --tests --harness <path> --exact --sarif <file>` in its own
 //! build directory under a wall-clock limit, never with `--quiet` (a failing
-//! harness would exit 0) or `--no-unwinding-checks`. `--tests` is there
+//! harness would exit 0) or `--no-unwinding-checks`, and not at all when the
+//! manifest at the adapter root sets something of the kind (`settings`). `--tests` is there
 //! because a harness that is also a `#[test]` is compiled only in test mode.
 //! The output is classified by `proob_facts::parsers::kani`, failing closed:
 //! only a `SUCCESSFUL` run with nothing undetermined, every cover satisfied,
@@ -64,6 +65,7 @@ pub mod check;
 pub mod discover;
 pub mod probe;
 pub mod score;
+pub mod settings;
 pub mod tools;
 
 use crate::argv::Checked;

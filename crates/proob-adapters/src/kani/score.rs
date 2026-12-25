@@ -37,6 +37,7 @@
 //! mutant's build as fresh.
 use crate::argv::{Checked, Command};
 use crate::kani::check::{judge, out_of_memory, plan, restore};
+use crate::kani::settings::refusal;
 use crate::kani::tools::{Resolution, Toolchain, resolve};
 use crate::kani::{CheckRef, KaniAdapter, parse_check_ref};
 use crate::mutation::sample;
@@ -252,6 +253,9 @@ pub fn run(
         .chain(cargo.versions.iter().filter(|(k, _)| k == "cargo-mutants").cloned())
         .chain([(OPERATOR_SET_KEY.to_string(), OPERATOR_SET.to_string())])
         .collect();
+    if let Some(reason) = refusal(&root)? {
+        return Ok(errored(reason, versions));
+    }
     let files = match rust_files_under(adapter.root(), scope_files) {
         Ok(files) => files,
         Err(Outside::Root(f)) => {

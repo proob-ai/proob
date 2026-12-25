@@ -8,6 +8,7 @@
 //! every invocation, so a cached build never replays a verdict and nothing is
 //! cleaned.
 use crate::argv::Command;
+use crate::kani::settings::refusal;
 use crate::kani::tools::{Resolution, Toolchain, resolve};
 use crate::kani::{CheckRef, KaniAdapter, parse_check_ref};
 use crate::mutation::room;
@@ -60,7 +61,7 @@ pub fn run(adapter: &KaniAdapter, repo: &Path, binding: &Binding) -> Result<Chec
         }
     };
     let target = target_base(&root, adapter.tool_env())?.join(TARGET_SUBDIR);
-    if let Err(reason) = room(&target) {
+    if let Some(reason) = refusal(&root)?.or_else(|| room(&target).err()) {
         return Ok(Check {
             outcome: CheckOutcome::Errored { reason },
             tool_versions: tc.versions,

@@ -96,6 +96,27 @@ version as a comment.
   lower. The benchmark page, its method and the reports for v0.0.1, v0.1.0-rc1
   and v0.1.0 say so too.
 
+### Security
+
+- **Kani: a setting in `Cargo.toml` could switch off part of the check.** Kani
+  reads `[package.metadata.kani]`, `[workspace.metadata.kani]` and `[kani]` from
+  the manifest at the kani adapter's root, and proob never looked there. With
+  `no-unwinding-checks`, a loop cut short passed; with
+  `no-assertion-reach-checks`, a harness whose assertions never run passed; with
+  `stubbing`, a stand-in for the code was proved. Once such a setting was
+  approved, later broken code passed without a word. A Kani check or score under
+  a setting that can weaken it is now errored, which blocks, and names the table
+  and the key. Allowed are the flags `default-unwind`, `extra-pointer-checks`,
+  `fail-fast`, `harness-timeout`, `tests` and `solver` (one Kani knows by name),
+  and the unstable features `async-lib`, `concrete-playback`, `float-lib`,
+  `ghost-state`, `mem-predicates`, `quantifiers`, `uninit-checks`,
+  `unstable-options` and `valid-value-checks`. Any other key blocks, so an honest
+  project can newly block: remove the key, and put cargo features in `features`
+  on the kani adapter in `proob/config.toml`. `cbmc-args` and
+  `no-assert-overrides` are refused too. A harness that needs one of those, or
+  `loop-contracts`, `function-contracts` or `stubbing`, cannot back a proof in
+  proob; bind a test instead. No approval is reopened.
+
 ## v0.2.5 (2026-12-25)
 
 Upgrade from v0.2.4 if your team relies on the `proob gate` check. v0.2.4 can
