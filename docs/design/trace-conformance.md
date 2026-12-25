@@ -1,7 +1,7 @@
 # Design: trace conformance, and the TLA+ binding changes that go with it
 
 Status: proposal. Nothing here is built. The owner answered four of the open questions on
-2026-12-13 (see "Decided by the owner"); three stay open.
+2026-12-13 and two more on 2026-12-25 (see "Decided by the owner"); one is deferred.
 
 Scope: the field report's P8 (trace conformance), P2 (several cfgs per module), P3 (expected
 violations), P4 option B (unchecked names in evidence), and P9 and P12 only as far as they fall
@@ -32,10 +32,10 @@ Where a proposal strains one of these, the section says so under **Strain**.
 |---|---|---|---|
 | 1 | Trace conformance as `kind = "trace"`, checked by TLC on a generated trace spec, the mapping written in TLA+ | `Kind::Trace`, never `Holds`; best verdict is the tested one, shown as `Checked (traced)` | new `kind = "trace"` records, which older proobs already skip |
 | 2 | Several cfgs and expected violations as words on the token line: `cfg=` and `expect=violation` | `positive` takes the binding's expectation | none |
-| 3 | Unchecked cfg names stay out of evidence; the PR comment derives them from the repository | none | none |
+| 3 | Unchecked cfg names stay out of evidence; the PR comment derives them from the repository, only when asked (`unbound_cfg_names = true` in `proob/config.toml`; off by default) | none | none |
 | 4 | P9: two properties, grouped in the comment by exact `(module, name)`; P12: optional code paths per event, informational | none | none |
-| 5 | Journals are committed files only, in v1; proob never runs a command to produce them | none | none |
-| 6 | A commit to the scope after the journals last changed reads `Re-record` | none (drift is computed from git, as for models) | none |
+| 5 | Journals are existing files outside the repository, in a directory the evidence workflow fills and names with `--journals` (or `PROOB_JOURNALS`); proob never runs a command to produce them, and journals are not in the binding set | none | each trace record lists every journal it read, with sha256 and event count |
+| 6 | A commit to the scope after the journal set last changed reads `Re-record` | none (drift is computed from git and the records, as for models) | none |
 | 7 | Trace checks run in the scheduled evidence run only, at first, not in pull-request checks | none | none |
 
 ## 1. Trace conformance (P8)
@@ -75,7 +75,7 @@ files of one known extension for tokens. No journal, query, or mapping is ever i
 spec = "specs/Queue.tla"            # the spec module, root-relative
 cfg = "specs/Queue_Trace.cfg"       # constants for the trace run (see "Bounds" below)
 mapping = "specs/QueueTrace.tla"    # the user's mapping module, written in TLA+
-journals = ["tests/journals/*.sqlite"]
+journals = ["queue/*.sqlite"]       # relative to the journal directory, never a repo path
 
 [source]
 format = "sqlite"                   # or "jsonl"
@@ -95,6 +95,24 @@ final = "Finished"                  # optional: the last state must satisfy this
 ```
 
 For JSONL, `format = "jsonl"`, each line is one row, and `order` and `instance` name fields.
+
+**Where the files are.** Journals live outside the repository (decision 5). The `journals` globs
+are relative to a journal directory that proob is given at run time, with `--journals <dir>` or
+the `PROOB_JOURNALS` environment variable, and never resolve outside it: a glob with `..`, an
+absolute path, or a symlink that leaves the directory is refused by name. In the scheduled
+evidence run, a step the user writes before the proob step fills the directory (downloads an
+artifact, copies from a bucket, checks out a journals repository) and passes it on, for example
+`journals: ${{ runner.temp }}/proob-journals` to the action. That step is part of the evidence
+workflow, which is approved like any other, so changing *where* journals come from needs a review;
+changing *which* journals are there does not. Alternatives, rejected for v1:
+
+- A URL in `.trace.toml` that proob fetches: proob gains network access, credentials, and a
+  download to pin, for what one workflow step already does.
+- A GitHub Actions artifact name that proob reads: ties proob to one CI and its retention window;
+  the workflow step can download the same artifact into the directory.
+- A separate journals repository pinned by commit in the binding: journal changes would move the
+  binding again, which the owner declined; a workflow step can still check one out into the
+  directory.
 
 **Why the mapping is TLA+, not TOML.** The spec abstracts the code: a real item id becomes
 one of two model values, a free-text result becomes one of three outcomes. A TOML field-path language cannot express
@@ -124,7 +142,8 @@ no journal, and a trace check cannot run on it. Three sources, best first:
    system needs them, so they are written where the state changes.
 2. **Log calls added where each spec action happens**, usually switched on only in tests. The
    test suite, or a Hypothesis state machine, runs the system and writes journals, which are
-   then committed. v1 reads only committed journals (decision 5).
+   then kept outside the repository (a CI artifact, a bucket) and handed to the evidence run as
+   files. v1 reads only existing journal files (decision 5).
 3. **Ordinary application logs.** Usually too weak: free text, lines dropped or reordered under
    load, and not one line per state change.
 
@@ -148,8 +167,10 @@ rest, model checking plus tests stays the answer.
    value is not strictly greater than the last; an event kind that is neither mapped nor in
    `ignore` (naming the kind and its first journal and row); an object key that is not a TLA+
    identifier; an integer outside TLC's range; a SQLite journal with a `-wal` or `-shm` file
-   beside it (see "SQLite journals" below); an empty `journals` list, or a glob matching no
-   file; a trace with no events (an empty JSONL file, or a query returning no rows), and a trace
+   beside it (see "SQLite journals" below); no journal directory (neither `--journals` nor
+   `PROOB_JOURNALS` given), or one that does not exist or is not a directory, named, never read
+   as "no journals"; a glob that leaves the directory; an empty `journals` list, or a glob
+   matching no file; a trace with no events (an empty JSONL file, or a query returning no rows), and a trace
    whose events are all of `ignore` kinds, each naming the journal and instance; an `[events]`
    table that maps no kind to an operator (only `ignore`, or nothing). An unmapped event is a gap
    in the mapping, not a divergence. The empty cases are refused because each would conform
@@ -205,10 +226,9 @@ naming it, which is errored, never a pass.
 **SQLite journals.** A journal in WAL mode with an uncheckpointed `<name>-wal` beside it holds
 rows that the main file alone does not show, so a copy of the main file would check a different
 journal than the one on disk. proob refuses a journal whose `-wal` or `-shm` file exists, naming
-it and saying to checkpoint (`PRAGMA wal_checkpoint(TRUNCATE)`) before committing. Rejected: adding
-the sidecars to the binding set and copying them too, because then the committed bytes of the
-main file are not the rows, and a reviewer reading the diff cannot tell. Refusing keeps one rule:
-the committed file is the journal.
+it and saying to checkpoint (`PRAGMA wal_checkpoint(TRUNCATE)`) before handing the file over.
+Rejected: copying the sidecars too, because then the bytes of the main file, which the record
+hashes, are not the rows. Refusing keeps one rule: the file is the journal.
 
 proob reads SQLite with `rusqlite` and its `bundled` feature, in `proob-adapters` only. The
 trade-off against shelling out to the `sqlite3` command-line tool:
@@ -237,7 +257,7 @@ the same on every run: it is the one reported. Not an `ALIAS`: TLC 1.7.4 has no 
 "Spike results"). The report:
 
 ```
-diverged: tests/journals/run-07.sqlite, instance run=7f3a…, event 41 of 118
+diverged: queue/run-07.sqlite, instance run=7f3a…, event 41 of 118
   (seq 2207, kind "claim", mapped to ClaimEv)
   40 events matched; spec state after event 40 (first of the states TLC reached, breadth-first):
     /\ held = "i1"  /\ queue = << "i2" >>  /\ open = TRUE
@@ -269,26 +289,49 @@ not part of the first slice.
 
 ### Evidence
 
-**Journals are in the binding set.** The binding set is the `.trace.toml`, the spec and every
-module beside it that it reaches, the mapping module, the trace cfg, and every journal the globs
-match. `binding_hash` (`proob-binding-v1` over the files' `proob-content-v1` digests) then covers
-the journals with no new hash: JSONL normalised as text, SQLite hashed as raw bytes.
+**Journals are outside the binding set.** The binding set is the `.trace.toml` (with its
+`journals` globs), the spec and every module beside it that it reaches, the mapping module, and
+the trace cfg. Those move the binding hash and need re-approval; a journal's bytes do not. Adding,
+changing, or deleting a journal needs no review (decision 5).
 
-The alternative was a separate journal hash in the evidence record, with journals outside the
-binding. Rejected: a journal outside the binding can be deleted without review, and deleting the
-one journal that diverges is exactly the change a reviewer must see. Inside the binding, adding,
-changing, or deleting a journal changes the binding hash and needs the binding re-approved.
+**Every record lists its journals.** The risk the owner accepted is that a failing journal can
+disappear without review. The record carries it instead: each trace record lists every journal it
+read, by its path in the journal directory, with its sha256 (`proob-content-v1`: JSONL normalised
+as text, SQLite as raw bytes) and its event count. The run compares that list with the last trace
+record of the same binding and says, by name, in its output, the PR comment, and `proob status`:
 
-**Strain.** Adding a journal needs a review, like adding a test fixture. Journals committed to the
-repository can be large (SQLite files) and can hold user data; the user decides what to commit,
-proob only reads it. SQLite bytes change on `VACUUM` with the same rows, which re-approval treats
-as a change; that errs on the safe side.
+```
+journals changed since the last run (2026-12-24, a1b2c3d):
+  missing   queue/run-07.sqlite   sha256 9f2e…, 118 events, diverged last run
+  changed   queue/run-03.sqlite   sha256 41c0… -> 7d88…
+  2 of 14 journals, fewer than last run (16)
+```
+
+A journal that is new is listed too, as informational. The property's verdict carries the notice
+(`Checked (traced, journals changed)`), so it never reads as a quiet pass. One case is stronger:
+a journal that **diverged** in the last record and is missing now keeps the property `Broken`
+(`Broken (diverging journal missing: queue/run-07.sqlite)`) until a run reads it again and it
+conforms, or the binding is re-approved. That closes the case the old design put journals in the
+binding for: deleting the one journal that diverges.
+
+What this does **not** catch: a journal deleted, or never handed over, before any run saw it; a
+conforming journal that goes missing reads as a notice for the run that finds it, and after that
+the smaller set is the new baseline, so the record history, not the verdict, is where it shows;
+and a journal directory filled from a source the reviewer never sees. Review of the evidence
+workflow's fetch step is the only guard on the last.
+
+**Strain.** "The inputs a verdict rests on are in a hash the core compares" holds for the binding
+only: journals are hashed in the record, but the core never compares them against an approved
+value. The comparison above is an adapter-side check on top of the core, not part of the proof.
+Journals no longer sit in the repository, so their size and any user data in them stay out of it;
+the user decides where they are kept, proob only reads them. SQLite bytes change on `VACUUM` with
+the same rows, which reads as `changed`; that errs on the safe side.
 
 **The record.** A new evidence kind, `trace`, with two new outcomes:
 
 ```json
-{"kind": "trace", "outcome": {"result": "conforms", "traces": 412, "events": 50318}, "spec_hash": "…", …}
-{"kind": "trace", "outcome": {"result": "diverged", "witness": "diverged: tests/journals/run-07.sqlite …"}, …}
+{"kind": "trace", "outcome": {"result": "conforms", "traces": 412, "events": 50318}, "journals": [{"path": "queue/run-01.sqlite", "sha256": "…", "events": 97}, …], "spec_hash": "…", …}
+{"kind": "trace", "outcome": {"result": "diverged", "witness": "diverged: queue/run-07.sqlite …"}, "journals": […], …}
 ```
 
 Compatibility: `parse_line` reads `kind` before deserialising and keeps a kind it does not know as
@@ -300,11 +343,12 @@ stays 1.
 `diverged` becomes `Violation`, so `PrimaryOutcome` is unchanged. `verified_kind` keeps excluding
 it, so assertion 3 still forbids `Holds`; the verdict is `Checked { tested: true, .. }` with its policy
 row (no new `Verdict` variant, no new policy row); `positive` and `negative` gain the `Trace` rows, and the renderer says "traced" instead of "tested" for this
-kind. A `diverged` record makes the property `Broken`. Since pull-request checks do not run
-traces, a pull request that adds a diverging journal is not blocked by its own run: the journal
-changes the binding hash, so the pull request needs the binding re-approved, and the next
-scheduled run records the divergence; from then on the existing `broken_affected` row blocks
-pull requests that touch the property's scope. The alternative, mapping trace to
+kind. A `diverged` record makes the property `Broken`. Journals do not arrive through pull
+requests, and pull-request checks do not run traces, so a divergence is found by the scheduled
+run that first reads the journal; from then on the existing `broken_affected` row blocks pull
+requests that touch the property's scope. A diverging journal that is missing from a later run
+keeps the property `Broken` (see "Every record lists its journals"); the judge reads that from
+the last record's journal list, so the core still sees a `Violation`. The alternative, mapping trace to
 `Kind::Test` with no core change, is rejected: the type would then say a trace is a test, and the
 score below is not a test's score.
 
@@ -315,18 +359,21 @@ journal exercises that part of the spec, which is the right question to ask of a
 recordings.
 
 **Drift.** Recorded journals do not change when the code does, so a re-run on the default branch
-re-checks old recordings against new code without noticing. So the model's drift rule applies,
-counted from the newest commit that touched a journal: a trace property whose scope has commits
-since its journals last changed reads `Re-record (code changed since the journals: n commits)`,
-as a model asks for re-approval on drift (decision 6). Computable from git, no guessing.
+re-checks old recordings against new code without noticing. So the model's drift rule applies
+(decision 6). Journals are not in git, so the count starts at the commit of the first trace
+record whose journal list (paths and sha256s) equals the current one: the run at which proob
+first saw this journal set. A trace property whose scope has commits since then reads
+`Re-record (code changed since the journals: n commits)`, as a model asks for re-approval on
+drift. New journals, or changed bytes, reset the count; the same files handed over again do not.
+Computable from git and the records, no guessing.
 
 ### Reproducibility
 
 Same jar and release as the model check (recorded in `tool_versions`), the SQLite library version
 recorded beside it, journals read in path order, rows in the declared strictly increasing order,
 the query run with `PRAGMA query_only` on a copy opened read-only, TLC breadth-first with one
-worker, fixed fingerprint and seed. Two runs on the same binding set give the same outcome and
-the same report.
+worker, fixed fingerprint and seed. Two runs on the same binding set and the same journals (the
+sha256s in the record) give the same outcome and the same report.
 
 **Strain.** The query is user SQL run by proob. It runs on a copy, read-only, in the lab, so it
 cannot change the repository; it can still be slow. It is bounded by the run's time limit.
@@ -410,7 +457,8 @@ spec that hides the bug is caught.
 | Add a token with `cfg=` or `expect=` | every property bound in that module (its text changed) | those bindings, as for any edit to a `.tla` file today. **And an older proob breaks:** see below |
 | Add a property with `kind = "trace"` | none (new property) | the new property and binding. **An older proob refuses the property file:** see below |
 | Edit a cfg named by `cfg=` | the properties naming it | those bindings |
-| Add, change, or delete a journal | the trace properties whose globs match it | those bindings |
+| Add, change, or delete a journal | nobody (journals are outside the binding) | none; the next trace record lists it by name, and a missing diverging journal keeps `Broken` |
+| Change where the evidence workflow gets journals | nobody | the evidence workflow, as any edit to it |
 | Edit the mapping module or `.trace.toml` | that trace property | that binding |
 | Edit the spec | model and trace properties that reach it | those bindings |
 | Commit to the modelled scope | none | model: spec drift, as today; trace: `Re-record` |
@@ -430,12 +478,14 @@ the words; making old tokens tolerant would have needed a grammar slot that does
 
 ## 3. Unchecked names in evidence (P4, option B)
 
-Today a model check runs only the bound name, and branch `Luke/tla-name-dropped-checks` prints the
-cfg's other names after the outcome (`no violation; not checked here: TypeOK, Live`), text only.
+Today a model check runs only the bound name, and since v0.2.3 `proob run` prints the cfg's other
+names after the outcome by default (`no violation; not checked here: TypeOK, Live`,
+`crates/proob/src/cli/run.rs:432`), text only. Whether that line should become opt-in too is a
+separate question to the owner; this design does not change it.
 
 | Option | Verdict |
 |---|---|
-| A. Text output only (the branch as it is) | Keep. |
+| A. Text output only (shipped in v0.2.3) | Keep. |
 | B. An `unchecked` field in the evidence record, shown in the PR comment | Rejected. |
 | **C. The PR comment derives the list from the repository** | **Recommended**, on top of A. |
 
@@ -445,12 +495,14 @@ unknown fields; it would need a reader release before the writer release. And th
 fact about a run: it follows from the cfg and the tokens, both in the repository at the head
 commit.
 
-C: the gate already lists code with no property. It adds, informationally and never changing a
-verdict, each cfg's `INVARIANT` and `PROPERTY` names that no token binds: `Queue.cfg checks names
+C: the gate already lists code with no property. When asked, it adds, informationally and never
+changing a verdict, each cfg's `INVARIANT` and `PROPERTY` names that no token binds: `Queue.cfg checks names
 no property covers: TypeOK, Live`. That answers the report's worry (a property reads `no
 violation` while a sibling invariant fails) by pointing at the sibling until someone binds it,
-which is how a sibling gets checked. A `check = "all"` option was rejected: it would be several
-claims under one binding.
+which is how a sibling gets checked. The owner decided it is off by default and shown only when
+asked: `unbound_cfg_names = true` in `proob/config.toml`, beside `uncovered_ignore`, which already
+shapes the gate's "New code without a property" list. A `check = "all"` option was rejected: it
+would be several claims under one binding.
 
 ## 4. One property on a model and on the implementation (P9), and actions to code (P12)
 
@@ -472,7 +524,7 @@ SafeRelease (specs/Queue.tla)
 ```
 
 The report's property-based tests that re-encode the invariant are not replaced by this: v1
-reads only committed journals (decision 5), and journals produced by proob running a command
+reads only existing journal files (decision 5), and journals produced by proob running a command
 remain a possible later step.
 
 **P12.** Each event kind in `[events]` may carry the source files that emit it, as paths, not
@@ -507,12 +559,15 @@ Each slice ships alone, behind nothing, with its test.
    record on an expect-violation binding never `Holds`; adapter: the fixture's buggy cfg is
    positive, its fixed cfg negative.
 3. **Unbound cfg names in the PR comment (P4, C).** Land the text-only branch, then the derived
-   comment line. *Test:* a cfg with three names, one bound, lists the other two; never changes a
-   verdict.
-4. **Trace check, JSONL, committed journals.** `.trace.toml` discovery, mapping operators, the
+   comment line, off by default. *Test:* a cfg with three names, one bound, lists nothing by
+   default and the other two with `unbound_cfg_names = true`; never changes a verdict.
+4. **Trace check, JSONL, a journal directory.** `.trace.toml` discovery, mapping operators, the
    generated harness, one TLC run per trace, `conforms` and `diverged` with the location report,
-   `Kind::Trace` in the core with the tested verdict, evidence kind `trace`. *Test:* fixtures for
-   conforms, diverges at a known event (golden report), unmapped kind errored, empty glob errored,
+   `Kind::Trace` in the core with the tested verdict, evidence kind `trace` with its journal list,
+   `--journals` and `PROOB_JOURNALS`. *Test:* fixtures for conforms, diverges at a known event
+   (golden report), no journal directory errored by name, a missing directory errored by name, a
+   glob with `..` refused, the record's journal list golden (paths, sha256s, event counts),
+   unmapped kind errored, empty glob errored,
    a journal with zero events errored by name, a journal of only `ignore` kinds errored, an
    `[events]` table with no mapped kind errored, non-increasing order errored, a float in a JSONL payload checked as its string;
    an older-proob golden that skips a trace record.
@@ -524,9 +579,12 @@ Each slice ships alone, behind nothing, with its test.
 6. **Hidden actions, `final`, and `expect=violation` for traces.** *Test:* the hidden-step fixture
    conforms only with `max_hidden >= 1`; a truncated journal fails `final`; a known-bad journal
    with `expect=violation` is positive.
-7. **Trace score, `Re-record` drift, `invariant =`, grouping, code paths.** *Test:* a spec mutant
-   the journals never exercise survives and one they do is killed; a scope commit after the last
-   journal change reads `Re-record`; the grouped comment golden.
+7. **Trace score, `Re-record` drift, journal-set comparison, `invariant =`, grouping, code
+   paths.** *Test:* a spec mutant the journals never exercise survives and one they do is killed;
+   a scope commit after the journal set last changed reads `Re-record`, and the same set handed
+   over again does not reset it; a missing and a changed journal are each named in the output and
+   the comment golden; a diverging journal missing from the next run keeps `Broken`; the grouped
+   comment golden.
 8. **Later, not planned:** journals produced by proob running a command (not v1, decision 5),
    trace checks in pull-request checks (decision 7), batching traces into one TLC run, Apalache.
 
@@ -541,10 +599,13 @@ question; four mechanisms keep its result, and the model's, from claiming more t
 - **The `Checked (traced)` ceiling.** A trace property never reads `Holds`, whatever passes, so a
   finite set of recordings is never reported as a proof (assertion 3, `verified_kind`).
 - **Naming unbound cfg names.** `no violation; not checked here: TypeOK, Live` in the text output
-  (`Luke/tla-name-dropped-checks`) and the derived PR-comment line stop `no violation` of one name
+  (v0.2.3) and the derived PR-comment line, when asked for, stop `no violation` of one name
   being read as the cfg, or the spec, holding.
 - **`Re-record` on scope drift.** Journals recorded before the code changed no longer speak for
   it; the property says so instead of keeping a verdict about code that is gone.
+- **The journal list in every record.** Journals sit outside review, so each record names every
+  journal it read, with its hash, and a missing or changed journal is named in the next run
+  instead of disappearing quietly; a missing diverging journal keeps `Broken`.
 - **Spec-mutant scoring of traces.** A mapping that constrains nothing (`ClaimEv(e) == Claim`),
   or journals that never reach part of the spec, let mutants
   survive. Hand-written or AI-written, a vacuous mapping shows up as a low score, not as a pass.
@@ -585,19 +646,27 @@ if it ever shows in run time. Peak memory grew with the module's size at the sam
 
 1. **A trace property never reads `Holds`.** At best it reads `Checked (traced)`. `Holds` means
    "for every run", and a trace check covers only the runs that were recorded. (Decision 1.)
-2. **proob does not run a command to produce journals, in v1.** It reads committed journals only.
-   Running the test suite or a Hypothesis machine to write journals stays a possible later step.
-   (Decision 5.)
+2. **proob does not run a command to produce journals, in v1.** It reads existing journal files
+   only. Running the test suite or a Hypothesis machine to write journals stays a possible later
+   step. (Decision 5; where the files live was decided on 2026-12-25, below.)
 3. **Code changes after the journals were recorded ask for new recordings:** the property reads
    `Re-record`, as a model asks for re-approval on drift. (Decision 6.)
 4. **Trace checks run in the scheduled evidence run only, at first.** They do not run in
    pull-request checks. (Decision 7.)
 
+## Decided by the owner (2026-12-25)
+
+5. **Journals stay outside the repository.** They are not committed and not in the binding set;
+   the evidence workflow hands them to proob as a directory (decision 5, "Where the files are").
+   The owner accepted that a failing journal can then disappear without review; each trace record
+   lists the journals it read, and a missing or changed one is named, never a quiet pass ("Every
+   record lists its journals").
+6. **The comment line for unbound cfg names is shown only when asked:** off by default,
+   `unbound_cfg_names = true` in `proob/config.toml` turns it on (decision 3). Whether `proob
+   run`'s own "not checked here" line becomes opt-in is asked separately.
+
 ## Open questions for the owner
 
-1. **Are you comfortable with journals in the repository?** They need a review to add or remove,
-   can be large, and can hold user data. The alternative (journals outside the binding) lets a
-   failing journal be deleted without review.
-2. **Is `.trace.toml` under the TLA adapter's root the right home**, or should trace bindings live
-   under `proob/`? This design keeps them beside the spec so the binding set is local.
-3. **The comment line for unbound cfg names (decision 3): on by default, or only when asked?**
+1. **Is `.trace.toml` under the TLA adapter's root the right home**, or should trace bindings live
+   under `proob/`? **Deferred by the owner.** The design keeps them beside the spec, so the binding
+   set is local, as the working assumption.
