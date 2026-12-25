@@ -108,6 +108,30 @@ fn export_writes_raw_blobs_and_only_the_links_that_stay_inside() {
     assert!(there("a/up") && left_out.iter().all(|p| !there(p)));
 }
 
+/// A commit may hold names that are one name on a disk that ignores case, as a
+/// Mac's does by default. No link is written through another one there. On a
+/// disk that tells case apart the names never meet, and this proves less.
+#[test]
+fn export_writes_no_link_through_another_whose_name_differs_only_in_case() {
+    let (dir, _) = repository();
+    let root = dir.path();
+    let outside = tempfile::tempdir().expect("tempdir");
+    // Plumbing, since such a disk cannot hold a checkout with both names.
+    write(root, "target", outside.path().to_str().expect("utf-8"));
+    let blob = git(root, &["hash-object", "-w", "target"]);
+    for path in ["A", "a/planted", "a/b/planted", "SRC", "src/link"] {
+        git(root, &["update-index", "--add", "--cacheinfo", &format!("120000,{blob},{path}")]);
+    }
+    let commit = git(root, &["commit-tree", "-m", "two names", &git(root, &["write-tree"])]);
+    let out = tempfile::tempdir().expect("tempdir");
+    let mut left_out = Git::open(root).export(&commit, out.path()).expect("export");
+    let planted: Vec<_> = std::fs::read_dir(outside.path()).expect("read_dir").flatten().map(|e| e.path()).collect();
+    assert!(planted.is_empty(), "written outside the tree: {planted:?}");
+    left_out.sort();
+    assert_eq!(left_out, ["A", "SRC", "a/b/planted", "a/planted", "src/link"]);
+    assert_eq!(std::fs::read_to_string(out.path().join(LIB)).expect(LIB), "pub fn f() {}\n", "files stay");
+}
+
 #[test]
 fn history_questions_are_answered_from_a_real_repository() {
     let (dir, [a, b, c]) = repository();

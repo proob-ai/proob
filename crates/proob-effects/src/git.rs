@@ -266,26 +266,34 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), GitError> {
 /// Writes the links of an exported tree, then removes and returns those that
 /// find nothing in it: what a link finds elsewhere on the machine is not part
 /// of the commit. Resolved on disk, since a link may lead through another one.
+///
+/// Every directory is made before the first link. Two names may be one on this
+/// disk (`A` and `a`, where case is ignored), and a directory made after the
+/// link `A` could be made through it, outside the tree. A link that cannot be
+/// written, because its name is taken, is left out too.
 #[cfg(unix)]
 fn place_links(dir: &Path, links: &[(&TreeEntry<'_>, Vec<u8>)]) -> Result<Vec<String>, GitError> {
     use std::os::unix::ffi::OsStrExt;
     let io = |path: &Path, e: std::io::Error| GitError::Read { path: path.to_path_buf(), message: e.to_string() };
-    for (entry, target) in links {
-        let at = dir.join(entry.path);
-        std::fs::create_dir_all(at.parent().unwrap_or(dir)).map_err(|e| io(&at, e))?;
-        // One that cannot be made finds nothing, so it is left out below.
-        let _ = std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), &at);
-    }
     let root = dir.canonicalize().map_err(|e| io(dir, e))?;
-    let inside = |path: &str| dir.join(path).canonicalize().is_ok_and(|found| found.starts_with(&root));
-    let left_out: Vec<String> = links.iter().map(|(e, _)| e.path.to_string()).filter(|p| !inside(p)).collect();
-    for path in &left_out {
-        match std::fs::remove_file(dir.join(path)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dir.join(path), e)),
-            _ => {}
-        }
+    let at = |entry: &TreeEntry<'_>| root.join(entry.path);
+    let has_parent: Vec<bool> =
+        links.iter().map(|(e, _)| at(e).parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok())).collect();
+    let written: Vec<bool> = links
+        .iter()
+        .zip(has_parent)
+        .map(|((e, target), ready)| {
+            ready && std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), at(e)).is_ok()
+        })
+        .collect();
+    let inside = |e: &TreeEntry<'_>| at(e).canonicalize().is_ok_and(|found| found.starts_with(&root));
+    let left_out: Vec<(&TreeEntry<'_>, bool)> =
+        links.iter().zip(written).map(|((e, _), written)| (*e, written)).filter(|(e, w)| !(*w && inside(e))).collect();
+    // Only what was written here: another name may hold a directory or a file of the tree.
+    for (entry, _) in left_out.iter().filter(|(_, written)| *written) {
+        std::fs::remove_file(at(entry)).map_err(|e| io(&at(entry), e))?;
     }
-    Ok(left_out)
+    Ok(left_out.into_iter().map(|(e, _)| e.path.to_string()).collect())
 }
 
 /// As git without core.symlinks: files that hold the target.
