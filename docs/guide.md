@@ -220,10 +220,9 @@ These rules live in `.github/workflows/proob-gate.yml`, which a new version of t
 
 ## proob on itself
 
-proob guards its own code with the rules in [`proob/properties/`](../proob/properties/). This page keeps no copy of their status, because a copy goes stale. To see the current one:
+proob guards its own code with the rules in [`proob/properties/`](../proob/properties/). This page keeps no copy of their status, because a copy goes stale. To see the current one, run `proob status` in an up-to-date clone of this repository, signed in to GitHub (`gh auth login`).
 
-- open the latest run of [the evidence workflow](https://github.com/proob-ai/proob/actions/workflows/proob-evidence.yml) on `master`: its summary shows every rule as it stood when that run ended;
-- or run `proob status` in a clone of this repository, signed in to GitHub (`gh auth login`), to derive it now.
+The latest run of [the evidence workflow](https://github.com/proob-ai/proob/actions/workflows/proob-evidence.yml) on `master` shows in its summary what each check found. The status table in that summary is one step behind, because a run cannot count its own results.
 
 This repository has one maintainer, so every approval here is self-signed: the maintainer's own merge, with no second reviewer. The rules checked by a proof can therefore read `Checked (self-signed)` at best, and those checked by a test `Checked (tested, self-signed)`; a rule whose strength has no fresh nightly score also says `strength pending`. `Holds` needs a second maintainer, and no rule here reads it until one exists. An approved rule still blocks: a pull request that breaks one it affects cannot merge.
 
