@@ -26,7 +26,7 @@ The rules, their tests and `proob run` need no Claude Code. Every [release](http
 macOS and Linux:
 
 ```sh
-version=0.2.5
+version=0.2.6
 case "$(uname -sm)" in
   "Darwin arm64")  target=aarch64-apple-darwin ;;
   "Darwin x86_64") target=x86_64-apple-darwin ;;
@@ -49,7 +49,7 @@ Windows, in PowerShell:
 
 ```powershell
 $ErrorActionPreference = "Stop"
-$version = "0.2.5"
+$version = "0.2.6"
 $archive = "proob-x86_64-pc-windows-msvc.zip"
 $url = "https://github.com/proob-ai/proob/releases/download/v$version/$archive"
 Invoke-WebRequest $url -OutFile $archive -UseBasicParsing
@@ -462,7 +462,7 @@ A gate that could not judge is red, never green:
 
 The gate runs only on pull requests into the default branch, and again when a pull request's base branch changes. GitHub keeps a check on the commit, so a pass against another branch would still count after a change of base. A pull request into another branch has no `proob gate` check: do not require one there. GitHub also runs the gate when someone edits a pull request's title or description, because one event covers all three.
 
-These rules live in `.github/workflows/proob-gate.yml`, which a new version of the Action does not change. If the `judge` job in yours has no `if: always()`, make the edits under "How to upgrade" in the [changelog](../CHANGELOG.md).
+These rules live in `.github/workflows/proob-gate.yml`, which a new version of the Action does not change. If the `judge` job in yours has no `if: always()`, make the edits under v0.2.5, "How to upgrade", in the [changelog](../CHANGELOG.md).
 
 ## proob on itself
 

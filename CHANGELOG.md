@@ -8,93 +8,84 @@ version as a comment.
 
 ## Unreleased
 
-### Added
+## v0.2.6 (2026-12-25)
 
-- Go: `proob run check`, the gate and the evidence run check properties written
-  with [rapid](https://pgregory.net/rapid) v1.3.0 or later. A `// proob:<ULID>`
-  line above a `func TestXxx(t *testing.T)` binds it; `proob init` finds
-  `go.mod` and `go.work`, and `--project go:<dir>` names a project below the
-  root. Only a pass of exactly the labelled test counts: one that was skipped,
-  left out by a build tag, or did not run is errored. The approval covers the
-  test's file and the test files beside it that can change what it does, so an
-  edit to an unrelated test asks for no new approval. A counterexample shows
-  what the test logged, not what the program itself printed, and Go test files
-  are not listed as new code without a property. proob does not measure
-  yet whether a Go test can fail, so a Go property reads `Checked (tested,
-  strength pending)` at best, and `proob run score` says so.
-- `proob run check --all` checks every property with one command, for a git hook
-  or a CI job without GitHub's gate. It goes on after a failure and names each
-  property with its result. It ends with 0 only when every property has a check
-  that passed, with 1 when one failed, and otherwise with 2: a check errored or
-  tried nothing, a property has none, or there was nothing to run. `--kind
-  test`, `proof` or `model` narrows the run, and `--json` prints one document.
-- `proob new` writes an empty property file with a fresh id, to fill in by hand.
-- The guide says how to use proob without Claude Code: installing the program
-  alone with a pinned version and a checked checksum, a complete first rule for
-  Rust, Python and Go, and a git hook.
+Upgrade from v0.2.5 if you rely on the gate with Kani or Verus: it can pass
+broken code there. A setting in `Cargo.toml` could switch off part of a Kani
+check, another proof of the same name could run instead of the labelled one, and
+a change to a helper crate that a Verus proof trusts could go unchecked.
 
-### Changed
+**Go is new, with limits.** proob checks Go properties written with rapid
+v1.3.0 or later. It cannot measure yet whether a Go test is able to fail, so a
+Go property reads `Checked (tested, strength pending)` at best and never
+`Holds`. testify suites and native fuzzing are not supported, and a check covers
+one operating system, processor and set of build tags. The
+[guide](docs/guide.md#limits) has the full list.
 
-- **A test that tried nothing is not a pass.** A Rust or Go test that calls
-  proptest or rapid itself, but ends before any input is generated, passed
-  before. An example is a test that returns early because `DB_URL` is not set.
-  It is now errored with `not tested: the test generated no inputs`, and blocks
-  a pull request that touches its rule. After the upgrade, such a check can
-  turn a green pull request red: run it where it generates inputs, or let it
-  fail instead of returning early. A plain test that generates no inputs stays
-  a pass. The guide lists what proob cannot see.
-- **The words for a result say what ran.** "This PR" says `passed 256 inputs`
-  (before: `passed 256 examples`), `passed, fixed examples only`, or
-  `not tested: …` with the cause, for a test that was skipped, is marked
-  `#[ignore]` or generated no inputs. The status of such a row is
-  `Not checked` instead of `Broken`; it blocks as before. `proob run check`
-  uses the same words, and prints no seed for a test that generates no inputs.
-- A result record of a test that generates no inputs has `"budget": 0` and no
-  `replay`. v0.2.5 can read it and shows `passed 0 examples`; it shows a check
-  that is not tested as `runner error`. A record from v0.2.5 without a count
-  reads `passed, input count unknown`.
-- `proob validate` refuses a property file whose title, statement or rationale
-  is empty. It also names the properties without a check; that alone still ends
-  with 0.
-- `proob init` no longer writes the two GitHub workflows when `origin` is on a
-  server that is not GitHub, where they could never run, and says so. It also
-  says what `.claude/settings.json` is for and that it can be left out, how to
-  name a project below the root, and what to do next without Claude Code.
-- Run below the root of a repository, proob names the directory that has
-  `proob/`, or the root to run `proob init` in, instead of offering a second
-  setup where you are.
-- A result ends with the whole command that replays it, such as
-  `replay with proob run check <id> --seed 7 --budget 256`, with `--shadow` or
-  `--repo` when you gave them. Before, it named only the arguments.
-- When `proob init` finds no project, it names the files it looks for in each
-  language and how to name a project below the root. It still writes its files.
-  `proob doctor` says the same instead of "run `proob init`", and `--json` has
-  it as `advice`.
+### Upgrading from v0.2.5
 
-### Fixed
+1. Change the four `uses: proob-ai/proob@…` lines to the new commit: two in
+   `.github/workflows/proob-gate.yml`, two in
+   `.github/workflows/proob-evidence.yml`. Nothing else in the two files changes.
 
-- **`proob init` says what a kept file lacks for a project at the root.** When
-  `Cargo.toml`, `requirements.txt` or `go.mod` came after the first
-  `proob init`, a second one kept the config and printed nothing to add. It now
-  prints the adapter block and the workflow steps, as for `--project`, and
-  `proob doctor` prints the block. A config that proob cannot read is now an
-  error of `proob init`.
-- **A commented-out test no longer hands its label to the next test.** With
-  the label left above it, `proob` ran the next test and reported that result
-  for the rule. In every language, a label is now refused when a comment
-  between it and its test declares another test, and the message names both.
-  Remove the label together with its test, or move it to the test that checks
-  the rule. Other comments, blank lines and an old version of the same test
-  may stay. A deleted test that leaves only its label behind is not noticed.
-- **A run of no cases is refused.** `proob run check --budget 0` passed with
-  "no counterexample in 0 cases"; it is now a usage error, and
-  `scheduled_cases = 0` in `proob/config.toml` is refused.
-- The README no longer says that proob found 14 of 15 known bugs "with no hint
-  that anything was wrong". The agent was not told about the bug, but its
-  working folder was named after it, and a list of the bugs was probably within
-  its reach. The counts stay as measured; without these hints they might be
-  lower. The benchmark page, its method and the reports for v0.0.1, v0.1.0-rc1
-  and v0.1.0 say so too.
+   ```yaml
+           uses: proob-ai/proob@<commit> # v0.2.6
+   ```
+
+   This command prints the commit:
+
+   ```sh
+   git ls-remote https://github.com/proob-ai/proob 'refs/tags/v0.2.6^{}'
+   ```
+
+2. Everyone who uses the plugin runs these two commands and restarts Claude
+   Code:
+
+   ```sh
+   claude plugin marketplace update proob
+   claude plugin update proob@proob
+   ```
+
+3. Merge the pull request the way you approve other changes to `proob/`, and
+   update the branch of every open pull request. As with v0.2.5, statuses read
+   `Re-approve (workflow amended)` until the merge and `strength pending` until
+   the next nightly run.
+
+4. Add Go only after that: v0.2.5 cannot read a `proob/config.toml` that lists a
+   Go project.
+
+From v0.2.4, make the edits under v0.2.5, "How to upgrade", as well, and pin
+v0.2.6 instead.
+
+### What can newly block
+
+These can happen in a project where nobody did anything wrong.
+
+| What you see | What to do |
+|---|---|
+| A Kani check is errored and names a table and a key of `Cargo.toml` | Remove the key. Cargo features go in `features` on the kani adapter in `proob/config.toml`. A harness that needs `cbmc-args`, `loop-contracts`, `function-contracts` or `stubbing` cannot back a proof: bind a test instead. |
+| A Kani or Verus check is errored and names two places | Another proof of the same name ran. Rename one, or move the label to the one that is built. |
+| A Kani check is errored because something else starts on the lines from the label to its `fn` | Put each item on lines of its own, as rustfmt does. |
+| A Kani check says `harness not found` | The crate that holds the label does not build the harness. Move it to one that does. |
+| A Verus crate is errored because of its workspace or a `[replace]` | Follow the message, or use `[patch]` instead of `[replace]`. |
+| `not tested: the test generated no inputs` | The Rust test ended before proptest tried anything. Run it where it generates inputs, or let it fail instead of returning early. |
+| A label is refused because the test below it is commented out | Remove the label with its test, or move it to the test that checks the rule. |
+| A property in a Rust project with `b'"'`, `b'{'` or `b'}'` has a check for the first time, and it fails | proob did not see that check before. Fix the code or the check. |
+| proob refuses `scheduled_cases = 0` in `proob/config.toml` | Set it to 1 or more. |
+| `proob validate` refuses an empty title, statement or rationale | Fill it in. |
+
+### Who needs a new approval
+
+Most properties keep their approval. One new approval is needed for
+
+- a property proved with Verus, if a verified crate it uses reaches another one
+  by path in one of the ways listed under Security;
+- a property in Rust, Kani or Verus whose check proob now finds to be made of
+  other files, because of a byte literal such as `b'"'` or `b'{'`.
+
+Until then such a property reads `Re-approve`, which warns and does not block.
+
+The details are in the entries below.
 
 ### Security
 
@@ -172,6 +163,94 @@ version as a comment.
   names another in `package.workspace`, a verified crate that the nearest one
   does not list is an error too, because cargo may take the other one; the
   message says how to settle it. The guide lists what is still not watched.
+
+### Added
+
+- Go: `proob run check`, the gate and the evidence run check properties written
+  with [rapid](https://pgregory.net/rapid) v1.3.0 or later. A `// proob:<ULID>`
+  line above a `func TestXxx(t *testing.T)` binds it; `proob init` finds
+  `go.mod` and `go.work`, and `--project go:<dir>` names a project below the
+  root. Only a pass of exactly the labelled test counts: one that was skipped,
+  left out by a build tag, or did not run is errored. The approval covers the
+  test's file and the test files beside it that can change what it does, so an
+  edit to an unrelated test asks for no new approval. A counterexample shows
+  what the test logged, not what the program itself printed, and Go test files
+  are not listed as new code without a property. proob does not measure
+  yet whether a Go test can fail, so a Go property reads `Checked (tested,
+  strength pending)` at best, and `proob run score` says so.
+- `proob run check --all` checks every property with one command, for a git hook
+  or a CI job without GitHub's gate. It goes on after a failure and names each
+  property with its result. It ends with 0 only when every property has a check
+  that passed, with 1 when one failed, and otherwise with 2: a check errored or
+  tried nothing, a property has none, or there was nothing to run. `--kind
+  test`, `proof` or `model` narrows the run, and `--json` prints one document.
+- `proob new` writes an empty property file with a fresh id, to fill in by hand.
+- The guide says how to use proob without Claude Code: installing the program
+  alone with a pinned version and a checked checksum, a complete first rule for
+  Rust, Python and Go, and a git hook.
+
+### Changed
+
+- **A test that tried nothing is not a pass.** A Rust or Go test that calls
+  proptest or rapid itself, but ends before any input is generated, passed
+  before. An example is a test that returns early because `DB_URL` is not set.
+  It is now errored with `not tested: the test generated no inputs`, and blocks
+  a pull request that touches its rule. After the upgrade, such a check can
+  turn a green pull request red: run it where it generates inputs, or let it
+  fail instead of returning early. A plain test that generates no inputs stays
+  a pass. The guide lists what proob cannot see.
+- **The words for a result say what ran.** "This PR" says `passed 256 inputs`
+  (before: `passed 256 examples`), `passed, fixed examples only`, or
+  `not tested: …` with the cause, for a test that was skipped, is marked
+  `#[ignore]` or generated no inputs. The status of such a row is
+  `Not checked` instead of `Broken`; it blocks as before. `proob run check`
+  uses the same words, and prints no seed for a test that generates no inputs.
+- A result record of a test that generates no inputs has `"budget": 0` and no
+  `replay`. v0.2.5 can read it and shows `passed 0 examples`; it shows a check
+  that is not tested as `runner error`. A record from v0.2.5 without a count
+  reads `passed, input count unknown`.
+- `proob validate` refuses a property file whose title, statement or rationale
+  is empty. It also names the properties without a check; that alone still ends
+  with 0.
+- `proob init` no longer writes the two GitHub workflows when `origin` is on a
+  server that is not GitHub, where they could never run, and says so. It also
+  says what `.claude/settings.json` is for and that it can be left out, how to
+  name a project below the root, and what to do next without Claude Code.
+- Run below the root of a repository, proob names the directory that has
+  `proob/`, or the root to run `proob init` in, instead of offering a second
+  setup where you are.
+- A result ends with the whole command that replays it, such as
+  `replay with proob run check <id> --seed 7 --budget 256`, with `--shadow` or
+  `--repo` when you gave them. Before, it named only the arguments.
+- When `proob init` finds no project, it names the files it looks for in each
+  language and how to name a project below the root. It still writes its files.
+  `proob doctor` says the same instead of "run `proob init`", and `--json` has
+  it as `advice`.
+
+### Fixed
+
+- **A commented-out test no longer hands its label to the next test.** With
+  the label left above it, `proob` ran the next test and reported that result
+  for the rule. In every language, a label is now refused when a comment
+  between it and its test declares another test, and the message names both.
+  Remove the label together with its test, or move it to the test that checks
+  the rule. Other comments, blank lines and an old version of the same test
+  may stay. A deleted test that leaves only its label behind is not noticed.
+- **A run of no cases is refused.** `proob run check --budget 0` passed with
+  "no counterexample in 0 cases"; it is now a usage error, and
+  `scheduled_cases = 0` in `proob/config.toml` is refused.
+- **`proob init` says what a kept file lacks for a project at the root.** When
+  `Cargo.toml`, `requirements.txt` or `go.mod` came after the first
+  `proob init`, a second one kept the config and printed nothing to add. It now
+  prints the adapter block and the workflow steps, as for `--project`, and
+  `proob doctor` prints the block. A config that proob cannot read is now an
+  error of `proob init`.
+- The README no longer says that proob found 14 of 15 known bugs "with no hint
+  that anything was wrong". The agent was not told about the bug, but its
+  working folder was named after it, and a list of the bugs was probably within
+  its reach. The counts stay as measured; without these hints they might be
+  lower. The benchmark page, its method and the reports for v0.0.1, v0.1.0-rc1
+  and v0.1.0 say so too.
 
 ## v0.2.5 (2026-12-25)
 
