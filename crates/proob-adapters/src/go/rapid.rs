@@ -1,6 +1,7 @@
 //! What the adapter knows about rapid (pgregory.net/rapid), read from v1.3.0:
 //! the environment that sets a run's count and seed, and what it prints.
 use crate::{Budget, Cases, Count, Seed};
+use std::path::Path;
 
 pub const MODULE: &str = "pgregory.net/rapid";
 /// The first release that reads the environment; an older one ignores it without a word.
@@ -15,6 +16,9 @@ const DRAW: &str = "draw ";
 const FLAKY: &str = "flaky test, can not reproduce a failure";
 const STARVED: &str = "only generated ";
 const REPRODUCE: &str = "To reproduce, specify";
+const OUTPUT: &str = "Failed test output:";
+/// The labels of a testify report.
+const TESTIFY: [&str; 4] = ["Error Trace:", "Error:", "Test:", "Messages:"];
 
 /// The count and seed a run asks rapid for, and the count a pass must show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,19 +41,33 @@ pub fn ask(cases: Cases, seed: Seed, inherited: Option<&str>) -> Ask {
     Ask { checks, seed: Seed(seed.0.max(1)), least }
 }
 
-/// What follows `[rapid] ` on a line `testing` prefixed with its place (`x_test.go:11: `).
-// shortcut: a test can log such a line itself; it can only lower the count of a test that also runs rapid.
-fn said(line: &str) -> Option<&str> {
-    let (place, text) = line.trim_start().split_once(": [rapid] ")?;
+/// What a line `testing` prefixed with its place (`x_test.go:11: `) says.
+fn logged(line: &str) -> Option<&str> {
+    let (place, text) = line.trim_start().split_once(": ")?;
     let (file, n) = place.rsplit_once(':')?;
     (file.ends_with(".go") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+}
+
+/// What rapid itself says on such a line.
+// shortcut: a test can log such a line itself; it can only lower the count of a test that also runs rapid.
+fn said(line: &str) -> Option<&str> {
+    logged(line)?.strip_prefix("[rapid] ")
+}
+
+/// The number in `OK, passed 256 tests (1ms)`.
+fn passed(said: &str) -> Option<u32> {
+    said.strip_prefix("OK, passed ")?.split_once(" tests")?.0.parse().ok()
+}
+
+/// The last thing rapid said that is no count proob can read.
+pub fn unread(printed: &str) -> Option<&str> {
+    printed.lines().filter_map(said).rfind(|t| passed(t).is_none())
 }
 
 /// The cases a passing test ran: the fewest any of its `rapid.Check` calls passed.
 pub fn count(printed: &str) -> Count {
     let said: Vec<&str> = printed.lines().filter_map(said).collect();
-    let passed = said.iter().filter_map(|t| t.strip_prefix("OK, passed "));
-    let counts: Option<Vec<u32>> = passed.map(|t| t.split_once(" tests")?.0.parse().ok()).collect();
+    let counts: Option<Vec<u32>> = said.iter().filter(|t| t.starts_with("OK, passed ")).map(|t| passed(t)).collect();
     match counts.map(|c| c.into_iter().min()) {
         Some(Some(n)) => Count::Cases(Budget(n)),
         Some(None) if said.is_empty() => Count::NoCases,
@@ -80,27 +98,85 @@ fn headline(said: &str) -> Option<&str> {
     rest.split_once(" tests: ").map(|(_, why)| why)
 }
 
-/// The witness of a failed test: for rapid, the shrunk draws and the reason
-/// (`lo = 18, names = []string{"", ""}; lo too big: 18`), then a warning when
-/// the seed does not replay it; for any other failure, what it printed, up to
-/// the first goroutine trace.
-pub fn witness_text(printed: &str, seed: Seed) -> String {
+/// The witness of a failed test: for rapid, the shrunk draws and what the test
+/// logged for them (`lo = 18, names = []string{"", ""}; lo too big: 18`), then
+/// a warning when the seed does not replay it; for any other failure, what it
+/// printed. A panic adds its first frame under `repo`.
+pub fn witness_text(printed: &str, seed: Seed, repo: &Path) -> String {
     let mut lines = printed.lines().skip_while(|l| said(l).and_then(headline).is_none());
-    let Some(first) = lines.next().and_then(said).and_then(headline) else { return plain_text(printed) };
-    let rest: Vec<&str> = lines.collect();
-    let more = rest.iter().map(|l| l.trim()).take_while(|l| !l.starts_with(REPRODUCE)).filter(|l| !l.is_empty());
-    let why = std::iter::once(first.trim()).chain(more).collect::<Vec<_>>().join("; ");
-    let draws: Vec<String> = rest
+    let Some(first) = lines.next().and_then(said) else { return plain_text(printed, repo) };
+    let rest: Vec<&str> = lines.take_while(|l| said(l).and_then(headline).is_none()).collect();
+    let output: Vec<&str> =
+        rest.iter().copied().skip_while(|l| l.trim() != OUTPUT).skip(1).take_while(|l| !is_status(l)).collect();
+    let draws: Vec<String> = output
         .iter()
-        .take_while(|l| said(l).and_then(headline).is_none())
         .filter_map(|l| said(l)?.strip_prefix(DRAW)?.split_once(": "))
         .map(|(name, value)| format!("{name} = {value}"))
         .collect();
-    let example = [draws.join(", "), why].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
+    let own = readable(output.iter().filter(|l| said(l).is_none()).map(|l| logged(l).unwrap_or(l)));
+    let reason = || {
+        let more = rest.iter().copied().take_while(|l| !l.trim().starts_with(REPRODUCE));
+        readable(headline(first).into_iter().chain(more))
+    };
+    let why = match first.starts_with("panic") {
+        true => at(&reason(), &rest, repo),
+        false if own.is_empty() => reason(),
+        false => String::new(),
+    };
+    let example = [draws.join(", "), own, why].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
     match rest.iter().find(|l| l.trim().starts_with(REPRODUCE)).and_then(|l| no_replay(l, seed)) {
         Some(warning) => format!("{example} ({warning})"),
         None => example,
     }
+}
+
+/// A line `go test` prints about a test: `=== RUN   TestX`, `--- FAIL: TestX (0.00s)`.
+fn is_status(line: &str) -> bool {
+    let line = line.trim_start_matches(' ');
+    line.starts_with("=== ") || line.starts_with("--- FAIL: ")
+}
+
+/// Lines joined into one. Of a testify report (`\tError:      \t…`, its further
+/// lines under a blank label) only the error and the message stay: its trace is
+/// mostly rapid's own frames, and its diff repeats the two values.
+fn readable<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut label = "";
+    let mut kept: Vec<&str> = Vec::new();
+    for line in lines {
+        let text = match line.trim_start_matches(' ').strip_prefix('\t').and_then(|l| l.split_once('\t')) {
+            Some((l, text)) if TESTIFY.contains(&l.trim()) || (l.trim().is_empty() && !label.is_empty()) => {
+                label = if l.trim().is_empty() { label } else { l.trim() };
+                if label == "Error:" && text.trim() == "Diff:" {
+                    label = "Diff:";
+                }
+                if matches!(label, "Error:" | "Messages:") { text } else { "" }
+            }
+            _ => {
+                label = "";
+                line
+            }
+        };
+        kept.extend(Some(text.trim()).filter(|t| !t.is_empty()));
+    }
+    kept.join("; ").replace(":; ", ": ")
+}
+
+/// `why` with the first frame of `trace` in the project's own code, relative to `repo`.
+fn at(why: &str, trace: &[&str], repo: &Path) -> String {
+    // Go names files by the directory it ran in, whichever spelling of it that was.
+    let roots = [repo.canonicalize().ok(), Some(repo.to_path_buf())];
+    let frame = |line: &&str| {
+        // `/repo/x.go:3 in pkg.f` from rapid, `/repo/x.go:3 +0x68` from a goroutine.
+        let line = line.trim();
+        let place = line.split_once(".go:").map(|(file, rest)| {
+            let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            (Path::new(file), n)
+        });
+        let (file, n) = place?;
+        let own = roots.iter().flatten().find_map(|root| file.strip_prefix(root).ok())?;
+        (!own.components().any(|c| c.as_os_str() == "vendor")).then(|| format!("{}.go:{n}", own.display()))
+    };
+    trace.iter().find_map(frame).map_or_else(|| why.to_string(), |place| format!("{why} at {place}"))
 }
 
 /// Why the seed proob sent does not replay the failure `line` tells how to
@@ -120,20 +196,28 @@ fn no_replay(line: &str, sent: Seed) -> Option<String> {
     (!follows).then(|| "rapid did not use proob's seed, so the replay command may not find it again".to_string())
 }
 
-fn plain_text(printed: &str) -> String {
-    let noise = ["=== ", "--- ", "goroutine "];
-    printed
-        .lines()
-        .map(str::trim)
-        .take_while(|l| !l.starts_with("goroutine "))
-        .filter(|l| !l.is_empty() && !noise.iter().any(|n| l.starts_with(n)))
-        .collect::<Vec<_>>()
-        .join("; ")
+fn plain_text(printed: &str, repo: &Path) -> String {
+    let lines: Vec<&str> = printed.lines().collect();
+    let end = lines.iter().position(|l| l.starts_with("goroutine ")).unwrap_or(lines.len());
+    let text = readable(lines[..end].iter().copied().filter(|l| !is_status(l)));
+    match lines[..end].iter().any(|l| l.starts_with("panic: ")) {
+        true => at(&text, &lines[end..], repo),
+        false => text,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn witness_text(printed: &str, seed: Seed) -> String {
+        super::witness_text(printed, seed, Path::new("/repo"))
+    }
+
+    fn captured(name: &str) -> String {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/go-output");
+        std::fs::read_to_string(dir.join(name)).expect("captured output")
+    }
 
     const FAILED: &str = "=== RUN   TestFail\n    ev_test.go:15: [rapid] failed after 0 tests: lo too big: 18\n        To reproduce, specify -run=\"TestFail\" -rapid.seed=42\n        Failed test output:\n    ev_test.go:16: [rapid] draw lo: 18\n    ev_test.go:17: [rapid] draw names: []string{\"\", \"\"}\n    ev_test.go:19: lo too big: 18\n--- FAIL: TestFail (0.01s)\n";
 
@@ -174,6 +258,47 @@ mod tests {
         assert_eq!(witness_text(plain, Seed(1)), "x_test.go:23: plain error; second line");
         let boom = "=== RUN   TestP\n--- FAIL: TestP (0.00s)\npanic: boom [recovered, repanicked]\n\ngoroutine 19 [running]:\ntesting.x()\n";
         assert_eq!(witness_text(boom, Seed(1)), "panic: boom [recovered, repanicked]");
+    }
+
+    #[test]
+    fn a_testify_failure_reads_as_its_error_and_message() {
+        assert_eq!(
+            witness_text(&captured("require.txt"), Seed(42)),
+            "n = 50; \"50\" is not less than \"50\"; n must stay below 50"
+        );
+        assert_eq!(
+            witness_text(&captured("assert.txt"), Seed(42)),
+            "n = 90; \"90\" is not less than \"50\"; n must stay below 50; Not equal: expected: []int{1, 2}; actual  : []int{90}; second"
+        );
+    }
+
+    #[test]
+    fn what_the_test_logged_is_kept_and_a_bare_failnow_says_so() {
+        let logged =
+            FAILED.replace("    ev_test.go:19: ", "    ev_test.go:18: state\n        \ta\tb\n    ev_test.go:19: ");
+        assert!(
+            witness_text(&logged, Seed(42)).ends_with("; state; a\tb; lo too big: 18"),
+            "a table is no testify report"
+        );
+        let bare = FAILED.replace("lo too big: 18\n        To", "(*T).FailNow() called\n        To");
+        let bare = bare.replace("    ev_test.go:19: lo too big: 18\n", "");
+        assert!(witness_text(&bare, Seed(42)).ends_with("; (*T).FailNow() called"));
+    }
+
+    #[test]
+    fn a_panic_keeps_its_first_frame_in_the_projects_code() {
+        let panic = captured("panic.txt");
+        assert_eq!(
+            witness_text(&panic, Seed(42)),
+            "i = 2; runtime error: index out of range [2] with length 2 at lib/lib.go:3"
+        );
+        assert!(
+            witness_text(&panic.replace("/repo/lib/", "/repo/vendor/lib/"), Seed(42)).ends_with(" at x_test.go:53")
+        );
+        assert_eq!(
+            witness_text(&captured("setup-panic.txt"), Seed(42)),
+            "panic: setup: no database [recovered, repanicked] at x_test.go:57"
+        );
     }
 
     #[test]

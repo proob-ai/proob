@@ -1,0 +1,15 @@
+=== RUN   TestRequire
+    x_test.go:14: [rapid] failed after 0 tests: (*T).FailNow() called
+        To reproduce, specify -run="TestRequire" -rapid.seed=42
+        Failed test output:
+    x_test.go:15: [rapid] draw n: 50
+    x_test.go:16: 
+        	Error Trace:	/repo/x_test.go:16
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:458
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:321
+        	            				/go/mod/pgregory.net/rapid@v1.3.0/engine.go:207
+        	            				/repo/x_test.go:14
+        	Error:      	"50" is not less than "50"
+        	Test:       	TestRequire
+        	Messages:   	n must stay below 50
+--- FAIL: TestRequire (0.02s)
