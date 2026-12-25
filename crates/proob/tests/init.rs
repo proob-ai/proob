@@ -176,6 +176,72 @@ fn init_on_a_python_repository_renders_setup_python() {
     assert!(!repo.root().join("rust-toolchain.toml").exists());
 }
 
+/// The adapters `init` wrote, as `(language, root)`.
+fn adapters(repo: &TempRepo) -> Vec<(Language, String)> {
+    let config = proob_facts::config::parse_config(&repo.read("proob/config.toml")).expect("parses");
+    config.adapters.into_iter().map(|a| (a.language, a.root)).collect()
+}
+
+fn go_versions(repo: &TempRepo) -> Vec<String> {
+    let gate = repo.read(".github/workflows/proob-gate.yml");
+    gate.lines().filter_map(|l| l.trim().strip_prefix("go-version-file: ")).map(str::to_string).collect()
+}
+
+#[test]
+fn init_on_a_go_repository_with_several_modules_writes_one_adapter() {
+    let repo = TempRepo::new();
+    repo.write("go.mod", "module example.com/svc\n\ngo 1.25\n");
+    repo.write("tools/go.mod", "module example.com/svc/tools\n\ngo 1.25\n");
+    let out = run(repo.proob().args(["init", "--project", "go:tools"]));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("detected adapters: go\n"), "{}", out.stdout);
+    let config = repo.read("proob/config.toml");
+    assert!(config.contains("runner = \"go-test\"\nmutation_tool = \"none\""), "{config}");
+    assert_eq!(adapters(&repo), [(Language::Go, ".".to_string())], "a second one would bind tools' labels twice");
+    assert_eq!(go_versions(&repo), ["\"go.mod\""]);
+    for wf in [".github/workflows/proob-gate.yml", ".github/workflows/proob-evidence.yml"] {
+        let steps = "      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n        with:\n          go-version-file: \"go.mod\"\n          cache-dependency-path: \"**/go.sum\"\n";
+        assert!(repo.read(wf).contains(steps), "{}", repo.read(wf));
+    }
+
+    // Without a go.mod at the root, each named module gets its own; go.work stands for all of them.
+    let repo = TempRepo::new();
+    repo.write("a/x/go.mod", "module example.com/x\n");
+    repo.write("a/go.mod", "module example.com/a\n");
+    repo.write("b/go.mod", "module example.com/b\n");
+    let named = ["init", "--project", "go:a/x", "--project", "go:b", "--project", "go:a"];
+    assert_eq!(run(repo.proob().args(named)).code, 0);
+    assert_eq!(adapters(&repo), [(Language::Go, "b".to_string()), (Language::Go, "a".to_string())]);
+    assert_eq!(go_versions(&repo), ["\"b/go.mod\"", "\"a/go.mod\""]);
+    let again = run(repo.proob().args(["init", "--project", "go:a/x"]));
+    assert!(!again.stdout.contains("add this adapter block"), "a reads a/x already: {}", again.stdout);
+
+    let repo = TempRepo::new();
+    repo.write("go.work", "go 1.25\n\nuse ./a\n");
+    repo.write("a/go.mod", "module example.com/a\n");
+    assert_eq!(run(repo.proob().arg("init")).code, 0);
+    assert_eq!(adapters(&repo), [(Language::Go, ".".to_string())]);
+    assert_eq!(go_versions(&repo), ["\"go.work\""]);
+}
+
+#[test]
+fn init_on_a_repository_of_go_and_another_language_sets_up_both() {
+    let repo = TempRepo::new();
+    repo.write("requirements.txt", "");
+    repo.write("go.mod", "module example.com/svc\n");
+    repo.write("package.json", "{}");
+    repo.write("engine/Cargo.toml", "[package]\nname = \"x\"\n");
+    let out = run(repo.proob().args(["init", "--project", "rust:engine"]));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("detected adapters: python, go, typescript (adapter after launch)"), "{}", out.stdout);
+    let expected = [(Language::Python, "."), (Language::Go, "."), (Language::Rust, "engine")];
+    assert_eq!(adapters(&repo), expected.map(|(l, root)| (l, root.to_string())));
+    let gate = repo.read(".github/workflows/proob-gate.yml");
+    for step in ["actions/setup-python@", "actions/setup-go@", "dtolnay/rust-toolchain@"] {
+        assert_eq!(count(&gate, step), 1, "{step}: {gate}");
+    }
+}
+
 #[test]
 fn init_without_an_adapter_says_so_and_keeps_existing_files() {
     let repo = TempRepo::new();
@@ -235,7 +301,8 @@ fn init_sets_up_the_projects_named_below_the_root() {
         ("python:../svc", "no `..`"),
         ("python:~", "a leading `~`"),
         ("python:./-x", "no leading `-`"),
-        ("go:svc", "proob has no adapter for `go`"),
+        ("go:svc", "there is no go.mod or go.work in `svc`"),
+        ("java:svc", "proob has no adapter for `java`"),
         ("svc", "there is no `:`"),
     ] {
         let out = run(repo.proob().args(["init", "--project", spec]));

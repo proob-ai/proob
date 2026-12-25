@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 pub enum ShadowCmd {
     /// Create or refresh this repository's shadow, a private copy proob works in.
     Open {
-        /// A project below the repository root to check, as rust:<dir> or python:<dir> (repeatable).
+        /// A project below the repository root to check, as rust:<dir>, python:<dir> or go:<dir> (repeatable).
         #[arg(long, value_name = "LANGUAGE:DIR")]
         project: Vec<String>,
     },
@@ -182,9 +182,9 @@ fn python_roots(work: &Path) -> Result<Vec<PathBuf>, CliError> {
     Ok(config.adapters.iter().filter(|a| a.language == Language::Python).map(|a| work.join(&a.root)).collect())
 }
 
-pub const NOTHING_TO_CHECK: &str = "proob cannot check this repository: it found no Python or Rust project at its root \
-     (pyproject.toml, setup.py, requirements.txt, or Cargo.toml); when the project is in a subdirectory, name it with \
-     proob shadow open --project python:<dir> (or rust:<dir>); nothing was tried";
+pub const NOTHING_TO_CHECK: &str = "proob cannot check this repository: it found no Python, Rust or Go project at its root \
+     (pyproject.toml, setup.py, requirements.txt, Cargo.toml, go.mod, or go.work); when the project is in a subdirectory, name it with \
+     proob shadow open --project python:<dir> (or rust:<dir>, go:<dir>); nothing was tried";
 
 /// The named projects, read in the shadow (the user's last commit): the
 /// user's checkout is not read for them.

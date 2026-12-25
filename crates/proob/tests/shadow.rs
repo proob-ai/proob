@@ -286,9 +286,8 @@ fn outside_a_git_repository_the_error_says_so_in_one_line() {
 #[test]
 fn open_fails_loudly_when_nothing_in_the_repository_can_be_checked() {
     let repo = TempRepo::new();
-    repo.write("go.mod", "module example.com/svc\n");
-    repo.write("main.go", "package main\n\nfunc main() {}\n");
-    repo.commit("a Go service", NOW - DAY);
+    repo.write("mix.exs", "defmodule Svc.MixProject do\nend\n");
+    repo.commit("an Elixir service", NOW - DAY);
     let w = World { repo, home: tempfile::tempdir().expect("home") };
     let before = w.footprint();
     let out = run(w.proob().args(["shadow", "open"]));
@@ -296,7 +295,7 @@ fn open_fails_loudly_when_nothing_in_the_repository_can_be_checked() {
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
     assert_eq!(out.stderr.lines().count(), 1, "{}", out.stderr);
     assert!(
-        out.stderr.starts_with("shadow: proob cannot check this repository: it found no Python or Rust project")
+        out.stderr.starts_with("shadow: proob cannot check this repository: it found no Python, Rust or Go project")
             && out.stderr.contains("nothing was tried"),
         "{}",
         out.stderr
@@ -317,11 +316,11 @@ fn open_checks_a_project_below_the_root_once_it_is_named() {
     let bare = run(w.proob().args(["shadow", "open"]));
     assert_eq!(bare.code, 2, "{}{}", bare.stdout, bare.stderr);
     assert!(bare.stderr.contains("proob shadow open --project python:<dir>"), "{}", bare.stderr);
-    let other = run(w.proob().args(["shadow", "open", "--project", "go:chatbot"]));
+    let other = run(w.proob().args(["shadow", "open", "--project", "java:chatbot"]));
     assert_eq!(other.code, 2, "{}{}", other.stdout, other.stderr);
     assert_eq!(other.stderr.lines().count(), 1, "{}", other.stderr);
     assert!(
-        other.stderr.starts_with("shadow: --project go:chatbot: proob has no adapter for `go`"),
+        other.stderr.starts_with("shadow: --project java:chatbot: proob has no adapter for `java`"),
         "{}",
         other.stderr
     );
@@ -595,6 +594,30 @@ fn adopt_makes_one_branch_with_exactly_the_shadows_files_and_leaves_the_checkout
     assert!(
         w.ok(&["shadow", "clean"]).stdout.ends_with("(branch proob/try that adopt made stays in your repository)\n")
     );
+}
+
+#[test]
+fn adopt_carries_the_go_module_that_gained_rapid() {
+    let go_repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/go-repo");
+    let repo = TempRepo::new();
+    repo.write("go.mod", "module example.com/go-repo\n\ngo 1.25\n");
+    repo.write("interval/interval.go", "package interval\n");
+    repo.commit("a Go service", NOW - DAY);
+    let w = World { repo, home: tempfile::tempdir().expect("home") };
+    w.ok(&["shadow", "open"]);
+    let work = w.work();
+    std::fs::create_dir_all(work.join("proob/properties")).expect("mkdir");
+    copy_tree(&go_repo.join("proob/properties"), &work.join("proob/properties"));
+    copy_tree(&go_repo.join("interval"), &work.join("interval"));
+    for file in ["go.mod", "go.sum"] {
+        std::fs::copy(go_repo.join(file), work.join(file)).expect("copy");
+    }
+    w.ok(&["shadow", "adopt", "--branch", "proob/try"]);
+    let files = w.git_quiet(&["diff", "--name-only", "HEAD", "proob/try"]);
+    for file in ["go.mod", "go.sum", "interval/interval_test.go"] {
+        assert!(files.lines().any(|f| f == file), "{file}: {files}");
+    }
+    assert!(!files.contains("interval/interval.go\n"), "the code is not the shadow's to change: {files}");
 }
 
 #[test]

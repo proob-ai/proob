@@ -86,6 +86,11 @@ jobs:
       - name: Install the Python adapter's pinned tools (U6)
         # pytest, hypothesis, and mutmut at the versions the adapter is built for.
         run: python -m pip install -r tools/python-tools.txt
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # What the Go adapter's tests drive.
+          go-version-file: tests/fixtures/go-repo/go.mod
+          cache-dependency-path: tests/fixtures/go-repo/go.sum
       - name: Build the binary with ghost code erased (Verus is not installed here)
         run: |
           if command -v verus >/dev/null 2>&1; then echo "verus unexpectedly on PATH" >&2; exit 1; fi
@@ -101,7 +106,7 @@ jobs:
         # target/sim/verdicts.jsonl; the SV-COMP score follows, and any Holds
         # where the world does not hold fails the job (bench/README.md, Measure 3).
         run: |
-          cargo xtask sim lifecycle honesty requirement shadow soundness
+          cargo xtask sim lifecycle honesty requirement shadow soundness go
           cargo xtask bench soundness
 
   verify:

@@ -19,7 +19,7 @@
 //!       "severity": "low" | "medium" | "high" | "critical", "rationale",
 //!       "result": { "state": "no_test" | "not_run" | "passes" (cases?, seed)
 //!                   | "checks" | "fails" (input, seed?, cases?) | "errored" (reason) },
-//!       "strength": { "state": "not_scored" | "can_fail" (killed, mutants, unsampled?)
+//!       "strength": { "state": "not_scored" | "not_measured" | "can_fail" (killed, mutants, unsampled?)
 //!                   | "cannot_fail" (mutants) | "none_killed_in_sample" (mutants, unsampled)
 //!                   | "nothing_to_mutate" | "errored" (reason) },
 //!       "line": "<the terminal line>" } ],
@@ -40,6 +40,7 @@ use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::hashes;
 use crate::cli::workspace::{LoadedProperty, Workspace};
+use proob_adapters::Language;
 use proob_effects::github::{GITHUB, Origin, ssh_host};
 use proob_facts::config::Config;
 use proob_facts::evidence::{EvidenceKind, OutcomeRecord, Replay};
@@ -85,6 +86,8 @@ pub enum Outcome {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Strength {
     NotScored,
+    /// This proob has no strength measure for the check's language.
+    NotMeasured,
     CanFail {
         killed: u32,
         mutants: u32,
@@ -186,9 +189,13 @@ fn row(
                 .collect();
             let primary = primary(&current);
             let score = current.iter().rfind(|r| r.kind == EvidenceKind::Score);
+            let unscored = match d.binding(p.id) {
+                Some((adapter, _)) if adapter.language() == Language::Go => Strength::NotMeasured,
+                _ => Strength::NotScored,
+            };
             (
                 primary.map_or(Outcome::NotRun, |r| outcome_of(&r.outcome, r.replay.as_ref())),
-                score.map_or(Strength::NotScored, |r| strength_of(&r.outcome)),
+                score.map_or(unscored, |r| strength_of(&r.outcome)),
             )
         }
     };
@@ -334,6 +341,7 @@ fn result_text(r: &Row) -> String {
 fn strength_text(id: &str, s: &Strength) -> String {
     match s {
         Strength::NotScored => format!("not scored yet: proob --shadow run score {id}"),
+        Strength::NotMeasured => "proob does not measure this language's tests for strength yet".to_string(),
         Strength::CanFail { killed, mutants, unsampled } => {
             format!("test can fail: killed {killed} of {mutants} {}", sampled(*mutants, *unsampled))
         }

@@ -55,6 +55,9 @@
 - name: "area: adapter-python"
   color: "0052cc"
   description: The Python adapter (pytest, Hypothesis, mutmut)
+- name: "area: adapter-go"
+  color: "0052cc"
+  description: The Go adapter (go test, rapid)
 - name: "area: cli"
   color: "0052cc"
   description: crates/proob, the command line
