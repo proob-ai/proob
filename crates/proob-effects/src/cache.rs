@@ -1,4 +1,5 @@
-//! The fact cache: fetched GitHub payloads under `<repo>/proob/.cache/facts/`.
+//! The fact cache: fetched GitHub payloads under `<repo>/proob/.cache/facts/`,
+//! or, in GitHub Actions, in a temporary directory of the run's own.
 //!
 //! What it may hold, and nothing else (plan: "The cache holds facts, never
 //! verdicts"):
@@ -18,9 +19,10 @@
 //! truncated, or foreign file is a miss and is overwritten on the next fetch.
 //! `last_write` is the cache's own age, for the `Unverified` view.
 //!
-//! The cache is local and gitignored (`proob/.cache/`); the Action's judge
-//! job starts from an empty one, so nothing on disk can reach a `Verified`
-//! view in CI.
+//! The cache in the repository is local and gitignored (`proob/.cache/`). A run
+//! in GitHub Actions never opens it: its cache starts empty, outside the
+//! checkout, and holds only what that run fetched, so nothing that was on disk
+//! before can reach a `Verified` view in CI (`cli::backend` chooses).
 use crate::error::{ApiError, CacheError};
 use crate::github::{GitHubApi, RunFilter};
 use proob_core::types::Secs;
@@ -44,10 +46,10 @@ pub struct Entry<T> {
 
 const STAMP: &str = "last-write";
 
-/// The cache directory, or a disabled cache that misses on every read.
+/// The cache directory.
 #[derive(Debug, Clone)]
 pub struct Cache {
-    root: Option<PathBuf>,
+    root: PathBuf,
 }
 
 impl Cache {
@@ -57,25 +59,15 @@ impl Cache {
     }
 
     pub fn at(dir: &Path) -> Cache {
-        Cache { root: Some(dir.to_path_buf()) }
-    }
-
-    /// Misses on every read and writes nothing.
-    pub fn disabled() -> Cache {
-        Cache { root: None }
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.root.is_some()
+        Cache { root: dir.to_path_buf() }
     }
 
     fn file(&self, bucket: &str, key: &str, extension: &str) -> Option<PathBuf> {
-        let root = self.root.as_ref()?;
         let safe = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-');
         if !(safe(bucket) && safe(key) && !key.starts_with('.') && !key.is_empty()) {
             return None;
         }
-        Some(root.join(bucket).join(format!("{key}.{extension}")))
+        Some(self.root.join(bucket).join(format!("{key}.{extension}")))
     }
 
     /// A payload, or a miss. Any failure to read or decode is a miss.
@@ -112,18 +104,17 @@ impl Cache {
 
     /// When the cache was last written, by its own record.
     pub fn last_write(&self) -> Option<Secs> {
-        let text = std::fs::read_to_string(self.root.as_ref()?.join(STAMP)).ok()?;
+        let text = std::fs::read_to_string(self.root.join(STAMP)).ok()?;
         text.trim().parse().ok()
     }
 
-    /// Seconds since the last write, `None` for an empty or disabled cache.
+    /// Seconds since the last write, `None` for an empty cache.
     pub fn age(&self, now: Secs) -> Option<Secs> {
         self.last_write().map(|t| now.saturating_sub(t))
     }
 
     fn stamp(&self, now: Secs) -> Result<(), CacheError> {
-        let Some(root) = &self.root else { return Ok(()) };
-        self.store(&root.join(STAMP), now.to_string().as_bytes())
+        self.store(&self.root.join(STAMP), now.to_string().as_bytes())
     }
 
     /// Writes through a temporary file so a reader never sees a partial entry.

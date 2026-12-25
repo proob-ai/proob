@@ -56,6 +56,13 @@ version as a comment.
   limits now say so.
 - The guide no longer advises a merge queue. The gate has no `merge_group`
   trigger, so a queue that requires it would wait for a check that never comes.
+- The gate no longer blocks a pull request because it asked GitHub the same
+  questions over and over. In GitHub Actions it kept no answer, so properties
+  that came in with one commit each asked for that commit's pull request, review
+  and authors again. With about nine affected properties a run could spend its
+  `call_budget` of 200, and the rest read `Unverified (rate limited)`, which
+  blocks. Each run now asks once and keeps the answers in a temporary directory
+  of its own until it ends. A cache in the checkout is still ignored there.
 
 ### Security
 
