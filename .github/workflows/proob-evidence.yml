@@ -23,12 +23,12 @@
 # repository needs `contents: read` on the execute job for the checkout; see
 # proob-gate.yml.
 #
-# BRING-UP (this repository only, until a release containing `proob action`
-# exists): no released binary can run these jobs yet, so each job builds proob
-# from the checkout and hands the binary to the action through `binary:`
-# instead of downloading a pinned release. The judge job therefore compiles
-# repository code during bring-up, the one exception to the rule above. Two
-# edits end it once the release is tagged: replace each `uses: ./` and its
+# BRING-UP (this repository only): each job builds proob from the checkout and
+# hands the binary to the action through `binary:` instead of downloading a
+# pinned release. It began when no release contained `proob action`; releases
+# contain it now, and the switch is still to be made. The judge job therefore
+# compiles repository code during bring-up, the one exception to the rule
+# above. Two edits end it: replace each `uses: ./` and its
 # `binary:` line with `uses: proob-ai/proob@<sha> # vX.Y.Z`, and delete every
 # step marked BRING-UP.
 name: proob evidence
@@ -57,10 +57,10 @@ jobs:
     name: proob execute
     runs-on: ubuntu-latest
     # No token: this job runs repository code.
-    # PRIVATE REPO: actions/checkout cannot clone a private repository with no
-    # permissions, so this job reads contents. The token is never in the job's
-    # environment (persist-credentials: false) and grants no write. Set this
-    # back to `permissions: {}` the day the repository is public.
+    # `contents: read` dates from when this repository was private, which
+    # actions/checkout cannot clone with no permissions. It is public now, so
+    # `permissions: {}` would do. The token is never in the job's environment
+    # (persist-credentials: false) and grants no write.
     permissions:
       contents: read
     steps:
@@ -88,8 +88,7 @@ jobs:
         run: cargo build --locked -p proob
       - name: Run every bound check, and on schedule every score (no token)
         # BRING-UP: replace with `uses: proob-ai/proob@<sha> # vX.Y.Z` and
-        # remove the `binary:` line and the build step once a release
-        # containing `proob action` exists.
+        # remove the `binary:` line and the build step.
         uses: ./
         with:
           binary: target/debug/proob
@@ -132,8 +131,7 @@ jobs:
         # writes proob/.cache/evidence/evidence.jsonl, and renders the status
         # of the default branch; exits 0, noting any negative outcome.
         # BRING-UP: replace with `uses: proob-ai/proob@<sha> # vX.Y.Z` and
-        # remove the `binary:` line and the two BRING-UP steps above once a
-        # release containing `proob action` exists.
+        # remove the `binary:` line and the two BRING-UP steps above.
         uses: ./
         with:
           binary: target/debug/proob

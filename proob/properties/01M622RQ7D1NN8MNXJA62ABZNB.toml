@@ -1,3 +1,6 @@
+# Checked by the test
+# `the_score_argv_puts_the_separator_before_the_forwarded_test_filter` in
+# crates/proob-adapters/tests/rust.rs.
 id = "01M622RQ7D1NN8MNXJA62ABZNB"
 title = "Property-derived arguments follow the separator"
 statement = "Property-derived arguments reach a child process only after the end-of-options separator."

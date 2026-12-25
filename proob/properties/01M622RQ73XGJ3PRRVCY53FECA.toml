@@ -1,3 +1,5 @@
+# Checked by the proof of `derive` in
+# crates/proob-core/src/derive.rs.
 id = "01M622RQ73XGJ3PRRVCY53FECA"
 title = "Stale evidence never holds"
 statement = "No property is ever shown as holding on evidence older than the code or the check it covers."

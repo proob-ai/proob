@@ -1,3 +1,6 @@
+# Checked by the test
+# `property_file_round_trips_through_toml_and_converts` in
+# crates/proob-facts/tests/roundtrip.rs.
 id = "01M622RQ7AM90T2YNQHJ6P58PW"
 title = "Property files survive a round trip"
 statement = "A property or config file parsed and written back is unchanged."
