@@ -224,6 +224,7 @@ fn report_error(e: &CliError, json: bool) {
 }
 
 fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
+    let proob = &called_as(common);
     let common = &shadow::redirect(common)?;
     match command {
         Command::Validate => cmd_validate(common),
@@ -236,7 +237,7 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
                 return Err(CliError::Usage("name a property's id, or pass --all for every property".into()));
             }
             let cases = budget.map_or(Cases::AtLeast(Budget::DEFAULT), |n| Cases::Exactly(Budget(n)));
-            cmd_run(common, what, id.as_deref(), &kind, run::Options { cases, seed, record, json: common.json })
+            cmd_run(common, what, id.as_deref(), &kind, run::Options { proob, cases, seed, record, json: common.json })
         }
         Command::Init { kani, tla, project } => {
             cmd_init(common, init::Options { kani: kani.then_some(init::KaniSetup::default()), tla }, &project)
@@ -251,6 +252,23 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
 // ---------------------------------------------------------------------------
 // Shared pieces
 // ---------------------------------------------------------------------------
+
+/// `proob` with the flags that say which repository it reads, as the user gave
+/// them, so that a printed command works from the same directory.
+fn called_as(common: &Common) -> String {
+    let repo = common.repo.as_ref().map(|dir| format!(" --repo {}", shell_word(&dir.display().to_string())));
+    format!("proob{}{}", repo.unwrap_or_default(), if common.shadow { " --shadow" } else { "" })
+}
+
+/// `text` as one word of a POSIX shell.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:,@%=".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
 
 /// The default branch's name: the flag, `origin/HEAD`, else `main` or
 /// `master` when one exists.
@@ -417,7 +435,7 @@ fn cmd_new(common: &Common) -> Result<Exit, CliError> {
 
 fn cmd_doctor(common: &Common) -> Result<Exit, CliError> {
     let ws = Workspace::open(common.repo.as_deref())?;
-    let report = doctor::run(&ws.root, &ws.load_config()?.candidate())?;
+    let report = doctor::run(&ws, &ws.load_config()?.candidate())?;
     if common.json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     } else {
@@ -827,7 +845,7 @@ fn cmd_run(
     what: run::What,
     id: Option<&str>,
     kinds: &[run_all::KindArg],
-    opts: run::Options,
+    opts: run::Options<'_>,
 ) -> Result<Exit, CliError> {
     let loaded = load(common)?;
     // In a shadow every run is recorded: `proob shadow report` reads them.

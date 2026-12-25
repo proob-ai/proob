@@ -3,17 +3,21 @@
 //! version-probes tools and never installs one; `/proob:setup` installs, with
 //! the user's approval, from what this reports.
 use crate::cli::error::CliError;
+use crate::cli::init;
+use crate::cli::workspace::Workspace;
 use proob_adapters::{Readiness, adapter_for, language_name, mutation};
 use proob_facts::config::Config;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
 
 #[derive(Debug, Serialize)]
 pub struct Doctor {
     pub ok: bool,
     pub adapters: Vec<Row>,
+    /// What to do when the config lists no adapter (`init::first_adapter`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
     pub disk: Room,
     /// `PROOB_MEMORY_LIMIT_MB`, else half the physical memory; `None`: no budget.
     pub memory_budget_bytes: Option<u64>,
@@ -37,8 +41,9 @@ pub struct Room {
     pub reason: Option<String>,
 }
 
-/// Every configured adapter's readiness, the disk under `repo`, and the memory budget.
-pub fn run(repo: &Path, config: &Config) -> Result<Doctor, CliError> {
+/// Every configured adapter's readiness, the disk under the repository, and the memory budget.
+pub fn run(ws: &Workspace, config: &Config) -> Result<Doctor, CliError> {
+    let repo = ws.root.as_path();
     let adapters = config
         .adapters
         .iter()
@@ -56,7 +61,8 @@ pub fn run(repo: &Path, config: &Config) -> Result<Doctor, CliError> {
         Err(reason) => Room { ok: false, reason: Some(reason) },
     };
     let ok = !adapters.is_empty() && adapters.iter().all(|r| r.ready) && disk.ok;
-    Ok(Doctor { ok, adapters, disk, memory_budget_bytes: proob_spawn::memory_budget() })
+    let advice = if adapters.is_empty() { Some(init::first_adapter(ws)?) } else { None };
+    Ok(Doctor { ok, adapters, advice, disk, memory_budget_bytes: proob_spawn::memory_budget() })
 }
 
 fn row(language: &'static str, root: &str, readiness: Readiness) -> Row {
@@ -69,8 +75,8 @@ fn row(language: &'static str, root: &str, readiness: Readiness) -> Row {
 
 pub fn text(d: &Doctor) -> String {
     let mut out = String::new();
-    if d.adapters.is_empty() {
-        out.push_str("adapters: none in proob/config.toml; run `proob init`\n");
+    if let Some(advice) = &d.advice {
+        let _ = writeln!(out, "adapters: none in proob/config.toml; {advice}");
     }
     for r in &d.adapters {
         let versions = r.versions.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ");
@@ -110,6 +116,7 @@ mod tests {
                 row("rust", ".", Readiness::Ready(vec![("cargo".into(), "1.99.1".into())])),
                 row("tla", "specs", Readiness::Missing { reason: "TLC was not found".into(), versions: Vec::new() }),
             ],
+            advice: None,
             disk: Room { ok: true, reason: None },
             memory_budget_bytes: Some(8_000_000_000),
         };

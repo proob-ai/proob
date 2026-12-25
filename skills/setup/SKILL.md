@@ -44,9 +44,10 @@ step at a time. `$ARGUMENTS` is an optional adapter (`rust`, `python`, `go`,
    "$proob" doctor --json
    ```
    - Exit 0: every adapter is ready. Print each one's versions and stop.
-   - Exit 2, or `adapters` is empty: there is nothing to set up yet. Say
-     `proob init` (or `/proob:try`, which needs no setup in the repository)
-     comes first, and stop.
+   - `adapters` is empty: there is nothing to set up yet. Give the user
+     `advice`, which says what comes first (or `/proob:try`, which needs no
+     setup in the repository), and stop.
+   - Exit 2: doctor could not run. Give its error, and stop.
    - Exit 1: continue with the adapters whose `ready` is false, and with
      `disk` when its `ok` is false.
 
