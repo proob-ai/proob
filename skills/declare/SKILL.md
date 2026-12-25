@@ -302,7 +302,8 @@ new="proob/declare-$(date +%F)"
 git rev-parse -q --verify "$new" >/dev/null 2>&1 && new="$new-$(date +%H%M)"
 git switch -c "$new"
 git add proob/properties/
-# only when init ran in this invocation:
+# only when init ran in this invocation; leave out the workflows if it printed "not written" for them
+# (origin is not on GitHub):
 git add proob/config.toml .github/workflows/proob-gate.yml .github/workflows/proob-evidence.yml .claude/settings.json .gitignore
 git commit -m "proob: propose <N> properties"
 git push -u origin "$new" && gh pr create --base "$default" --title "proob: <N> property proposals" --body-file proob/.cache/declare/pr-body.md
