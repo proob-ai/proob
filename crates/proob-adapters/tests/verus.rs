@@ -6,8 +6,9 @@
 //! Verus. Tests that edit files work on a copy; every copy shares one
 //! build directory through `CARGO_TARGET_DIR`, so `vstd` is built once.
 use proob_adapters::argv::Checked;
+use proob_adapters::label::Label;
 use proob_adapters::rust::RustAdapter;
-use proob_adapters::verus::check::{Judged, judge, partial_dir, plan_clean, plan_crate, plan_item};
+use proob_adapters::verus::check::{Judged, judge, missing, partial_dir, plan_clean, plan_crate, plan_item};
 use proob_adapters::verus::discover::verified_packages;
 use proob_adapters::verus::mutate::{OPERATOR_SET, Operator, mutants};
 use proob_adapters::verus::scan::{Bound, scan};
@@ -143,6 +144,241 @@ fn changing_the_toolchain_pin_or_the_vstd_pin_changes_the_binding_hash() {
     assert_eq!(binding(copy.path(), B).binding_hash, after_source, "and B shares it");
 }
 
+/// A verified path dependency is trusted by the proof, so it is a member
+/// wherever the manifest lists it, for this system or another.
+#[test]
+fn a_verified_path_dependency_listed_for_one_system_is_a_member_like_any_other() {
+    const LEMMA: &str = "use vstd::prelude::*;\nverus! {\npub proof fn hint() ensures true {}\n}\n";
+    let manifest = |name: &str, deps: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion.workspace = true\nedition.workspace = true\n\n[package.metadata.verus]\nverify = true\n\n{deps}"
+        )
+    };
+    let bound_with = |listed: &str| {
+        let copy = copy_fixture();
+        let root = copy.path();
+        edit(root, "Cargo.toml", |t| {
+            t.replace("[workspace.dependencies]\n", "[workspace.dependencies]\ndep = { path = \"dep\" }\n")
+        });
+        edit(root, "clamp/Cargo.toml", |t| format!("{t}\n{listed}\n"));
+        // `dep` lists `deeper` for one system too.
+        for (name, deps) in
+            [("dep", "[target.'cfg(windows)'.dependencies]\ndeeper = { path = \"../deeper\" }\n"), ("deeper", "")]
+        {
+            std::fs::create_dir_all(root.join(name).join("src")).expect("dir");
+            std::fs::write(root.join(name).join("Cargo.toml"), manifest(name, deps)).expect("manifest");
+            std::fs::write(root.join(name).join("src/lib.rs"), LEMMA).expect("source");
+        }
+        let before = binding(root, A);
+        let changed = |rel: &str| {
+            edit(root, rel, |t| t.replace("ensures true", "ensures false"));
+            binding(root, A).binding_hash != before.binding_hash
+        };
+        (before.files.clone(), changed("dep/src/lib.rs"), changed("deeper/src/lib.rs"))
+    };
+    let plain = bound_with("[dependencies.dep]\npath = \"../dep\"");
+    assert!(plain.0.contains(&PathBuf::from("dep/src/lib.rs")), "{:?}", plain.0);
+    for listed in [
+        "[target.'cfg(unix)'.dependencies]\ndep = { path = \"../dep\" }",
+        "[target.x86_64-pc-windows-msvc.dependencies]\ndep = { workspace = true }",
+    ] {
+        assert_eq!(bound_with(listed), (plain.0.clone(), true, true), "{listed}");
+    }
+    // `pub use` in a crate that is not verified hands `dep`'s lemmas on.
+    let copy = copy_fixture();
+    let root = copy.path();
+    edit(root, "clamp/Cargo.toml", |t| format!("{t}\n[dependencies.mid]\npath = \"../mid\"\n"));
+    for (name, text) in [
+        ("mid", "[package]\nname = \"mid\"\n[dependencies]\ndep = { path = \"../dep\" }\n".to_string()),
+        ("dep", manifest("dep", "")),
+    ] {
+        std::fs::create_dir_all(root.join(name).join("src")).expect("dir");
+        std::fs::write(root.join(name).join("Cargo.toml"), text).expect("manifest");
+        std::fs::write(root.join(name).join("src/lib.rs"), LEMMA).expect("source");
+    }
+    let files = binding(root, A).files;
+    assert!(files.contains(&PathBuf::from("dep/src/lib.rs")), "{files:?}");
+    assert!(!files.contains(&PathBuf::from("mid/src/lib.rs")), "not verified, so nothing in it is trusted: {files:?}");
+    // Neither can carry an assumption into the proof: the crate cannot name them.
+    for listed in
+        ["[build-dependencies]\ndep = { path = \"../dep\" }", "[dev-dependencies]\ndep = { path = \"../dep\" }"]
+    {
+        assert_eq!(bound_with(listed).0, binding(&fixture(), A).files, "{listed}");
+    }
+}
+
+/// Cargo looks a `workspace = true` up in the workspace the crate belongs to,
+/// not in the adapter's root, and builds a patched crate from its path.
+#[test]
+fn a_verified_crate_named_in_a_workspace_manifest_is_a_member_with_that_manifest() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, text).expect("write");
+    };
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[package.metadata.verus]\nverify = true\n{rest}\n")
+    };
+    let item = format!("use vstd::prelude::*;\nverus! {{\n// proob:{A}\npub fn f() {{}}\n}}\n");
+    write("sub/vc/src/lib.rs", &item);
+    for name in ["dep", "other/dep2", "patched"] {
+        write(&format!("{name}/src/lib.rs"), "");
+    }
+    write("dep/Cargo.toml", &package("dep", ""));
+    write("patched/Cargo.toml", &package("patched", ""));
+    write(
+        "other/Cargo.toml",
+        "[workspace]\nmembers = [\"dep2\"]\n[workspace.dependencies]\ndep = { path = \"../dep\" }\n",
+    );
+    write("other/dep2/Cargo.toml", &package("dep2", "[dependencies]\ndep.workspace = true"));
+    let files = |workspace: &str, deps: &str| {
+        write("Cargo.toml", &format!("[workspace]\nmembers = [\"sub/vc\"]\n{workspace}\n"));
+        write("sub/vc/Cargo.toml", &package("vc", deps));
+        VerusAdapter::at("sub/vc").discover(root).map(|mut b| b.remove(0).files)
+    };
+    let own = ["sub/vc/Cargo.toml", "sub/vc/src/lib.rs"];
+    let with = |more: &[&str]| {
+        let mut all = paths(&[more, &own].concat());
+        all.sort();
+        all
+    };
+    const DEP: &str = "[workspace.dependencies]\ndep = { path = \"dep\" }\nplain = \"1\"";
+    assert_eq!(
+        files(DEP, "[dependencies]\ndep.workspace = true").expect("found"),
+        with(&["Cargo.toml", "dep/Cargo.toml", "dep/src/lib.rs"])
+    );
+    assert_eq!(files(DEP, "[dependencies]\nplain.workspace = true").expect("found"), with(&[]), "from a registry");
+    assert_eq!(
+        files("", "[dependencies]\ndep2 = { path = \"../../other/dep2\" }").expect("found"),
+        with(&[
+            "dep/Cargo.toml",
+            "dep/src/lib.rs",
+            "other/Cargo.toml",
+            "other/dep2/Cargo.toml",
+            "other/dep2/src/lib.rs"
+        ]),
+        "a dependency of another workspace"
+    );
+    assert_eq!(
+        files("[patch.crates-io]\npatched = { path = \"patched\" }", "[dependencies]\npatched = \"0.1\"")
+            .expect("found"),
+        with(&["Cargo.toml", "patched/Cargo.toml", "patched/src/lib.rs"])
+    );
+    // A workspace that excludes the crate is not its workspace: with no other, its own `[patch]` counts.
+    const OWN: &str = "[dependencies]\npatched = \"0.1\"\n[patch.crates-io]\npatched = { path = \"../../patched\" }";
+    let patched = with(&["patched/Cargo.toml", "patched/src/lib.rs"]);
+    assert_eq!(files("exclude = [\"sub\"]", OWN).expect("found"), paths(&own), "a member named in full stays one");
+    write("sub/Cargo.toml", "[workspace]\nexclude = [\"vc\"]\n[workspace.dependencies]\ndep = \"1\"\n");
+    assert_eq!(
+        files(DEP, "[dependencies]\ndep.workspace = true").expect("found"),
+        with(&["Cargo.toml", "dep/Cargo.toml", "dep/src/lib.rs"]),
+        "the next workspace upward"
+    );
+    std::fs::remove_file(root.join("sub/Cargo.toml")).expect("remove");
+    let excluded = |deps: &str| {
+        write("Cargo.toml", "[workspace]\nmembers = [\"sub/*\"]\nexclude = [\"sub/vc\"]\n");
+        write("sub/vc/Cargo.toml", &package("vc", deps));
+        VerusAdapter::at("sub/vc").discover(root).map(|mut b| b.remove(0).files)
+    };
+    assert_eq!(excluded(OWN).expect("found"), patched);
+    let replace = "[dependencies]\npatched = \"0.1\"\n[replace]\n\"patched:0.1.0\" = { path = \"../../patched\" }";
+    let err = excluded(replace).expect_err("never skipped").to_string();
+    assert!(err.contains("`[replace]`") && err.contains("sub/vc/Cargo.toml"), "{err}");
+
+    let err = files("", "[dependencies]\ndep.workspace = true").expect_err("never skipped").to_string();
+    assert!(err.contains("`dep` says `workspace = true`") && err.contains("sub/vc/Cargo.toml"), "{err}");
+}
+
+/// Cargo goes on past a workspace that does not list the crate, and follows
+/// the `package.workspace` of a package on the way. proob does neither, so it
+/// must say so and not read the patches of the wrong one.
+#[test]
+fn a_crate_that_two_workspaces_could_hold_is_an_error_until_one_is_named() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("real path");
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, text).expect("write");
+    };
+    let package = |name: &str, more: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{more}\n")
+    };
+    let verified = "[package.metadata.verus]\nverify = true";
+    let vc = |more: &str| write("in/vc/Cargo.toml", &package("vc", &format!("{more}\n{verified}")));
+    let patched = |workspace: &str, up: &str, dep: &str| {
+        format!("[workspace]\n{workspace}\n[patch.crates-io]\n{dep} = {{ path = \"{up}{dep}\" }}\n")
+    };
+    for dep in ["dep_out", "dep_in", "dep_ws"] {
+        write(&format!("{dep}/Cargo.toml"), &package(dep, verified));
+        write(&format!("{dep}/src/lib.rs"), "");
+    }
+    write("in/src/lib.rs", "");
+    write("in/vc/src/lib.rs", &format!("use vstd::prelude::*;\nverus! {{\n// proob:{A}\npub fn f() {{}}\n}}\n"));
+    // The workspace proob reads, told by the crate its `[patch]` names; and cargo's own answer.
+    let found = || -> Result<PathBuf, String> {
+        let files = VerusAdapter::at("in/vc").discover(&root).map_err(|e| e.to_string())?.remove(0).files;
+        let of = [("dep_out", ""), ("dep_in", "in"), ("dep_ws", "ws")];
+        let (_, dir) = of.iter().find(|(d, _)| files.contains(&Path::new(d).join("src/lib.rs"))).expect("a patch");
+        Ok(root.join(dir).join("Cargo.toml"))
+    };
+    let cargo = || {
+        let args = ["locate-project", "--workspace", "--message-format", "plain", "--offline"];
+        let out =
+            std::process::Command::new("cargo").args(args).current_dir(root.join("in/vc")).output().expect("cargo");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+    };
+    let refused = |names: &[&str]| {
+        let err = found().expect_err("two could hold it");
+        assert!(names.iter().all(|n| err.contains(&format!("`{}`", root.join(n).display()))), "{names:?}: {err}");
+        assert!(err.contains("which workspace") && err.contains("`exclude`"), "{err}");
+    };
+    let agreed = |rel: &str| {
+        assert_eq!(found().expect(rel), root.join(rel));
+        assert_eq!(cargo(), root.join(rel));
+    };
+
+    // One workspace: a member that is only a path dependency stays one.
+    vc("");
+    let holder = package("in", "[dependencies]\nvc = { path = \"vc\" }");
+    write("in/Cargo.toml", &format!("{holder}{}", patched("", "../", "dep_in")));
+    agreed("in/Cargo.toml");
+
+    // Two, and the nearest is silent.
+    write("Cargo.toml", &patched("members = [\"in/vc\"]", "", "dep_out"));
+    refused(&["in/Cargo.toml", "Cargo.toml"]);
+    write("in/other/Cargo.toml", &package("other", ""));
+    write("in/other/src/lib.rs", "");
+    write("in/Cargo.toml", &patched("members = [\"other\"]", "../", "dep_in"));
+    refused(&["in/Cargo.toml", "Cargo.toml"]);
+    // Each way out the message gives, and a nearest workspace that lists the crate by a pattern.
+    write("in/Cargo.toml", &patched("members = [\"other\"]\nexclude = [\"vc\"]", "../", "dep_in"));
+    agreed("Cargo.toml");
+    write("in/Cargo.toml", &patched("members = [\"other\"]", "../", "dep_in"));
+    vc("workspace = \"../..\"");
+    agreed("Cargo.toml");
+    vc("");
+    write("in/Cargo.toml", &patched("members = [\"v*\"]", "../", "dep_in"));
+    agreed("in/Cargo.toml");
+
+    // A package on the way that points elsewhere, below a workspace and alone.
+    write("ws/Cargo.toml", &patched("members = [\"../in\", \"../in/vc\"]", "../", "dep_ws"));
+    write("in/Cargo.toml", &package("in", "workspace = \"../ws\""));
+    refused(&["in/Cargo.toml", "ws/Cargo.toml", "Cargo.toml"]);
+    std::fs::remove_file(root.join("Cargo.toml")).expect("remove");
+    refused(&["in/Cargo.toml", "ws/Cargo.toml"]);
+    vc("workspace = \"../../ws\"");
+    agreed("ws/Cargo.toml");
+    // One that points at the workspace above it anyway changes nothing.
+    vc("");
+    write("Cargo.toml", &patched("members = [\"in\", \"in/vc\"]", "", "dep_out"));
+    write("in/Cargo.toml", &package("in", "workspace = \"..\""));
+    agreed("Cargo.toml");
+}
+
 #[test]
 fn a_crate_without_verify_true_yields_no_binding_and_an_uncovered_token() {
     let copy = copy_fixture();
@@ -265,7 +501,7 @@ fn tc() -> Toolchain {
 #[test]
 fn the_verify_argv_forwards_no_cheating_after_the_separator() {
     let r = parse_check_ref("clamp clamp").expect("check ref");
-    let command = plan_crate(&tc(), &fixture(), Path::new("/t/proob-verus"), &r, 10);
+    let command = plan_crate(&tc(), &fixture(), Path::new("/t/proob-verus"), &r, 10, Path::new("/l"));
     let args = strs(command.args());
     assert_eq!(command.program(), Path::new("/opt/verus/cargo-verus"));
     assert_eq!(args[..4], ["verus", "verify", "--locked", "-p"]);
@@ -273,13 +509,17 @@ fn the_verify_argv_forwards_no_cheating_after_the_separator() {
     assert!(args.windows(2).any(|w| w == ["--fwd-verus-args-to", "roots"]));
     assert!(args.windows(2).any(|w| w == ["--target-dir", "/t/proob-verus"]));
     let sep = command.separator_index().expect("a separator");
-    assert_eq!(&args[sep..], ["--", "--no-cheating", "--rlimit", "10", "--output-json"]);
+    assert_eq!(
+        &args[sep..],
+        ["--", "--no-cheating", "--rlimit", "10", "--output-json", "--log", "vir", "--log-dir", "/l"]
+    );
 }
 
 #[test]
 fn the_attribution_argv_names_the_module_and_the_function_after_the_separator() {
     let nested = parse_check_ref("proob-core scope_hash::combine_sorted").expect("check ref");
-    let command = plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &nested, 10, Duration::from_secs(1));
+    let command =
+        plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &nested, 10, Path::new("/l"), Duration::from_secs(1));
     let args = strs(command.args());
     assert_eq!(args[..2], ["verus", "focus"]);
     let sep = command.separator_index().expect("a separator");
@@ -291,6 +531,10 @@ fn the_attribution_argv_names_the_module_and_the_function_after_the_separator() 
             "--rlimit",
             "10",
             "--output-json",
+            "--log",
+            "vir",
+            "--log-dir",
+            "/l",
             "--verify-only-module",
             "scope_hash",
             "--verify-function",
@@ -298,12 +542,26 @@ fn the_attribution_argv_names_the_module_and_the_function_after_the_separator() 
         ]
     );
     let root = parse_check_ref("clamp clamp").expect("check ref");
-    let command = plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &root, 10, Duration::from_secs(1));
+    let command =
+        plan_item(&tc(), &fixture(), Path::new("/t/proob-verus"), &root, 10, Path::new("/l"), Duration::from_secs(1));
     let args = strs(command.args());
     let sep = command.separator_index().expect("a separator");
     assert_eq!(
         &args[sep..],
-        ["--", "--no-cheating", "--rlimit", "10", "--output-json", "--verify-root", "--verify-function", "clamp"]
+        [
+            "--",
+            "--no-cheating",
+            "--rlimit",
+            "10",
+            "--output-json",
+            "--log",
+            "vir",
+            "--log-dir",
+            "/l",
+            "--verify-root",
+            "--verify-function",
+            "clamp"
+        ]
     );
     let clean = plan_clean(Path::new("cargo"), &fixture(), &partial_dir(Path::new("/t/proob-verus")), &root);
     assert_eq!(
@@ -527,6 +785,132 @@ fn a_type_error_is_errored_not_a_failed_proof() {
         CheckOutcome::Errored { reason } => assert!(reason.contains("mismatched types"), "{reason}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// The place alone is not enough, and a line break in the log hides nothing.
+#[test]
+fn an_item_is_found_in_the_log_by_its_module_and_its_place_however_the_lines_break() {
+    let copy = copy_fixture();
+    let log = tempfile::tempdir().expect("tempdir");
+    let b = binding(copy.path(), A);
+    let label = Label { file: copy.path().join(&b.token.path), shown: &b.token };
+    let missing_from = |vir: &str| {
+        std::fs::write(log.path().join("crate.vir"), vir).expect("log");
+        missing(log.path(), copy.path(), &parse_check_ref(&b.check_ref).expect("ref"), &label, &[])
+    };
+    let entry = |path: &str, module: &str, gap: &str| {
+        format!(
+            "(@ \"clamp/src/lib.rs:11:1: 11:51 (#0)\" (Function\n :name (Fun :path{gap}clamp::{path}) :proxy None :owning_module{gap}clamp::{module}\n))\n"
+        )
+    };
+    assert_eq!(missing_from(&entry("clamp", "", " ")), None);
+    assert_eq!(missing_from(&entry("clamp", "", "\n  ")), None, "wrapped");
+    let other = missing_from(&entry("n::clamp", "n", " ")).expect("the file built as another module");
+    assert!(other.starts_with("bound item not found"), "{other}");
+}
+
+/// Verus picks an item by name, or by a part of it, so another item can stand
+/// in for a labelled one that is not compiled. One tree, so `vstd` is built once.
+#[test]
+fn an_item_that_stands_in_for_the_labelled_one_is_errored_and_an_honest_pair_is_not() {
+    if toolchain().is_none() {
+        return;
+    }
+    const OFF: &str = "#[cfg(any())]\n";
+    const ON: &str = "#[cfg(not(any()))]\n";
+    let label = format!("// proob:{A}\n");
+    let clamp = |mark: &str, name: &str, hi: &str| {
+        format!(
+            "{mark}pub fn {name}(x: i32, lo: i32, hi: i32) -> (r: i32)\n    requires lo <= hi,\n    ensures lo <= r <= hi,\n{{\n    if x < lo {{ lo }} else if x > hi {{ {hi} }} else {{ x }}\n}}\n"
+        )
+    };
+    let source = |items: &str| format!("use vstd::prelude::*;\nverus! {{\n{items}\n}}\n");
+    let impls = |a: &str, b: &str| format!("pub struct A;\npub struct B;\nimpl A {{\n{a}}}\nimpl B {{\n{b}}}\n");
+    let off = format!("{label}{OFF}");
+
+    let copy = copy_fixture();
+    let set = |text: String| edit(copy.path(), "clamp/src/lib.rs", |_| text);
+    let run = || {
+        let out = copy_adapter()
+            .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(1)), Seed(1))
+            .expect("check runs")
+            .outcome;
+        eprintln!("{out:?}");
+        out
+    };
+    // The labelled body is wrong in each, and is not what Verus verifies.
+    let same_name = clamp(&off, "clamp", "x") + &clamp(ON, "clamp", "hi");
+    let forged = format!(
+        "{}pub fn log() {{ let _s = \"\n(@ \\\"clamp/src/lib.rs:5:1: 5:58 (#0)\\\" (Function\n :name (Fun :path clamp::clamp) \"; }}\n",
+        clamp(&off, "clamp", "x")
+    );
+    let stand_ins = [
+        (same_name.clone(), "is not the labelled one"),
+        (impls(&clamp(&off, "run", "x"), &clamp("", "run", "hi")), "is not the labelled one"),
+        (
+            impls(&clamp(&format!("{label}#[verifier::external]\n"), "run", "x"), &clamp("", "run", "hi")),
+            "is not the labelled one",
+        ),
+        // No item of the name, but `--verify-function clamp` would take this one.
+        (clamp(&off, "clamp", "x") + &clamp("", "clamp_wide", "hi"), "bound item not found"),
+        (forged, "bound item not found"),
+    ];
+    for (items, why) in stand_ins {
+        set(source(&items));
+        let CheckOutcome::Errored { reason } = run() else { panic!("{items}") };
+        assert!(reason.contains(why) && reason.contains("clamp/src/lib.rs:"), "{reason}");
+    }
+    // A second `mod` line with another path.
+    std::fs::write(copy.path().join("clamp/src/weak.rs"), source(&clamp("", "clamp", "hi"))).expect("write");
+    std::fs::write(copy.path().join("clamp/src/m.rs"), source(&clamp(&label, "clamp", "x"))).expect("write");
+    set("#[cfg(any())]\nmod m;\n#[path = \"weak.rs\"]\npub mod m;\n".to_string());
+    let CheckOutcome::Errored { reason } = run() else { panic!("the other file was verified for the labelled one") };
+    assert!(reason.contains("clamp/src/m.rs:3") && reason.contains("clamp/src/weak.rs:3"), "both places: {reason}");
+
+    // The labelled file itself, but built as another module, where `super::` may be other code.
+    // Of two `mod` lines for a file, the label takes its module from the last.
+    std::fs::write(copy.path().join("clamp/src/m.rs"), source(&clamp(&label, "clamp", "hi"))).expect("write");
+    let (built, off) = ("#[path = \"m.rs\"]\npub mod n;\n", "#[cfg(any())]\nmod m;\n");
+    set(format!("{built}{off}"));
+    let CheckOutcome::Errored { reason } = run() else { panic!("another module was verified for the labelled one") };
+    assert!(reason.starts_with("bound item not found: the verifier has no function `m::clamp`"), "{reason}");
+    set(format!("{off}{built}"));
+    assert!(matches!(run(), CheckOutcome::Verified { .. }), "`n::clamp` is the labelled one, and it is built");
+
+    // Verus breaks the lines of its log when a path gets this long.
+    const LONG: &str = "a_module_with_a_name_that_is_long_enough_to_break_the_line_in_the_log";
+    set(source(&format!(
+        "pub mod {LONG} {{ pub mod {LONG} {{\nuse vstd::prelude::*;\n{}}} }}",
+        clamp(&label, "clamp", "hi")
+    ))
+    .replace(&format!("{{ pub mod {LONG}"), &format!("{{\npub mod {LONG}")));
+    assert!(matches!(run(), CheckOutcome::Verified { .. }));
+
+    // The label on the version that is built, and on one of two methods of a name.
+    let on = format!("{label}{ON}");
+    for (hi, right) in [("hi", true), ("x", false)] {
+        for items in [
+            clamp(OFF, "clamp", "x") + &clamp(&on, "clamp", hi),
+            impls(&clamp(&label, "run", hi), &clamp("", "run", "hi")),
+            clamp(&label, "clamp", hi) + &clamp("", "clamp_wide", "hi"),
+            // Quotes the log must not lose its place over.
+            "pub fn quote() -> char { let _s = \"\\\"é\"; '\"' }\n".to_string() + &clamp(&label, "clamp", hi),
+        ] {
+            set(source(&items));
+            match run() {
+                CheckOutcome::Verified { .. } if right => {}
+                CheckOutcome::ProofFailed { .. } if !right => {}
+                other => panic!("{items}\n{other:?}"),
+            }
+        }
+    }
+    // The baseline of a score asks the same question.
+    set(source(&same_name));
+    let score = copy_adapter().score(copy.path(), &binding(copy.path(), A), &[]).expect("score runs").outcome;
+    assert!(
+        matches!(&score, ScoreOutcome::Errored { reason } if reason.contains("is not the labelled one")),
+        "{score:?}"
+    );
 }
 
 /// Mutation-under-proof on both items: the weak specification kills nothing,

@@ -30,10 +30,17 @@
 //! # Running
 //!
 //! `check` resolves the pinned toolchain (`tools`) and runs `cargo kani -p
-//! <package> --tests --harness <path> --exact --sarif <file>` in its own
+//! <package> (--lib | --bin <name>) --tests --harness <path> --exact --sarif
+//! <file> -Z unstable-options --export-json <file>` in its own
 //! build directory under a wall-clock limit, never with `--quiet` (a failing
-//! harness would exit 0) or `--no-unwinding-checks`. `--tests` is there
+//! harness would exit 0) or `--no-unwinding-checks`, and not at all when the
+//! manifest at the adapter root sets something of the kind (`settings`). `--tests` is there
 //! because a harness that is also a `#[test]` is compiled only in test mode.
+//! Only the crate the label is in is built, and the harness that ran must
+//! start at the label by the file `--export-json` writes, or the run is
+//! errored: another one of the name can stand in (`label`). That file needs
+//! `-Z unstable-options`, which also lets Kani take more settings from the
+//! manifest, so `settings` must be asked before every run.
 //! The output is classified by `proob_facts::parsers::kani`, failing closed:
 //! only a `SUCCESSFUL` run with nothing undetermined, every cover satisfied,
 //! and at least one check proved is `Verified`; a failed assertion or Kani
@@ -64,6 +71,7 @@ pub mod check;
 pub mod discover;
 pub mod probe;
 pub mod score;
+pub mod settings;
 pub mod tools;
 
 use crate::argv::Checked;

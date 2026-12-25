@@ -47,7 +47,7 @@ fn package_name(manifest: &Table) -> Option<String> {
     manifest.get("package")?.get("name")?.as_str().map(str::to_string)
 }
 
-fn strings(manifest: &Table, table: &str, key: &str) -> Vec<String> {
+pub(crate) fn strings(manifest: &Table, table: &str, key: &str) -> Vec<String> {
     manifest
         .get(table)
         .and_then(|t| t.get(key))
@@ -108,7 +108,7 @@ pub fn packages(root: &Path, root_rel: &Path) -> Result<Vec<Package>, AdapterErr
 
 /// A member pattern expanded against the file system: `*` matches within one
 /// segment; only directories holding a `Cargo.toml` count.
-fn expand_member(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, AdapterError> {
+pub(crate) fn expand_member(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, AdapterError> {
     let mut found = vec![PathBuf::new()];
     for segment in pattern.split('/').filter(|s| !s.is_empty() && *s != ".") {
         let mut next = Vec::new();

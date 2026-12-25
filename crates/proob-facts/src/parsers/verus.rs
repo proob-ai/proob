@@ -143,6 +143,99 @@ pub fn parse_version(json: &str) -> Result<VerusInfo, ParseError> {
     Ok(raw.verus.into())
 }
 
+/// A function in the log `--log vir` writes (`crate.vir`): every one the
+/// verifier read, and none it was told to leave out or that was not compiled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    pub name: String,
+    /// The module it is in, without the crate; empty for the root.
+    pub module: String,
+    pub file: String,
+    /// The first and last places of its header, 1-based line and column.
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+}
+
+/// The functions of a `crate.vir`, a tree Verus breaks into lines wherever one
+/// gets long. Read by token, a string being one token whatever is in it:
+///
+/// ```text
+/// (@ "src/lib.rs:38:9: 38:36 (#0)" (Function
+///  :name (Fun :path vc::inner::impl&%0::run) :proxy None … :owning_module vc::inner …
+/// ```
+pub fn functions(vir: &str) -> Vec<Function> {
+    let tokens = tokens(vir);
+    let heads: Vec<usize> = (2..tokens.len())
+        .filter(|&i| tokens[i] == "Function" && tokens[i - 1] == "(" && tokens[i + 1..].first() == Some(&":name"))
+        .collect();
+    let ends = heads.iter().skip(1).copied().chain([tokens.len()]);
+    heads
+        .iter()
+        .zip(ends)
+        .filter_map(|(&at, end)| function(tokens[..at].iter().rev().nth(1)?, &tokens[at..end]))
+        .collect()
+}
+
+fn function(span: &str, body: &[&str]) -> Option<Function> {
+    let (start, end) = span.strip_prefix('"')?.strip_suffix('"')?.rsplit_once(" (#")?.0.rsplit_once(": ")?;
+    let place = |at: &str| at.split_once(':').and_then(|(l, c)| Some((l.parse().ok()?, c.parse().ok()?)));
+    let (file, _) = start.rsplit_once(':')?.0.rsplit_once(':')?;
+    let after = |key: &str| body.iter().position(|t| *t == key).and_then(|i| body.get(i + 1));
+    let module = after(":owning_module")?;
+    Some(Function {
+        name: after(":path")?.rsplit("::").next()?.to_string(),
+        module: module.split_once("::")?.1.to_string(),
+        file: unescaped(file)?,
+        start: place(&start[file.len() + 1..])?,
+        end: place(end)?,
+    })
+}
+
+/// A string as Verus's log writes it: `\\`, `\n`, and `\u{…}` for a quote and
+/// for all that is not printable ASCII.
+fn unescaped(text: &str) -> Option<String> {
+    let mut parts = text.split('\\');
+    let mut out = parts.next()?.to_string();
+    while let Some(part) = parts.next() {
+        if part.is_empty() {
+            out.push('\\');
+            out.push_str(parts.next()?);
+        } else if let Some(rest) = part.strip_prefix('n') {
+            out.push('\n');
+            out.push_str(rest);
+        } else {
+            let (hex, rest) = part.strip_prefix("u{")?.split_once('}')?;
+            out.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
+            out.push_str(rest);
+        }
+    }
+    Some(out)
+}
+
+/// Parentheses, strings with their quotes, and the words between them.
+fn tokens(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some(c) = rest.chars().next() {
+        let len = match c {
+            '(' | ')' => 1,
+            '"' => {
+                let mut escaped = true; // the opening quote
+                let close = rest.find(|c| {
+                    let ends = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    ends
+                });
+                close.map_or(rest.len(), |at| at + 1)
+            }
+            _ => rest.find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"')).unwrap_or(rest.len()),
+        };
+        out.push(&rest[..len]);
+        rest = rest[len..].trim_start();
+    }
+    out
+}
+
 /// One rustc-style error from stderr.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -264,6 +357,31 @@ mod tests {
             rustc,
             vec![Diagnostic { message: "mismatched types".into(), location: Some("src/lib.rs:9:17".into()) }]
         );
+    }
+
+    #[test]
+    fn functions_in_the_log_carry_their_place_their_module_and_their_name() {
+        let run = |file: &str, module: &str| Function {
+            name: "run".into(),
+            module: module.into(),
+            file: file.into(),
+            start: (38, 9),
+            end: (39, 36),
+        };
+        let vir = "(@ \"src/lib.rs:4:1: 4:14 (#0)\" (Datatype :name (Dt Path vc::A) :proxy None\n))\n(Function\n :name (Fun :path vstd::f) :proxy None\n :owning_module vstd::m\n))\n(@ \"a b/src/lib.rs:38:9: 39:36 (#0)\" (Function\n :name (Fun :path vc::inner::impl&%0::run) :proxy None :kind (FunctionKind Static) :owning_module\n vc::inner :mode Exec\n))\n(@ \"src/lib.rs:38:9: 39:36 (#0)\" (Function\n :name (Fun :path vc::Runs::run) :owning_module vc:: :mode Exec\n";
+        assert_eq!(functions(vir), [run("a b/src/lib.rs", "inner"), run("src/lib.rs", "")]);
+        // Verus breaks a long line between any two tokens.
+        let long = format!("m::{}", ["a_rather_long_module_name"; 6].join("::"));
+        let wrapped = format!(
+            "(@\n \"src/lib.rs:38:9: 39:36 (#0)\"\n (Function\n  :name (Fun\n   :path\n    vc::{long}::run\n   )\n  :owning_module\n  vc::{long}\n"
+        );
+        assert_eq!(functions(&wrapped), [run("src/lib.rs", &long)]);
+        // A string of the program that looks like a function is one token.
+        let forged = "(Constant StrSlice \"\\\\\\\" (@ \\\"src/lib.rs:38:9: 39:36 (#0)\\\" (Function :name (Fun :path vc::run) :owning_module vc:: \")";
+        assert_eq!(functions(forged), []);
+        // `'"'` and `"\"é"` as Verus writes them, before the item, and a file name that is not ASCII.
+        let quoted = "(Constant Char char<22>)\n(Constant StrSlice \"\\u{22}\\u{e9}\\\\\")\n(@ \"src/\\u{e9}.rs:38:9: 39:36 (#0)\" (Function\n :name (Fun :path vc::run) :owning_module vc::\n";
+        assert_eq!(functions(quoted), [run("src/é.rs", "")]);
     }
 
     #[test]

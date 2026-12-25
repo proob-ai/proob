@@ -96,6 +96,83 @@ version as a comment.
   lower. The benchmark page, its method and the reports for v0.0.1, v0.1.0-rc1
   and v0.1.0 say so too.
 
+### Security
+
+- **Kani: a setting in `Cargo.toml` could switch off part of the check.** Kani
+  reads `[package.metadata.kani]`, `[workspace.metadata.kani]` and `[kani]` from
+  the manifest at the kani adapter's root, and proob never looked there. With
+  `no-unwinding-checks`, a loop cut short passed; with
+  `no-assertion-reach-checks`, a harness whose assertions never run passed; with
+  `stubbing`, a stand-in for the code was proved. Once such a setting was
+  approved, later broken code passed without a word. A Kani check or score under
+  a setting that can weaken it is now errored, which blocks, and names the table
+  and the key. Allowed are the flags `default-unwind`, `extra-pointer-checks`,
+  `fail-fast`, `harness-timeout`, `tests` and `solver` (one Kani knows by name),
+  and the unstable features `async-lib`, `concrete-playback`, `float-lib`,
+  `ghost-state`, `mem-predicates`, `quantifiers`, `uninit-checks`,
+  `unstable-options` and `valid-value-checks`. Any other key blocks, so an honest
+  project can newly block: remove the key, and put cargo features in `features`
+  on the kani adapter in `proob/config.toml`. `cbmc-args` and
+  `no-assert-overrides` are refused too. A harness that needs one of those, or
+  `loop-contracts`, `function-contracts` or `stubbing`, cannot back a proof in
+  proob; bind a test instead. No approval is reopened.
+- **Kani and Verus: another proof of the same name stood in for the labelled
+  one.** Both tools pick a proof by name. When the labelled harness or function
+  was not compiled (behind a `cfg` that is off, or replaced by a second `mod`
+  line with another `path`), another one of that name ran instead, and its pass
+  counted: broken code passed. For Verus a function whose name only contains the
+  labelled one (`clamp_wide` for `clamp`) could stand in too. proob now compares
+  the place of what ran with the place of the label. If they differ, or proob
+  cannot tell, the check is errored and blocks, and names both places: rename
+  one of the two, or move the label to the one that is built. A pair behind
+  opposite `cfg`s stays green while the label is on the built one.
+
+  A Kani run now builds only the crate the label is in, the library or one
+  binary. Before, a harness of the same name in `tests/` or `src/main.rs` could
+  stand in, or the labelled file itself, built there around other code. If the
+  label's own crate does not build it, the check says `harness not found`.
+
+  Kani gives a line and no column, so nothing else may start on the lines from
+  the label to its `fn`: a second item there is errored too. Put each on lines of
+  its own, as rustfmt does.
+
+  This rests on the refused Kani settings above: proob now passes
+  `-Z unstable-options`, with which Kani takes more settings from `Cargo.toml`.
+
+  Labelling one of several Verus methods of the same name no longer fails with
+  "more than one match found". Its score still does, so such a property cannot
+  reach `Holds` yet.
+- **Rust, Kani and Verus: a byte literal could hide a label.** proob read the
+  quote in `b'"'` as the start of a string, and the brace in `b'{'` or `b'}'` as
+  code. After a quote, labels and `mod` lines could go unseen, so a check there
+  never ran, and a label written inside a later string could count. After a
+  brace, a check could get the wrong module name, and a file the wrong place in
+  the tree. In a project that has such a literal, a property can newly have a
+  check, which blocks if it fails, or lose one that sat in a string. A binding
+  whose files were found wrongly covers more files or fewer now, and needs one
+  new approval. No other approval is reopened.
+- **Verus: a change to a helper crate the proof trusts did not run the check.**
+  This happened when a verified crate the proof reaches by path was
+  - listed under `[target.<…>.dependencies]`;
+  - at a path that goes up with `..`, as in `path = "../helper"`, in any table;
+  - listed with `workspace = true` when the adapter's root is below the
+    workspace's, or in another workspace;
+  - named by a `[patch]` in the workspace's `Cargo.toml`, or in the crate's own
+    when no workspace has it;
+  - reached through a crate that is not verified.
+
+  A false lemma added there reached the default branch with no request to
+  re-approve, and later let broken code pass. Such a change now runs the check
+  and asks for re-approval. If a verified crate has a dependency of one of these
+  kinds, itself or through another one, each property its proofs carry needs one
+  new approval after upgrading, because the files that approval covers changed.
+  Other bindings keep theirs. A `workspace = true` whose workspace proob cannot
+  find is now an error instead of being skipped, and so is a `[replace]` with a
+  path: use `[patch]`. With one workspace inside another, or below a package that
+  names another in `package.workspace`, a verified crate that the nearest one
+  does not list is an error too, because cargo may take the other one; the
+  message says how to settle it. The guide lists what is still not watched.
+
 ## v0.2.5 (2026-12-25)
 
 Upgrade from v0.2.4 if your team relies on the `proob gate` check. v0.2.4 can
