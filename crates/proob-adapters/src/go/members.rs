@@ -10,7 +10,7 @@
 //!   for its methods: a call through an interface names neither, but no value
 //!   of a test's own type exists without a file that names the type.
 //! - Unnamed: `TestMain`, `init`, a package-level `var` whose initialiser
-//!   calls something, a blank import, `//go:debug`, `//go:linkname`; a method on a type the code
+//!   calls something (`var _ I = (*T)(nil)` does not), a blank import, `//go:debug`, `//go:linkname`; a method on a type the code
 //!   under test declares, whose values reach a test unnamed; and a name that
 //!   the code under test may mean too, because it is predeclared (`max`) or a
 //!   build tag swaps the two.
@@ -79,7 +79,8 @@ impl GoFile {
                         "type" => self.types.extend(names),
                         _ => self.declares.extend(names),
                     }
-                    self.acts_unnamed |= keyword == "var" && value.is_some_and(|v| v.contains('(') || v.contains("<-"));
+                    self.acts_unnamed |= keyword == "var"
+                        && value.is_some_and(|v| (v.contains('(') || v.contains("<-")) && !is_assertion(spec, v));
                 }
             }
             _ => self.acts_unnamed = true,
@@ -122,6 +123,14 @@ pub fn members<'a>(labelled: &str, tests: &'a [(String, GoFile)], code: &[GoFile
 
 fn words(code: &str) -> impl Iterator<Item = &str> {
     code.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty())
+}
+
+/// Whether a `var` only has the compiler check that `*T` satisfies an
+/// interface: `_ I = (*T)(nil)`. It runs nothing. `_ I = T{}` has no call.
+fn is_assertion(spec: &str, value: &str) -> bool {
+    let value: String = value.split_whitespace().collect();
+    let of = value.strip_prefix("(*").and_then(|v| v.strip_suffix(")(nil)"));
+    word(spec) == "_" && of.is_some_and(|t| !t.contains(['(', ')', '{', '<']))
 }
 
 /// The names a spec declares: `a, b` of `a, b = 1, 2`.
@@ -181,6 +190,8 @@ mod tests {
             "// gen, check\nfunc TestY(t *testing.T) { t.Log(\"gen\", `check`, '\"') }",
             "import (\n\t\"testing\"\n\tr \"pgregory.net/rapid\"\n)\nfunc other() {}",
             "type fake struct{ n int }\nfunc (f *fake) Get() int { return f.n }\nfunc (fake) String() string { return \"\" }",
+            "type fake struct{}\nvar _ Store = (*fake)(nil)\nvar _ Store = fake{}\nvar _ = &fake{n: 1}",
+            "var (\n\t_ io.Reader = (*fake)(nil)\n\t_ Set[int] = ( *set[int, p.K] ) ( nil )\n)",
             "type set[K comparable] map[K]int\nfunc (s set[K]) Len() int { return len(s) }",
             "var table = []int{\n\t1,\n\t2,\n}\nvar f func(int) error\nconst size = len(\"abc\")",
             "var (\n\ta, b = 1, 2\n\t_ = `(\n(` + \"(\"\n)\nfunc y() { gen := 1; _ = gen }",
@@ -228,6 +239,13 @@ mod tests {
             "func TestMain(m *testing.M) { m.Run() }",
             "func init() { other = 2 }\nvar other = 1",
             "var _ = setup()",
+            "var _ Store = fake{n: setup()}",
+            "var _ Store = (*fake)(setup())",
+            "var _ Store = (*fake)(nil).with(nil)",
+            "var _ Store = (*pick())(nil)",
+            "var _ Store = newFake(nil)",
+            "var store Store = (*fake)(nil)",
+            "var (\n\t_ Store = (*fake)(nil)\n\t_ = setup()\n)",
             "var (\n\ta = 1\n\tb = func() int { return 2 }()\n)",
             "var a = 1 +\n\tsetup()",
             "var a = `\n` +\n\tsetup()",
