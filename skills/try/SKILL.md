@@ -158,7 +158,7 @@ this repository, and stop. For a summary in your own words, restate only what
 | `verdict` | `{ "word": "Proposed", "why": "no one has approved it: shadow results are local" }` |
 | `counts` | `tried`, `fails`, `passes`, `not_run`, `errored` |
 | `properties[]` | `id`, `title`, `statement`, `verdict` (`Proposed`), `severity`, `rationale`, `result`, `strength`, `line`; failures first, most severe first |
-| `properties[].result.state` | `no_test`, `not_run`, `passes` (`cases`, `seed`), `checks`, `fails` (`input`, `seed`), `errored` (`reason`) |
+| `properties[].result.state` | `no_test`, `not_run`, `passes` (`cases` when known, `seed`), `checks`, `fails` (`input`, `seed`, `cases` when known), `errored` (`reason`) |
 | `properties[].strength.state` | `not_scored`, `can_fail` (`killed`, `mutants`, `unsampled` when sampled), `cannot_fail` (`mutants`; every mutant in scope ran), `none_killed_in_sample` (`mutants`, `unsampled`: a sample killed none, which is not "cannot fail"), `nothing_to_mutate`, `errored` (`reason`) |
 | `make_it_real[]` | the numbered steps, as printed |
 | `adopted_branch` | the branch `proob shadow adopt` made, or null |

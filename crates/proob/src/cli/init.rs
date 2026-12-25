@@ -399,8 +399,8 @@ pub fn config_text(projects: &[Project], opts: Options) -> String {
          witness = \"full\"\n\
          # The longest a waiver may run, in days.\n\
          waiver_max_days = {}\n\
-         # Cases per property-based test in the scheduled evidence run; the gate and\n\
-         # the push run use the adapter's own default (256 for proptest).\n\
+         # The fewest cases per property-based test in the scheduled evidence run; the\n\
+         # gate and the push run use 256. A test that asks for more runs more.\n\
          scheduled_cases = {}\n\
          # Changed source files that need no property, as scope globs (generated or\n\
          # vendored code). `proob check` lists other new code that no property covers;\n\

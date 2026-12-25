@@ -478,7 +478,7 @@ fn the_report_shows_each_result_the_replay_and_how_to_make_it_real() {
     );
     assert!(text.contains("every property is Proposed (no one has approved it: shadow results are local)"), "{text}");
     assert!(text.contains("fails: input takes=[6]"), "{text}");
-    assert!(text.contains(&format!("· replay: proob --shadow run check {FAILING} --seed 3")), "{text}");
+    assert!(text.contains(&format!("· replay: proob --shadow run check {FAILING} --seed 3 --budget 256")), "{text}");
     assert!(text.contains(&format!("not run yet: proob --shadow run check {PASSING}")), "{text}");
     assert!(
         text.contains(

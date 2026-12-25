@@ -43,14 +43,32 @@ use std::path::{Path, PathBuf};
 // Values
 // ---------------------------------------------------------------------------
 
-/// The number of generated cases a property-based test runs: the adapter's
-/// budget, never the test's own.
+/// A number of generated cases of a property-based test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Budget(pub u32);
 
 impl Budget {
     /// proptest's own default, so an unconfigured run matches a plain `cargo test`.
     pub const DEFAULT: Budget = Budget(256);
+}
+
+/// How many cases a check runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cases {
+    /// The test's own count, and never fewer than this: a run nobody gave a budget.
+    AtLeast(Budget),
+    /// This count, whatever the test sets: a person's `--budget`.
+    Exactly(Budget),
+}
+
+/// What an adapter knows of the cases a passing test ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Count {
+    Cases(Budget),
+    /// The test sets its own count, and it could not be read.
+    Unread,
+    /// The test never started its property-testing library, so there is nothing to count.
+    NoCases,
 }
 
 /// The RNG seed the adapter hands the runner, and that replays the run.
@@ -170,11 +188,13 @@ pub fn cap(text: &str, max: usize) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckOutcome {
     NoCounterexample {
-        budget: Budget,
+        ran: Count,
         replay: Seed,
     },
     Counterexample {
         witness: Witness,
+        /// The count in force, which `--budget` needs to replay; `None` when it is not known.
+        budget: Option<Budget>,
         replay: Seed,
     },
     /// A proof: the verifier accepted the bound item; the measure says what
@@ -435,8 +455,8 @@ pub trait Adapter {
         check_distinct(&bindings)?;
         Ok(bindings)
     }
-    /// The kind's primary check for one binding, under the adapter's seed and budget.
-    fn check(&self, repo: &Path, binding: &Binding, budget: Budget, seed: Seed) -> Result<Check, AdapterError>;
+    /// The kind's primary check for one binding, under the adapter's seed and count.
+    fn check(&self, repo: &Path, binding: &Binding, cases: Cases, seed: Seed) -> Result<Check, AdapterError>;
     /// The kind's strength measure: only the bound check, against mutants in `scope_files`.
     fn score(&self, repo: &Path, binding: &Binding, scope_files: &[PathBuf]) -> Result<Score, AdapterError>;
     /// Tokens under the root this adapter saw and binds nothing to, with why.

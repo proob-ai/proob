@@ -1,21 +1,21 @@
 //! `check` for a Python binding: one `python3 -m pytest` selecting exactly
-//! the bound node id, with the adapter's seed and example budget reaching
+//! the bound node id, with the adapter's seed and example count reaching
 //! Hypothesis through the `proob` settings profile (registered by a plugin
 //! module proob writes to a temporary directory and puts first on
-//! `PYTHONPATH`) and `--hypothesis-seed`, and a JUnit report at a temporary
+//! `PYTHONPATH`, and loaded by it after the project's own) and `--hypothesis-seed`, and a JUnit report at a temporary
 //! path; the report is the only thing read. `--rootdir` is the adapter root,
 //! so the report names the case by the node id's module path
 //! (`tests.test_props`) whatever pytest's own rootdir rule would pick, and
 //! the node id follows `--`, where pytest reads it as a path.
 use crate::argv::{Checked, Command};
 use crate::python::hypothesis::{
-    self, NO_BYTECODE_ENV, PLUGIN_FILE, PLUGIN_MODULE, PROFILE, PROFILE_OPTION, RECORDS_FILE, Ran, SEED_OPTION,
-    STORAGE_DIR_ENV, parse_records,
+    self, NO_BYTECODE_ENV, PLUGIN_FILE, PLUGIN_MODULE, RECORDS_FILE, Ran, SEED_OPTION, STORAGE_DIR_ENV, parse_records,
 };
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
 use crate::{
-    AdapterError, Binding, Budget, Check, CheckOutcome, Seed, ToolVersions, Witness, WitnessPolicy, exit_text,
+    AdapterError, Binding, Budget, Cases, Check, CheckOutcome, Count, Seed, ToolVersions, Witness, WitnessPolicy,
+    exit_text,
 };
 use proob_facts::parsers::junit::{CaseStatus, JUnitReport, TestCase, parse_junit};
 use proob_spawn::Output;
@@ -40,12 +40,12 @@ pub struct Plan {
 }
 
 /// Writes the profile plugin under `tmp` and returns its path.
-pub fn write_plugin(tmp: &Path, budget: Budget) -> Result<PathBuf, AdapterError> {
+pub fn write_plugin(tmp: &Path, cases: Option<Cases>) -> Result<PathBuf, AdapterError> {
     let io = |path: &Path, e: std::io::Error| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() };
     let dir = tmp.join(PLUGIN_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
     let file = dir.join(PLUGIN_FILE);
-    std::fs::write(&file, hypothesis::plugin_text(budget)).map_err(|e| io(&file, e))?;
+    std::fs::write(&file, hypothesis::plugin_text(cases)).map_err(|e| io(&file, e))?;
     Ok(file)
 }
 
@@ -82,11 +82,11 @@ pub fn plan(
     root: &Path,
     r: &CheckRef,
     tmp: &Path,
-    budget: Budget,
+    cases: Cases,
     seed: Seed,
     tool_env: &[(OsString, OsString)],
 ) -> Result<Plan, AdapterError> {
-    let plugin = write_plugin(tmp, budget)?;
+    let plugin = write_plugin(tmp, Some(cases))?;
     let junit = tmp.join(JUNIT_FILE);
     let command = Command::new(python, TIMEOUT)
         .arg("-m")
@@ -96,8 +96,6 @@ pub fn plan(
         .arg("no:cacheprovider")
         .arg("-p")
         .arg(PLUGIN_MODULE)
-        .arg(PROFILE_OPTION)
-        .arg(PROFILE)
         .opt(SEED_OPTION, &Checked::number(seed.0))
         .own("--junitxml", &junit)
         .arg("-q")
@@ -117,17 +115,18 @@ pub fn run(
     adapter: &PythonAdapter,
     repo: &Path,
     binding: &Binding,
-    budget: Budget,
+    cases: Cases,
     seed: Seed,
 ) -> Result<Check, AdapterError> {
     let r = parse_check_ref(&binding.check_ref)?;
+    let (Cases::AtLeast(least) | Cases::Exactly(least)) = cases;
     let root = adapter.root_in(repo);
     let tools = match resolve(repo, &root, &[Need::Pytest], adapter.tool_env()) {
         Resolution::Ready(tools) => tools,
         Resolution::Missing { reason, versions } => return Ok(errored(reason, versions)),
     };
     let tmp = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
-    let plan = plan(&tools.python, &root, &r, tmp.path(), budget, seed, adapter.tool_env())?;
+    let plan = plan(&tools.python, &root, &r, tmp.path(), cases, seed, adapter.tool_env())?;
     let out = match plan.command.run() {
         Ok(out) => out,
         Err(e) => return Ok(errored(format!("pytest did not run: {e}"), tools.versions)),
@@ -139,7 +138,7 @@ pub fn run(
     // No file: the recorder saw no test call, and every passing case errs below.
     let records = std::fs::read_to_string(plan.plugin.with_file_name(RECORDS_FILE)).unwrap_or_default();
     let outcome = match parse_junit(&report) {
-        Ok(parsed) => outcome_of(&parsed, &r, budget, seed, adapter.witness(), &out, &parse_records(&records)),
+        Ok(parsed) => outcome_of(&parsed, &r, least, seed, adapter.witness(), &out, &parse_records(&records)),
         Err(e) => CheckOutcome::Errored { reason: format!("pytest's JUnit report could not be read: {e}") },
     };
     Ok(Check { outcome, tool_versions: tools.versions, unchecked: Vec::new() })
@@ -203,6 +202,7 @@ pub fn outcome_of(
         (None, ..) => CheckOutcome::Errored { reason: not_found(report, r, out) },
         (_, Some((case, message, body)), ..) => CheckOutcome::Counterexample {
             witness: Witness::new(policy, &named(case, r, hypothesis::witness_text(message, body))),
+            budget: records.iter().filter(|x| x.name == case.name).filter_map(|x| x.max_examples).max().map(Budget),
             replay: seed,
         },
         (_, None, Some((case, message, body)), _) => CheckOutcome::Errored {
@@ -218,25 +218,25 @@ pub fn outcome_of(
         (Some(_), None, None, None) => cases
             .iter()
             .map(|c| examples_run(&node_of(c, r), records.iter().filter(|x| x.name == c.name), budget))
-            .try_fold(budget, |least, ran| ran.map(|n| least.min(n)))
+            .try_fold(Budget(u32::MAX), |fewest, ran| ran.map(|n| fewest.min(n)))
             .map_or_else(
                 |reason| CheckOutcome::Errored { reason },
-                |budget| CheckOutcome::NoCounterexample { budget, replay: seed },
+                |ran| CheckOutcome::NoCounterexample { ran: Count::Cases(ran), replay: seed },
             ),
     }
 }
 
 /// The examples a passing case can claim, from what the plugin recorded of
-/// it: the budget when every Hypothesis run in it reached the budget, fewer
+/// it: the fewest any Hypothesis run in it tried when each tried enough, fewer than that
 /// when a run used up its whole search space first (`@given(st.booleans())`
 /// has two inputs), and an error otherwise: a test that is not a `@given`
 /// test, or one whose own `@settings` or an early stop ran fewer examples.
 pub fn examples_run<'a>(node: &str, runs: impl Iterator<Item = &'a Ran>, budget: Budget) -> Result<Budget, String> {
     let runs: Vec<&Ran> = runs.collect();
     let ran = |x: &Ran| match x.valid {
-        Some(n) if n >= budget.0 => Ok(budget),
+        Some(n) if n >= enough(x, budget).0 => Ok(Budget(n)),
         Some(n) if x.exhausted && n > 0 => Ok(Budget(n)),
-        Some(n) => Err(short(node, n, x, budget)),
+        Some(n) => Err(short(node, n, x, enough(x, budget))),
         None if x.given => Err(format!(
             "bound test `{node}` is a Hypothesis test, but proob could not read how many examples it ran, so it cannot claim proob's budget of {}",
             budget.0
@@ -251,8 +251,15 @@ pub fn examples_run<'a>(node: &str, runs: impl Iterator<Item = &'a Ran>, budget:
             "proob recorded no test call for `{node}`, so it cannot tell how many examples ran (proob's budget is {})",
             budget.0
         )),
-        runs => runs.iter().map(|x| ran(x)).try_fold(budget, |least, n| n.map(|n| least.min(n))),
+        runs => runs.iter().map(|x| ran(x)).try_fold(Budget(u32::MAX), |fewest, n| n.map(|n| fewest.min(n))),
     }
+}
+
+/// The examples a run must reach: the budget, or the test's own
+/// `max_examples` when that is lower but at least the default minimum, which
+/// a scheduled run's larger budget does not raise.
+fn enough(x: &Ran, budget: Budget) -> Budget {
+    x.max_examples.map_or(budget, |own| budget.min(Budget(own).max(Budget::DEFAULT)))
 }
 
 /// A run that stopped below the budget without a counterexample.
@@ -444,6 +451,7 @@ mod tests {
     #[test]
     fn a_collection_error_is_named() {
         let case = TestCase {
+            printed: String::new(),
             classname: String::new(),
             name: "tests.test_broken".into(),
             status: CaseStatus::Errored {

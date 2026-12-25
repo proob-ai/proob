@@ -21,6 +21,7 @@ use crate::cli::pipeline::affected_paths;
 use crate::cli::run::{Options, Outcome, What, outcome_text, perform};
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use crate::cli::{Common, Exit, base_config};
+use proob_adapters::{Budget, Cases};
 use proob_effects::git::{Git, Repo};
 use proob_facts::config::Config;
 use proob_facts::paths::RESULTS_DIR;
@@ -35,7 +36,7 @@ use std::path::Path;
 struct Task<'a> {
     property: &'a LoadedProperty,
     what: What,
-    budget: Option<u32>,
+    cases: Cases,
 }
 
 /// What the job will run, and the facts that explain why it is not more.
@@ -130,7 +131,7 @@ fn plan_check<'a>(
     let tasks: Vec<Task<'a>> = affected_props
         .iter()
         .filter(|p| is_bound(Some(d), p))
-        .map(|p| Task { property: p, what: What::Check, budget: None })
+        .map(|p| Task { property: p, what: What::Check, cases: Cases::AtLeast(Budget::DEFAULT) })
         .collect();
     let notes = vec![format!(
         "{} changed path{} {} {} of {} propert{}; {} of those bind a check",
@@ -159,13 +160,16 @@ fn plan_evidence<'a>(
     }
     let bound: Vec<&'a LoadedProperty> = properties.iter().filter(|p| is_bound(d, p)).collect();
     let tasks: Vec<Task<'a>> = match env.event {
-        Event::Push => bound.iter().map(|p| Task { property: p, what: What::Check, budget: None }).collect(),
+        Event::Push => bound
+            .iter()
+            .map(|p| Task { property: p, what: What::Check, cases: Cases::AtLeast(Budget::DEFAULT) })
+            .collect(),
         Event::Schedule | Event::WorkflowDispatch => bound
             .iter()
             .flat_map(|p| {
                 [
-                    Task { property: p, what: What::Check, budget: Some(config.scheduled_cases) },
-                    Task { property: p, what: What::Score, budget: None },
+                    Task { property: p, what: What::Check, cases: Cases::AtLeast(Budget(config.scheduled_cases)) },
+                    Task { property: p, what: What::Score, cases: Cases::AtLeast(Budget::DEFAULT) },
                 ]
             })
             .collect(),
@@ -175,7 +179,7 @@ fn plan_evidence<'a>(
     };
     let what = match env.event {
         Event::Push => "every bound check at the pushed commit".to_string(),
-        _ => format!("every bound check with {} cases and every score", config.scheduled_cases),
+        _ => format!("every bound check with at least {} cases and every score", config.scheduled_cases),
     };
     let notes = vec![format!(
         "{}: {} of {} properties bind a check; running {what}",
@@ -204,14 +208,15 @@ fn no_adapter(t: &Task<'_>) -> Skipped {
 /// One task through `run::perform`, recorded; a run the CLI could not even
 /// start is a skip with its reason, never a failure of the job.
 fn attempt(ws: &Workspace, config: &Config, d: &Discovered, t: &Task<'_>) -> Result<Attempt, Skipped> {
-    let opts = Options { budget: t.budget, seed: None, record: true, json: false };
+    let opts = Options { cases: t.cases, seed: None, record: true, json: false };
     let id = t.property.file.id.clone();
     match perform(ws, config, d, t.property, t.what, opts) {
         Ok(out) => {
             println!(
-                "proob execute: {} {id}: {}",
+                "proob execute: {} {id}: {}{}",
                 what_name(t.what),
-                outcome_text(&out.record.outcome, out.record.replay.as_ref())
+                outcome_text(&out.record.outcome, out.record.replay.as_ref(), out.passed.as_deref()),
+                out.cases.as_ref().map_or(String::new(), |c| format!("; {c}"))
             );
             Ok(Attempt { id, what: attempted(t.what), outcome: outcome_name(&out) })
         }

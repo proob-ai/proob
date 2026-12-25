@@ -22,7 +22,9 @@ use proob_adapters::mutation::Limits;
 use proob_adapters::python::tools::{MUTMUT, Need, Resolution, pinned, resolve};
 use proob_adapters::python::{PythonAdapter, check, parse_check_ref, score};
 use proob_adapters::rust::score::Outside;
-use proob_adapters::{Adapter, AdapterError, Binding, Budget, CheckOutcome, ScoreOutcome, Seed, TokenProblem, Witness};
+use proob_adapters::{
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, Count, ScoreOutcome, Seed, TokenProblem, Witness,
+};
 use proob_facts::parsers::mutmut::{counts, parse_meta};
 use proob_facts::ulid;
 use std::ffi::OsString;
@@ -275,11 +277,12 @@ fn a_virtual_environment_and_caches_inside_the_root_are_not_scanned() {
 fn the_check_argv_selects_exactly_the_node_id_after_the_separator_and_sets_hypothesis_up() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let r = parse_check_ref(A_REF).expect("check ref");
-    let plan = check::plan(Path::new("python3"), &fixture(), &r, tmp.path(), Budget(40), Seed(9), &[]).expect("plan");
+    let plan = check::plan(Path::new("python3"), &fixture(), &r, tmp.path(), Cases::Exactly(Budget(40)), Seed(9), &[])
+        .expect("plan");
     let args = strs(plan.command.args());
     assert_eq!(args[..2], ["-m", "pytest"]);
     assert!(args.windows(2).any(|w| w == ["--hypothesis-seed", "9"]), "{args:?}");
-    assert!(args.windows(2).any(|w| w == ["--hypothesis-profile", "proob"]), "{args:?}");
+    assert!(!args.contains(&"--hypothesis-profile"), "the plugin loads the profile, after the project's: {args:?}");
     assert!(
         args.windows(2).any(|w| w == ["-p", "no:cacheprovider"])
             && args.windows(2).any(|w| w == ["-p", "proob_hypothesis"]),
@@ -394,8 +397,9 @@ fn captured_meta_files_count_as_the_adapter_scores_them() {
 #[test]
 fn passing_property_yields_no_counterexample_with_the_adapters_seed_and_budget() {
     let started = Instant::now();
-    let out = adapter().check(&fixture(), &binding(&fixture(), A), Budget(37), Seed(11)).expect("check runs");
-    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(37), replay: Seed(11) });
+    let out =
+        adapter().check(&fixture(), &binding(&fixture(), A), Cases::Exactly(Budget(37)), Seed(11)).expect("check runs");
+    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(37)), replay: Seed(11) });
     let names: Vec<&str> = out.tool_versions.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(names, vec!["python", "pytest", "hypothesis"], "{names:?}");
     assert!(
@@ -410,17 +414,17 @@ fn passing_property_yields_no_counterexample_with_the_adapters_seed_and_budget()
 #[test]
 fn failing_property_yields_a_shrunk_counterexample_that_the_seed_reproduces() {
     let b = binding(&fixture(), B);
-    let first = adapter().check(&fixture(), &b, Budget(256), Seed(5)).expect("check runs");
-    let CheckOutcome::Counterexample { witness: Witness::Full(text), replay } = &first.outcome else {
+    let first = adapter().check(&fixture(), &b, Cases::Exactly(Budget(256)), Seed(5)).expect("check runs");
+    let CheckOutcome::Counterexample { witness: Witness::Full(text), replay, .. } = &first.outcome else {
         panic!("{:?}", first.outcome)
     };
     assert_eq!(*replay, Seed(5));
     assert!(text.contains("takes=[6]"), "shrunk to one take over the capacity: {text}");
     assert!(text.contains("AssertionError: took 6 with 5 left"), "carries the reason: {text}");
     assert!(!text.contains(" at 0x"), "no object addresses: {text}");
-    let again = adapter().check(&fixture(), &b, Budget(256), Seed(5)).expect("check runs");
+    let again = adapter().check(&fixture(), &b, Cases::Exactly(Budget(256)), Seed(5)).expect("check runs");
     assert_eq!(again.outcome, first.outcome, "the seed replays the same counterexample");
-    let other = adapter().check(&fixture(), &b, Budget(256), Seed(6)).expect("check runs");
+    let other = adapter().check(&fixture(), &b, Cases::Exactly(Budget(256)), Seed(6)).expect("check runs");
     assert!(matches!(other.outcome, CheckOutcome::Counterexample { replay: Seed(6), .. }));
     assert_fixture_untouched();
 }
@@ -428,9 +432,9 @@ fn failing_property_yields_a_shrunk_counterexample_that_the_seed_reproduces() {
 #[test]
 fn a_seed_only_policy_withholds_the_witness() {
     let a = adapter().with_witness(proob_adapters::WitnessPolicy::SeedOnly);
-    let out = a.check(&fixture(), &binding(&fixture(), B), Budget(64), Seed(5)).expect("check runs");
+    let out = a.check(&fixture(), &binding(&fixture(), B), Cases::Exactly(Budget(64)), Seed(5)).expect("check runs");
     assert!(
-        matches!(out.outcome, CheckOutcome::Counterexample { witness: Witness::SeedOnly, replay: Seed(5) }),
+        matches!(out.outcome, CheckOutcome::Counterexample { witness: Witness::SeedOnly, replay: Seed(5), .. }),
         "{:?}",
         out.outcome
     );
@@ -440,7 +444,7 @@ fn a_seed_only_policy_withholds_the_witness() {
 fn a_renamed_bound_test_is_errored_as_not_found() {
     let mut b = binding(&fixture(), A);
     b.check_ref = "tests/test_props.py::test_merge_renamed".to_string();
-    let out = adapter().check(&fixture(), &b, Budget(8), Seed(1)).expect("check runs");
+    let out = adapter().check(&fixture(), &b, Cases::Exactly(Budget(8)), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::Errored { reason } => assert!(reason.contains("bound test not found"), "{reason}"),
         other => panic!("{other:?}"),
@@ -455,8 +459,8 @@ fn a_bound_test_under_a_symlinked_root_is_found() {
     let dir = tempfile::tempdir().expect("tempdir");
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(fixture(), &link).expect("symlink");
-    let out = adapter().check(&link, &binding(&link, A), Budget(8), Seed(1)).expect("check runs");
-    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(8), replay: Seed(1) });
+    let out = adapter().check(&link, &binding(&link, A), Cases::Exactly(Budget(8)), Seed(1)).expect("check runs");
+    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(8)), replay: Seed(1) });
 }
 
 #[test]
@@ -471,11 +475,11 @@ fn a_parametrized_test_passes_only_if_every_parametrization_passes() {
     });
     let b = binding(&root, C);
     assert_eq!(b.check_ref, "tests/test_unrelated.py::test_parametrized");
-    let out = adapter().check(&root, &b, Budget(8), Seed(1)).expect("check runs");
-    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { budget: Budget(8), replay: Seed(1) });
+    let out = adapter().check(&root, &b, Cases::Exactly(Budget(8)), Seed(1)).expect("check runs");
+    assert_eq!(out.outcome, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(8)), replay: Seed(1) });
 
     edit(&root, "tests/test_unrelated.py", |t| t.replace("[0, 1, 2]", "[0, 3, 2]"));
-    let out = adapter().check(&root, &b, Budget(8), Seed(1)).expect("check runs");
+    let out = adapter().check(&root, &b, Cases::Exactly(Budget(8)), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::Counterexample { witness: Witness::Full(text), .. } => {
             assert!(text.starts_with("tests/test_unrelated.py::test_parametrized[3]: "), "{text}")
@@ -485,8 +489,8 @@ fn a_parametrized_test_passes_only_if_every_parametrization_passes() {
 }
 
 /// Binds `body` (a test function, decorators included, named `test_bound`)
-/// under token C in a copy of the fixture, after `prelude`, and checks it at `budget`.
-fn check_bound(prelude: &str, body: &str, budget: Budget) -> CheckOutcome {
+/// under token C in a copy of the fixture, after `prelude`, and checks it with `cases`.
+fn check_bound(prelude: &str, body: &str, cases: Cases) -> CheckOutcome {
     let copy = copy_fixture();
     let root = copy.path().canonicalize().expect("canonical");
     edit(&root, "tests/test_unrelated.py", |t| {
@@ -495,7 +499,7 @@ fn check_bound(prelude: &str, body: &str, budget: Budget) -> CheckOutcome {
         )
     });
     let b = binding(&root, C);
-    adapter().check(&root, &b, budget, Seed(1)).expect("check runs").outcome
+    adapter().check(&root, &b, cases, Seed(1)).expect("check runs").outcome
 }
 
 fn errored(outcome: CheckOutcome) -> String {
@@ -512,7 +516,7 @@ fn a_test_that_caps_its_own_examples_is_errored_naming_the_override() {
     let why = errored(check_bound(
         "",
         "@settings(max_examples=1)\n@given(st.integers(0, 10**6))\ndef test_bound(total):\n    assert (total // 2) * 2 == total or total % 2 == 1\n",
-        Budget(256),
+        Cases::AtLeast(Budget(256)),
     ));
     assert!(
         why.contains("ran 1 of proob's budget of 256") && why.contains("max_examples=1") && why.contains("test_bound"),
@@ -520,9 +524,54 @@ fn a_test_that_caps_its_own_examples_is_errored_naming_the_override() {
     );
 }
 
+const PASSES: &str = "@given(st.integers())\ndef test_bound(x):\n    assert x == x\n";
+
+fn passed(n: u32) -> CheckOutcome {
+    CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(n)), replay: Seed(1) }
+}
+
+#[test]
+fn a_test_with_more_examples_than_the_minimum_runs_and_reports_its_own() {
+    let own = format!("@settings(max_examples=1000)\n{PASSES}");
+    assert_eq!(check_bound("", &own, Cases::AtLeast(Budget(256))), passed(1000));
+    assert_eq!(check_bound("", &own, Cases::AtLeast(Budget(2000))), passed(1000), "a scheduled run accepts it");
+    assert_eq!(check_bound("", &own, Cases::Exactly(Budget(40))), passed(40), "a person's budget is exact");
+}
+
+#[test]
+fn a_failure_beyond_the_minimum_carries_the_count_that_replays_it() {
+    let rare = "@settings(max_examples=1000)\n@given(st.integers(0, 1100))\ndef test_bound(x):\n    assert x != 777\n";
+    let found = check_bound("", rare, Cases::AtLeast(Budget(256)));
+    assert!(matches!(found, CheckOutcome::Counterexample { budget: Some(Budget(1000)), .. }), "{found:?}");
+    assert_eq!(check_bound("", rare, Cases::Exactly(Budget(1000))), found);
+    assert_eq!(check_bound("", rare, Cases::Exactly(Budget(256))), passed(256), "the seed alone stops short of it");
+}
+
+#[test]
+fn a_projects_own_profile_raises_the_count_and_never_lowers_it() {
+    let copy = copy_fixture();
+    let root = copy.path().canonicalize().expect("canonical");
+    let b = binding(&root, A);
+    let check = |cases| adapter().check(&root, &b, cases, Seed(1)).expect("check runs").outcome;
+    let conftest = std::fs::read_to_string(root.join("tests/conftest.py")).expect("read");
+    let register = |n: u32| {
+        format!(
+            "{conftest}\n\nfrom hypothesis import settings\n\nsettings.register_profile(\"ci\", max_examples={n})\n"
+        )
+    };
+    edit(&root, "tests/conftest.py", |_| register(700) + "settings.load_profile(\"ci\")\n");
+    assert_eq!(check(Cases::AtLeast(Budget(256))), passed(700), "loaded in conftest.py");
+    assert_eq!(check(Cases::Exactly(Budget(40))), passed(40));
+    edit(&root, "tests/conftest.py", |_| register(300));
+    edit(&root, "pyproject.toml", |t| t + "addopts = \"--hypothesis-profile=ci\"\n");
+    assert_eq!(check(Cases::AtLeast(Budget(256))), passed(300), "loaded through addopts");
+    edit(&root, "tests/conftest.py", |_| register(20));
+    assert_eq!(check(Cases::AtLeast(Budget(256))), passed(256));
+}
+
 #[test]
 fn a_plain_example_test_is_errored_not_a_pass() {
-    let why = errored(check_bound("", "def test_bound():\n    assert 1 + 1 == 2\n", Budget(256)));
+    let why = errored(check_bound("", "def test_bound():\n    assert 1 + 1 == 2\n", Cases::AtLeast(Budget(256))));
     assert!(why.contains("not a Hypothesis @given test") && why.contains("256"), "{why}");
 }
 
@@ -533,9 +582,9 @@ fn a_used_up_search_space_passes_with_the_examples_it_ran() {
     let out = check_bound(
         "",
         "@given(st.booleans(), st.booleans())\ndef test_bound(a, b):\n    assert (a and b) == (b and a)\n",
-        Budget(256),
+        Cases::AtLeast(Budget(256)),
     );
-    assert_eq!(out, CheckOutcome::NoCounterexample { budget: Budget(4), replay: Seed(1) });
+    assert_eq!(out, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(4)), replay: Seed(1) });
 }
 
 #[test]
@@ -543,7 +592,7 @@ fn a_fixture_that_raises_is_errored_not_a_counterexample() {
     let why = errored(check_bound(
         "@pytest.fixture\ndef db():\n    raise ConnectionError(\"database refused the connection\")\n",
         "@given(st.integers())\ndef test_bound(db, x):\n    assert True\n",
-        Budget(8),
+        Cases::AtLeast(Budget(8)),
     ));
     assert!(why.contains("could not run") && why.contains("database refused the connection"), "{why}");
 }
@@ -554,7 +603,8 @@ fn a_test_module_that_does_not_import_is_a_runner_error_not_a_pass() {
     edit(copy.path(), "tests/test_props.py", |t| {
         t.replace("from interval.bucket import TokenBucket", "from interval.nowhere import TokenBucket")
     });
-    let out = adapter().check(copy.path(), &binding(copy.path(), A), Budget(8), Seed(1)).expect("check runs");
+    let out =
+        adapter().check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(8)), Seed(1)).expect("check runs");
     match out.outcome {
         CheckOutcome::Errored { reason } => {
             assert!(reason.contains("could not collect") && reason.contains("interval.nowhere"), "{reason}")
@@ -608,8 +658,8 @@ fn a_capped_score_runs_exactly_the_sample_and_reports_the_rest_unsampled() {
 #[test]
 fn the_vacuous_test_passes_and_kills_nothing_even_though_an_unrelated_test_would() {
     let d = binding(&fixture(), D);
-    let checked = adapter().check(&fixture(), &d, Budget(64), Seed(3)).expect("check runs");
-    assert_eq!(checked.outcome, CheckOutcome::NoCounterexample { budget: Budget(64), replay: Seed(3) });
+    let checked = adapter().check(&fixture(), &d, Cases::Exactly(Budget(64)), Seed(3)).expect("check runs");
+    assert_eq!(checked.outcome, CheckOutcome::NoCounterexample { ran: Count::Cases(Budget(64)), replay: Seed(3) });
     let scored = adapter().score(&fixture(), &d, &paths(&["interval/count.py"])).expect("score runs");
     // The bound test never reaches count_covering, so mutmut traces it into
     // none of the scope: proob reports no score rather than "cannot fail".
@@ -637,7 +687,9 @@ fn a_scope_without_python_sources_has_no_mutants() {
 fn a_missing_interpreter_yields_errored_with_the_install_hint() {
     let sandbox = tempfile::tempdir().expect("tempdir");
     let none = adapter().with_tool_env(vec![(OsString::from("PATH"), sandbox.path().join("empty").into_os_string())]);
-    let out = none.check(&fixture(), &binding(&fixture(), A), Budget(8), Seed(1)).expect("check returns a result");
+    let out = none
+        .check(&fixture(), &binding(&fixture(), A), Cases::Exactly(Budget(8)), Seed(1))
+        .expect("check returns a result");
     assert!(
         matches!(&out.outcome, CheckOutcome::Errored { reason } if reason.contains("python3 was not found")),
         "{:?}",

@@ -34,8 +34,8 @@ call_budget = 200
 witness = "full"
 # The longest a waiver may run, in days.
 waiver_max_days = 90
-# Cases per property-based test in the scheduled evidence run; the gate and
-# the push run use the adapter's own default (256 for proptest).
+# The fewest cases per property-based test in the scheduled evidence run; the
+# gate and the push run use 256. A test that asks for more runs more.
 scheduled_cases = 2000
 
 # The test-backed properties: proptest tests in the unverified crates, run

@@ -22,6 +22,27 @@ version as a comment.
 
 ### Fixed
 
+- proob ran fewer cases than a property-based test asks for, and did not say so.
+  Rust tests on proptest 1.2 or later ran 256 cases whatever their
+  `proptest_config` said, and a Hypothesis profile of the project's own was cut
+  to 256 examples, so a bug that shows only later was reported as "no
+  counterexample". `proob run check`, the gate, the evidence runs and private
+  copies now run the test's own count, and at least 256 (`scheduled_cases` in
+  the scheduled run). **The gate takes longer for tests that ask for more than
+  256.** `--budget N` still runs exactly N, now in Python too, and says so.
+- The number of cases proob prints and records is the number that ran. When a
+  Rust test sets its count where proob cannot read it (`TestRunner`,
+  `#[property_test]`, proptest before 1.2), `budget` is left out of the record
+  and the text says so; the same goes for a plain `#[test]`, which generates no
+  cases. Before, the record said 256. An older proob cannot read
+  a record without `budget`: update the pinned Action and the CLI together.
+- Python: a test with its own `@settings(max_examples=N)` of 256 or more no
+  longer ends as errored in the scheduled run, and its record holds the number
+  of examples that ran instead of 256.
+- A failure prints the seed and the count that bring it back (`replay with
+  --seed 7 --budget 3000`). The seed alone stopped at 256 cases, short of a
+  failure the scheduled run found later.
+- `proob run score` says how many cases per mutant it asked for: still 256.
 - Rust and Kani: with one build directory shared by several copies of a
   repository (`CARGO_TARGET_DIR`, or `build.target-dir` or `build.build-dir` in
   a cargo config), `proob run check` could run the binary built from another

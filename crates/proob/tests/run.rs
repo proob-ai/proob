@@ -122,6 +122,27 @@ fn validate_rejects_a_versioned_token_and_a_token_without_a_property() {
     assert_eq!(rows(&out.json())[A]["status"]["binding"]["state"], "unbound");
 }
 
+/// The bug is the 1369th case of seed 7, so the seed alone would stop short of it at 256.
+#[test]
+fn the_printed_command_replays_a_failure_found_beyond_the_default_count() {
+    let r = RustRepo::new();
+    r.repo.write(
+        "tests/props.rs",
+        &format!(
+            "use proptest::prelude::*;\n\nproptest! {{\n    #![proptest_config(ProptestConfig::with_cases(3000))]\n    // proob:{B}\n    #[test]\n    fn rare(x in 0..2000u32) {{ prop_assert!(x != 777); }}\n}}\n"
+        ),
+    );
+    let first = run(r.proob().args(["run", "check", B, "--seed", "7"]));
+    assert_eq!(first.code, 1, "{}{}", first.stdout, first.stderr);
+    let replay = first.stdout.lines().find_map(|l| l.split_once("replay with ")).expect("a replay command").1;
+    assert_eq!(replay, "--seed 7 --budget 3000");
+    let again = run(r.proob().args(["run", "check", B]).args(replay.split_whitespace()));
+    assert_eq!((again.code, again.stdout), (1, first.stdout));
+    let short = run(r.proob().args(["run", "check", B, "--seed", "7", "--budget", "256"]));
+    assert_eq!(short.code, 0, "{}{}", short.stdout, short.stderr);
+    assert!(short.stdout.contains("in 256 cases (set with --budget;"), "{}", short.stdout);
+}
+
 #[test]
 fn run_check_and_score_print_and_record_local_unverified_results() {
     let r = RustRepo::new();
@@ -144,7 +165,11 @@ fn run_check_and_score_print_and_record_local_unverified_results() {
     let out = run(r.proob().args(["run", "check", B, "--seed", "9"]));
     assert_eq!(out.code, 1, "a counterexample exits 1: {}", out.stderr);
     assert!(out.stdout.starts_with("proob run check: local run, unverified"), "{}", out.stdout);
-    assert!(out.stdout.contains("counterexample: ") && out.stdout.contains("replay with seed 9"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("counterexample: ") && out.stdout.contains("replay with --seed 9 --budget 256"),
+        "{}",
+        out.stdout
+    );
     assert!(out.stdout.contains("tests/props.rs:18"), "{}", out.stdout);
 
     let out = run(r.proob().args(["run", "check", C]));

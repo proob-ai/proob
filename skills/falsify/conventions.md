@@ -50,7 +50,7 @@ Forbidden inside a bound test:
 
 ```rust
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 1000, .. ProptestConfig::default() })]  // no
+    #![proptest_config(ProptestConfig { cases: 1000, .. ProptestConfig::default() })]  // no, in a new test
     // proob:…
     #[test]
     #[ignore]                                                                           // no
@@ -58,10 +58,14 @@ proptest! {
 }
 ```
 
-Why: `run check` sets `PROPTEST_RNG_SEED` and `PROPTEST_CASES` in the runner's environment and
-disables failure persistence, so a run is reproducible from the seed in the JSON alone. A
-`ProptestConfig` in the source overrides the environment and breaks replay; `#[ignore]` makes
-nextest skip the test, which the adapter reports as `errored`.
+Why: `#[ignore]` makes nextest skip the test, which the adapter reports as `errored`.
+
+Case count: a new test sets none. When a test the team already has sets one in
+`#![proptest_config(…)]`, leave it: `run check` runs the test at that count, and never below 256,
+so every gate run takes that much longer. Keep to the `proptest!` macro. A test that calls
+`TestRunner` itself or uses `#[property_test]` ignores proob's count, so proob records no number
+for it. `run check` fixes the seed through `PROPTEST_RNG_SEED` (proptest 1.7 or later) and
+disables failure persistence, so `replay.seed` and `replay.cases` in the JSON reproduce a run.
 
 Check reference: nextest's own name, `<binary id> <test path>`, e.g.
 `rust-repo::props sorted_preserves_length`; `run check` prints it in its text output.
@@ -280,8 +284,9 @@ def test_balance_never_negative(entries):
 
 Forbidden in a bound test: `@settings(max_examples=…)`, `@settings(derandomize=True)`,
 `@seed(…)`, `@pytest.mark.skip`, `pytest.skip()`, `@settings(database=…)`. proob loads a settings
-profile that fixes `max_examples` to the budget and the seed to the run's seed; a decorator on
-the test overrides the profile and breaks replay.
+profile with at least 256 examples, or more when the project's own profile asks for more, and
+passes the run's seed. A decorator on the test overrides the profile: a `max_examples` of 256 or
+more runs as written, a smaller one ends as `errored`.
 
 Until the adapter lands, a Python repo renders every property `Not checked (no adapter)`; you may
 still write the test in this convention so it binds the day the adapter arrives, and the PR must

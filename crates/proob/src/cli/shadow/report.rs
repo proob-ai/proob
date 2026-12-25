@@ -17,8 +17,8 @@
 //!   "counts": { "tried", "fails", "passes", "not_run", "errored" },
 //!   "properties": [ { "id", "title", "statement", "verdict": "Proposed",
 //!       "severity": "low" | "medium" | "high" | "critical", "rationale",
-//!       "result": { "state": "no_test" | "not_run" | "passes" (cases, seed)
-//!                   | "checks" | "fails" (input, seed?) | "errored" (reason) },
+//!       "result": { "state": "no_test" | "not_run" | "passes" (cases?, seed)
+//!                   | "checks" | "fails" (input, seed?, cases?) | "errored" (reason) },
 //!       "strength": { "state": "not_scored" | "can_fail" (killed, mutants, unsampled?)
 //!                   | "cannot_fail" (mutants) | "none_killed_in_sample" (mutants, unsampled)
 //!                   | "nothing_to_mutate" | "errored" (reason) },
@@ -60,7 +60,9 @@ pub enum Outcome {
     /// A test is bound but has not run since the property or its test last changed.
     NotRun,
     Passes {
-        cases: u64,
+        /// Absent when proob could not read the count, or the test generates no cases.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cases: Option<u64>,
         seed: String,
     },
     /// A proof or a model checked locally; a Kani proof only within its harness's bounds.
@@ -70,6 +72,8 @@ pub enum Outcome {
     Fails {
         input: String,
         seed: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cases: Option<u64>,
     },
     Errored {
         reason: String,
@@ -215,9 +219,13 @@ pub fn outcome_of(o: &OutcomeRecord, replay: Option<&Replay>) -> Outcome {
         OutcomeRecord::NoCounterexample { budget } => {
             Outcome::Passes { cases: *budget, seed: seed(replay).unwrap_or_default() }
         }
-        OutcomeRecord::Counterexample { witness } => Outcome::Fails { input: one_line(witness), seed: seed(replay) },
-        OutcomeRecord::ProofFailed { diagnostics } => Outcome::Fails { input: one_line(diagnostics), seed: None },
-        OutcomeRecord::Violation { trace } => Outcome::Fails { input: one_line(trace), seed: None },
+        OutcomeRecord::Counterexample { witness } => {
+            Outcome::Fails { input: one_line(witness), seed: seed(replay), cases: replay.and_then(|r| r.cases) }
+        }
+        OutcomeRecord::ProofFailed { diagnostics } => {
+            Outcome::Fails { input: one_line(diagnostics), seed: None, cases: None }
+        }
+        OutcomeRecord::Violation { trace } => Outcome::Fails { input: one_line(trace), seed: None, cases: None },
         OutcomeRecord::Verified { checks, .. } => Outcome::Checks { within_bounds: checks.is_some() },
         OutcomeRecord::NoViolation => Outcome::Checks { within_bounds: false },
         OutcomeRecord::Errored { reason } => Outcome::Errored { reason: one_line(reason) },
@@ -305,7 +313,8 @@ fn result_text(r: &Row) -> String {
         Outcome::NoTest => "not run yet: /proob:falsify".to_string(),
         Outcome::NotRun => format!("not run yet: proob --shadow run check {id}"),
         Outcome::Passes { cases, seed } => {
-            format!("passes {cases} cases (seed {seed}) · {}", strength_text(id, &r.strength))
+            let cases = cases.map_or("without a case count".to_string(), |n| format!("{n} cases"));
+            format!("passes {cases} (seed {seed}) · {}", strength_text(id, &r.strength))
         }
         Outcome::Checks { within_bounds: false } => {
             format!("the proof checks locally · {}", strength_text(id, &r.strength))
@@ -313,10 +322,11 @@ fn result_text(r: &Row) -> String {
         Outcome::Checks { within_bounds: true } => {
             format!("verified locally within the harness's bounds · {}", strength_text(id, &r.strength))
         }
-        Outcome::Fails { input, seed: Some(s) } => {
-            format!("fails: input {input} · replay: proob --shadow run check {id} --seed {s}")
+        Outcome::Fails { input, seed: Some(s), cases } => {
+            let budget = cases.map_or(String::new(), |n| format!(" --budget {n}"));
+            format!("fails: input {input} · replay: proob --shadow run check {id} --seed {s}{budget}")
         }
-        Outcome::Fails { input, seed: None } => format!("fails: {input} · rerun: proob --shadow run check {id}"),
+        Outcome::Fails { input, seed: None, .. } => format!("fails: {input} · rerun: proob --shadow run check {id}"),
         Outcome::Errored { reason } => format!("could not run: {reason} · retry: proob --shadow run check {id}"),
     }
 }
@@ -549,8 +559,8 @@ mod tests {
     /// and a critical failure before a high one.
     #[test]
     fn failures_come_first_most_severe_first() {
-        let fails = || Outcome::Fails { input: "[6]".into(), seed: None };
-        let passes = || Outcome::Passes { cases: 256, seed: "1".into() };
+        let fails = || Outcome::Fails { input: "[6]".into(), seed: None, cases: None };
+        let passes = || Outcome::Passes { cases: Some(256), seed: "1".into() };
         let at = |id: &str, severity, outcome| Row { id: id.into(), severity, ..row(outcome, Strength::NotScored) };
         let rows = vec![
             at("pass-critical", SeverityName::Critical, passes()),
@@ -565,19 +575,22 @@ mod tests {
 
     #[test]
     fn a_failing_row_names_its_input_and_the_replay_command() {
-        let r = row(Outcome::Fails { input: "[6]".into(), seed: Some("42".into()) }, Strength::NotScored);
+        let r = row(
+            Outcome::Fails { input: "[6]".into(), seed: Some("42".into()), cases: Some(2000) },
+            Strength::NotScored,
+        );
         assert_eq!(
             line(&r),
-            "  - [high] The balance is never below zero — fails: input [6] · replay: proob --shadow run check 01K8V5NQ4A0F3R7Y2M9D6P1XPB --seed 42"
+            "  - [high] The balance is never below zero — fails: input [6] · replay: proob --shadow run check 01K8V5NQ4A0F3R7Y2M9D6P1XPB --seed 42 --budget 2000"
         );
     }
 
     #[test]
     fn the_headline_counts_only_what_happened() {
         let rows = [
-            row(Outcome::Fails { input: "x".into(), seed: None }, Strength::NotScored),
+            row(Outcome::Fails { input: "x".into(), seed: None, cases: None }, Strength::NotScored),
             row(
-                Outcome::Passes { cases: 256, seed: "1".into() },
+                Outcome::Passes { cases: Some(256), seed: "1".into() },
                 Strength::CanFail { killed: 9, mutants: 12, unsampled: None },
             ),
             row(Outcome::NoTest, Strength::NotScored),
@@ -670,7 +683,7 @@ mod tests {
 
     #[test]
     fn a_passing_row_without_a_score_says_so() {
-        let r = row(Outcome::Passes { cases: 256, seed: "1".into() }, Strength::NotScored);
+        let r = row(Outcome::Passes { cases: Some(256), seed: "1".into() }, Strength::NotScored);
         assert!(
             line(&r).ends_with("not scored yet: proob --shadow run score 01K8V5NQ4A0F3R7Y2M9D6P1XPB"),
             "{}",

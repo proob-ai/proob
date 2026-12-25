@@ -18,7 +18,8 @@ use crate::cli::hash::{Hashes, find, hashes};
 use crate::cli::validate::proof_item;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::{
-    Availability, Binding, Budget, CheckOutcome, ProofMeasure, ScoreOutcome, Seed, availability, language_name,
+    Availability, Binding, Budget, Cases, CheckOutcome, Count, ProofMeasure, ScoreOutcome, Seed, availability,
+    language_name,
 };
 use proob_core::types::Kind;
 use proob_effects::git::{Git, Repo};
@@ -42,7 +43,7 @@ pub enum What {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    pub budget: Option<u32>,
+    pub cases: Cases,
     pub seed: Option<u64>,
     pub record: bool,
     pub json: bool,
@@ -59,6 +60,10 @@ pub struct Outcome {
     pub recorded: Option<PathBuf>,
     /// A score's parallel jobs and why (`Jobs::line`); not part of the record.
     pub jobs: Option<String>,
+    /// The count a score asked for; not part of the record.
+    pub cases: Option<String>,
+    /// What a passing check says of its count; not part of the record.
+    pub passed: Option<String>,
     /// The checks the model lists that this check did not run; not part of the record.
     pub unchecked: Vec<String>,
 }
@@ -92,11 +97,16 @@ pub fn perform(
     let (adapter, binding) = discovered.binding(property.id).ok_or_else(|| unbound(property, discovered))?;
     check_kind(property, adapter.language(), binding)?;
     let h = property_hashes(ws, config, discovered, property)?;
+    let mut passed = None;
     let (outcome, replay, tool_versions, kind, jobs, unchecked) = match what {
         What::Check => {
-            let budget = Budget(opts.budget.unwrap_or(Budget::DEFAULT.0));
             let seed = Seed(opts.seed.unwrap_or_else(seed_from_clock));
-            let check = adapter.check(&ws.root, binding, budget, seed).map_err(crate::cli::adapters::adapter_error)?;
+            let check =
+                adapter.check(&ws.root, binding, opts.cases, seed).map_err(crate::cli::adapters::adapter_error)?;
+            passed = match check.outcome {
+                CheckOutcome::NoCounterexample { ran, .. } => Some(passed_text(ran, opts.cases)),
+                _ => None,
+            };
             let (outcome, replay) = check_record(check.outcome);
             (outcome, replay, check.tool_versions, evidence_kind(binding.kind), None, check.unchecked)
         }
@@ -133,6 +143,8 @@ pub fn perform(
         scope_files: h.scope_files.len(),
         recorded,
         jobs,
+        cases: score_cases(what, binding.kind, adapter.language()),
+        passed,
         unchecked,
     })
 }
@@ -248,13 +260,16 @@ fn head_sha(root: &Path) -> Option<String> {
 
 fn check_record(o: CheckOutcome) -> (OutcomeRecord, Option<Replay>) {
     match o {
-        CheckOutcome::NoCounterexample { budget, replay } => (
-            OutcomeRecord::NoCounterexample { budget: u64::from(budget.0) },
-            Some(Replay { seed: replay.0.to_string(), cases: Some(u64::from(budget.0)) }),
-        ),
-        CheckOutcome::Counterexample { witness, replay } => (
+        CheckOutcome::NoCounterexample { ran, replay } => {
+            let cases = match ran {
+                Count::Cases(n) => Some(u64::from(n.0)),
+                Count::Unread | Count::NoCases => None,
+            };
+            (OutcomeRecord::NoCounterexample { budget: cases }, Some(Replay { seed: replay.0.to_string(), cases }))
+        }
+        CheckOutcome::Counterexample { witness, budget, replay } => (
             OutcomeRecord::Counterexample { witness: witness.render() },
-            Some(Replay { seed: replay.0.to_string(), cases: None }),
+            Some(Replay { seed: replay.0.to_string(), cases: budget.map(|b| u64::from(b.0)) }),
         ),
         CheckOutcome::Verified { measure: ProofMeasure::Verus { rlimit } } => {
             (OutcomeRecord::Verified { rlimit: Some(rlimit), checks: None }, None)
@@ -321,6 +336,9 @@ fn print(out: &Outcome, json: bool) -> Result<(), CliError> {
         if let Some(jobs) = &out.jobs {
             eprintln!("jobs      {jobs}");
         }
+        if let Some(cases) = &out.cases {
+            eprintln!("cases     {cases}");
+        }
         if let Some(line) = unchecked_text(&out.unchecked) {
             eprintln!("outcome   {line}");
         }
@@ -330,13 +348,54 @@ fn print(out: &Outcome, json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn outcome_text(o: &OutcomeRecord, replay: Option<&Replay>) -> String {
-    let seed = replay.map(|r| r.seed.as_str()).unwrap_or("none");
-    match o {
-        OutcomeRecord::NoCounterexample { budget } => {
-            format!("no counterexample in {budget} cases; replay with seed {seed}")
+/// The `run check` arguments that replay a run: without the count, a seed stops at the default.
+pub fn replay_args(r: &Replay) -> String {
+    r.cases.map_or(format!("--seed {}", r.seed), |n| format!("--seed {} --budget {n}", r.seed))
+}
+
+/// The count a score asked for. Only the runner knows what a test made of it, so this names no count as run.
+fn score_cases(what: What, kind: Kind, language: Language) -> Option<String> {
+    let keeps = match language {
+        Language::Python => "a test's own @settings(max_examples) wins",
+        _ => "TestRunner and #[property_test] keep the test's own count",
+    };
+    (what == What::Score && kind == Kind::Test).then(|| {
+        format!(
+            "proob asked for {} per mutant ({keeps}); a test that asks for more runs more in `run check` and in the gate",
+            Budget::DEFAULT.0
+        )
+    })
+}
+
+/// What a passing check says of its count; `cases` holds a person's `--budget`, when there was one.
+fn passed_text(ran: Count, cases: Cases) -> String {
+    match (ran, cases) {
+        (Count::Cases(n), Cases::Exactly(a)) if n == a => {
+            format!("no counterexample in {} cases (set with --budget; the test's own count was not used)", n.0)
         }
-        OutcomeRecord::Counterexample { witness } => format!("counterexample: {witness}; replay with seed {seed}"),
+        (Count::Cases(n), Cases::Exactly(a)) => {
+            format!("no counterexample in {} cases (--budget asked for {})", n.0, a.0)
+        }
+        (Count::Cases(n), Cases::AtLeast(_)) => format!("no counterexample in {} cases", n.0),
+        (Count::Unread, Cases::Exactly(a)) => format!(
+            "no counterexample (--budget asked for {} cases; the test sets its own number and proob could not read it)",
+            a.0
+        ),
+        (Count::Unread, Cases::AtLeast(_)) => {
+            "no counterexample; the test sets its own number of cases and proob could not read it".to_string()
+        }
+        (Count::NoCases, _) => "no counterexample; the test generates no cases that proob can count".to_string(),
+    }
+}
+
+/// `passed` is a passing check's own words ([`passed_text`]).
+pub fn outcome_text(o: &OutcomeRecord, replay: Option<&Replay>, passed: Option<&str>) -> String {
+    let replay = replay.map_or("--seed none".to_string(), replay_args);
+    match o {
+        OutcomeRecord::NoCounterexample { .. } => {
+            format!("{}; replay with {replay}", passed.unwrap_or("no counterexample"))
+        }
+        OutcomeRecord::Counterexample { witness } => format!("counterexample: {witness}; replay with {replay}"),
         OutcomeRecord::Scored { killed, survived, timeout, unviable, unsampled } => {
             scored_text(*killed, *survived, *timeout, *unviable, unsampled.unwrap_or(0))
         }
@@ -381,11 +440,13 @@ pub fn text(out: &Outcome) -> String {
     let tools: Vec<String> = r.tool_versions.iter().map(|(k, v)| format!("{k} {v}")).collect();
     let recorded = out.recorded.as_ref().map_or(String::new(), |p| format!("recorded  {}\n", p.display()));
     let jobs = out.jobs.as_ref().map_or(String::new(), |j| format!("jobs      {j}\n"));
+    let cases = out.cases.as_ref().map_or(String::new(), |c| format!("cases     {c}\n"));
     format!(
         "proob run {}: local run, unverified (not evidence; only an Action run on the default branch produces evidence)\n\
          property  {} ({})\n\
          check     {} (token at {})\n\
          outcome   {}{}\n\
+         {cases}\
          {jobs}\
          tools     {}\n\
          hashes    content {}… binding {}… scope {}… over {} file{}\n\
@@ -395,7 +456,7 @@ pub fn text(out: &Outcome) -> String {
         out.title,
         out.check_ref,
         out.token,
-        outcome_text(&r.outcome, r.replay.as_ref()),
+        outcome_text(&r.outcome, r.replay.as_ref(), out.passed.as_deref()),
         unchecked_text(&out.unchecked).map_or(String::new(), |t| format!("; {t}")),
         if tools.is_empty() { "none recorded".to_string() } else { tools.join(", ") },
         short(&r.content_hash),
@@ -434,6 +495,8 @@ mod tests {
             scope_files: 1,
             recorded: None,
             jobs: None,
+            cases: None,
+            passed: None,
             unchecked: unchecked.iter().map(|n| n.to_string()).collect(),
         };
         assert!(text(&out(&["TypeOK", "Live"])).contains("outcome   no violation; not checked here: TypeOK, Live\n"));
@@ -441,16 +504,37 @@ mod tests {
     }
 
     #[test]
+    fn a_count_is_named_only_when_it_is_known() {
+        let (cases, own) = (|n| Count::Cases(Budget(n)), Cases::AtLeast(Budget::DEFAULT));
+        let asked = Cases::Exactly(Budget(40));
+        assert_eq!(passed_text(cases(3000), own), "no counterexample in 3000 cases");
+        assert_eq!(
+            passed_text(cases(40), asked),
+            "no counterexample in 40 cases (set with --budget; the test's own count was not used)"
+        );
+        assert_eq!(passed_text(cases(4), asked), "no counterexample in 4 cases (--budget asked for 40)");
+        for count in [own, asked] {
+            let text = passed_text(Count::Unread, count);
+            assert!(text.contains("could not read it") && !text.contains("in 40 cases"), "{text}");
+            let text = passed_text(Count::NoCases, count);
+            assert_eq!(text, "no counterexample; the test generates no cases that proob can count");
+        }
+        let args = |cases| replay_args(&Replay { seed: "7".into(), cases });
+        assert_eq!((args(Some(3000)), args(None)), ("--seed 7 --budget 3000".into(), "--seed 7".into()));
+    }
+
+    #[test]
     fn a_sampled_score_says_it_is_a_sample() {
         let sampled = OutcomeRecord::Scored { killed: 9, survived: 18, timeout: 2, unviable: 1, unsampled: Some(382) };
         assert!(
-            outcome_text(&sampled, None).starts_with("scored: killed 9 of 30 sampled (412 in scope); 18 survived"),
+            outcome_text(&sampled, None, None)
+                .starts_with("scored: killed 9 of 30 sampled (412 in scope); 18 survived"),
             "{}",
-            outcome_text(&sampled, None)
+            outcome_text(&sampled, None, None)
         );
         let all = OutcomeRecord::Scored { killed: 3, survived: 1, timeout: 0, unviable: 0, unsampled: None };
         assert_eq!(
-            outcome_text(&all, None),
+            outcome_text(&all, None, None),
             "scored: 3 killed, 1 survived, 0 timed out, 0 unviable (only the bound check ran)"
         );
     }

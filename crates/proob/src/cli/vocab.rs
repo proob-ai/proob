@@ -140,7 +140,8 @@ pub fn row_reason(v: &RowVerdict, kind: Option<Kind>) -> String {
 pub fn this_pr(record: Option<&RunResultRecord>) -> String {
     match record.map(|r| &r.outcome) {
         None => "not run".to_string(),
-        Some(OutcomeRecord::NoCounterexample { budget }) => format!("passed {budget} example{}", plural(*budget)),
+        Some(OutcomeRecord::NoCounterexample { budget: Some(n) }) => format!("passed {n} example{}", plural(*n)),
+        Some(OutcomeRecord::NoCounterexample { budget: None }) => "passed, no example count".to_string(),
         Some(OutcomeRecord::Counterexample { .. }) => "counterexample".to_string(),
         Some(OutcomeRecord::Verified { .. }) => "verified".to_string(),
         Some(OutcomeRecord::ProofFailed { .. }) => "proof failed".to_string(),

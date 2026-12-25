@@ -112,7 +112,8 @@ def score(trial):
     ratios = [x for x in (ratio(q["strength"]) for q in props) if x is not None]
     fails = [{"id": q["id"], "title": q["title"], "statement": q["statement"], "witness": q["result"]["input"],
               "seed": q["result"].get("seed"),
-              "replay": f"proob --shadow run check {q['id']} --json" + (f" --seed {q['result']['seed']}" if q["result"].get("seed") else "")}
+              "replay": f"proob --shadow run check {q['id']} --json" + (f" --seed {q['result']['seed']}" if q["result"].get("seed") else "")
+                        + (f" --budget {q['result']['cases']}" if q["result"].get("cases") else "")}
              for q in props if q["result"]["state"] == "fails"]
     out = {"target": meta["target"], "trial": os.path.basename(trial), "report": os.path.exists(p),
            "proposed": len(props), "bound": sum(q["result"]["state"] != "no_test" for q in props),

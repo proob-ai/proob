@@ -89,8 +89,8 @@ pub struct Config {
     pub witness: Witness,
     #[serde(default = "defaults::waiver_max_days")]
     pub waiver_max_days: u32,
-    /// Cases per property-based test in the scheduled evidence run (the large
-    /// budget); the gate and the push run use the adapter's default.
+    /// The fewest cases per property-based test in the scheduled evidence run;
+    /// the gate and the push run use the adapter's default minimum.
     #[serde(default = "defaults::scheduled_cases")]
     pub scheduled_cases: u32,
     /// Scope globs of changed source files that need no property (generated

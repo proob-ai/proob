@@ -77,7 +77,7 @@ pub mod tools;
 use crate::argv::Checked;
 use crate::mutation::{self, Limits};
 use crate::{
-    Adapter, AdapterError, Binding, Budget, Check, Language, Readiness, RegistryError, Score, Seed, WitnessPolicy,
+    Adapter, AdapterError, Binding, Cases, Check, Language, Readiness, RegistryError, Score, Seed, WitnessPolicy,
     slashed,
 };
 use proob_facts::config::Adapter as AdapterConfig;
@@ -261,8 +261,8 @@ impl Adapter for PythonAdapter {
         discover::bindings(self, repo)
     }
 
-    fn check(&self, repo: &Path, binding: &Binding, budget: Budget, seed: Seed) -> Result<Check, AdapterError> {
-        check::run(self, repo, binding, budget, seed)
+    fn check(&self, repo: &Path, binding: &Binding, cases: Cases, seed: Seed) -> Result<Check, AdapterError> {
+        check::run(self, repo, binding, cases, seed)
     }
 
     fn score(&self, repo: &Path, binding: &Binding, scope_files: &[PathBuf]) -> Result<Score, AdapterError> {

@@ -69,7 +69,7 @@ use crate::python::hypothesis::{PLUGIN_MODULE, PROFILE, PROFILE_OPTION, SEED_OPT
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
 use crate::rust::score::Outside;
-use crate::{AdapterError, Binding, Budget, Score, ScoreOutcome, Seed, ToolVersions, exit_text};
+use crate::{AdapterError, Binding, Score, ScoreOutcome, Seed, ToolVersions, exit_text};
 use proob_facts::error::ParseError;
 use proob_facts::parsers::mutmut::{MetaFile, MutmutCounts, counts, parse_meta};
 use proob_spawn::Output;
@@ -305,7 +305,7 @@ pub fn run(
     let copy = tmp.path().join(COPY_DIR);
     std::fs::create_dir_all(&copy).map_err(|e| AdapterError::Io { path: copy.clone(), message: e.to_string() })?;
     copy_tree(&root, &copy)?;
-    write_plugin(tmp.path(), Budget::DEFAULT)?;
+    write_plugin(tmp.path(), None)?;
     let table = mutmut_table(&r, &files, &source_paths(&root)?, &also_copy(&root), Seed::for_scoring(binding.id));
     let pyproject = copy.join(PYPROJECT);
     let text = match merged_pyproject(std::fs::read_to_string(&pyproject).ok().as_deref(), table) {

@@ -25,6 +25,7 @@ use crate::cli::pipeline::{CheckInputs, Inputs, property_at};
 use crate::cli::report::{Derived, Mode, Report, Row, RowVerdict};
 use crate::cli::workspace::{ConfigSource, LoadedProperty, Workspace, parse_config_text};
 use clap::{Args, Parser, Subcommand};
+use proob_adapters::{Budget, Cases};
 use proob_core::types::{Decl, PropertyId, ProposedWhy, Status};
 use proob_effects::gather::{GlobSet, glob_set};
 use proob_effects::git::{Git, Repo};
@@ -103,7 +104,7 @@ enum Command {
         what: run::What,
         /// The property's ULID.
         id: String,
-        /// Cases for the property-based test (check only; default: the adapter's, 256).
+        /// Cases for the property-based test (check only), whatever the test sets; default: the test's own count, and at least 256.
         #[arg(long)]
         budget: Option<u32>,
         /// RNG seed to replay (check only; default: fresh).
@@ -220,7 +221,8 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
         Command::Status { base, summary } => cmd_status(common, base.as_deref(), summary),
         Command::Check { base, head, results, pr } => cmd_check(common, &base, &head, results.as_deref(), pr),
         Command::Run { what, id, budget, seed, record } => {
-            cmd_run(common, what, &id, run::Options { budget, seed, record, json: common.json })
+            let cases = budget.map_or(Cases::AtLeast(Budget::DEFAULT), |n| Cases::Exactly(Budget(n)));
+            cmd_run(common, what, &id, run::Options { cases, seed, record, json: common.json })
         }
         Command::Init { kani, tla, project } => {
             cmd_init(common, init::Options { kani: kani.then_some(init::KaniSetup::default()), tla }, &project)
