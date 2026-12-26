@@ -36,6 +36,10 @@ version as a comment.
   for a second pytest configuration that only some pytest versions read, and for
   a `tox.ini` or `setup.cfg` with a comment behind the section header. **You must
   approve again** the Python properties whose tests use such a file.
+- For a Python project below the repository root, a pytest configuration above
+  the project, and each `conftest.py` from there down, now counts as part of the
+  check when pytest uses it. **You must approve again** the properties of such a
+  project if it has no pytest configuration of its own.
 - `proob validate` also reports malformed labels in text files that are not
   UTF-8. Before, it skipped those files.
 

@@ -7,7 +7,7 @@
 use crate::python::scan::{Bound, Token, scan};
 use crate::python::{PythonAdapter, check_ref};
 use crate::rust::discover::hash_of;
-use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
+use crate::{AdapterError, Binding, Location, TokenProblem, read_source, slashed};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
@@ -58,7 +58,7 @@ fn binding(
     token: Location,
 ) -> Result<Binding, AdapterError> {
     let mut files: Vec<PathBuf> =
-        binding_files(&adapter.root_in(repo), rel).iter().map(|f| adapter.repo_relative(f)).collect();
+        binding_files(repo, adapter.root(), &adapter.repo_relative(rel)).iter().map(|f| slashed(f)).collect();
     files.sort();
     files.dedup();
     let binding_hash = hash_of(repo, &files)?;
@@ -122,14 +122,15 @@ pub fn entries(dir: &Path) -> Result<Vec<PathBuf>, AdapterError> {
     Ok(paths)
 }
 
-/// The files that give the test in `test_file` (root-relative) its meaning,
-/// root-relative and unsorted: the file, its conftests, its pytest configs.
-pub fn binding_files(root: &Path, test_file: &Path) -> Vec<PathBuf> {
-    [test_file.to_path_buf()]
-        .into_iter()
-        .chain(conftests(root, test_file))
-        .chain(pytest_configs(root, test_file))
-        .collect()
+/// The files that give the test in `test_file` its meaning, all
+/// repo-relative and unsorted: the file, its conftests, its pytest configs.
+/// pytest looks for its configuration above the adapter `root` too, and takes
+/// the conftests from the configuration's directory down.
+pub fn binding_files(repo: &Path, root: &Path, test_file: &Path) -> Vec<PathBuf> {
+    let configs = pytest_configs(repo, test_file);
+    let highest = configs.last().and_then(|c| c.parent()).filter(|d| root.starts_with(d)).unwrap_or(root);
+    let conftests = conftests(repo, test_file).into_iter().filter(|c| c.starts_with(highest));
+    [test_file.to_path_buf()].into_iter().chain(conftests).chain(configs.iter().cloned()).collect()
 }
 
 /// The directories from the root down to the test file's, root-relative
