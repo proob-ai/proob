@@ -767,6 +767,55 @@ fn the_copy_holds_what_links_name_and_leaves_dead_ones_out() {
     assert!(!out.path().join("nowhere").is_symlink() && !out.path().join("newline").is_symlink());
 }
 
+const ONE_LAW: &str = "from hypothesis import given, strategies as st\nfrom calc import one\n\n# proob:01K8V5NQ4A0F3R7Y2M9D6P1XPA\n@given(st.integers())\ndef test_one(x):\n    assert one(x) == x + 1\n";
+
+/// A project of these files, its score's outcome for `scope`, with `PYTHONPATH` set to `path` in it.
+fn scored(files: &[(&str, &str)], root: &str, path: &str, max_mutants: u32, scope: &str) -> ScoreOutcome {
+    let repo = tempfile::tempdir().expect("tempdir");
+    for (name, text) in files {
+        let file = repo.path().join(name);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+        std::fs::write(file, text).expect("write");
+    }
+    let adapter = PythonAdapter::at(root)
+        .with_limits(Limits { max_mutants, jobs: Some(2) })
+        .with_tool_env(vec![("PYTHONPATH".into(), repo.path().join(path).into_os_string())]);
+    let bound = adapter.discover(repo.path()).expect("discovers").remove(0);
+    adapter.score(repo.path(), &bound, &paths(&[scope])).expect("score runs").outcome
+}
+
+#[test]
+fn a_sample_that_misses_the_code_the_test_runs_says_so_and_how_to_sample_more() {
+    let rest: String = (0..40).map(|n| format!("\n\ndef other_{n}(x):\n    return x - 1\n")).collect();
+    let calc = format!("def one(x):\n    return x + 1\n{rest}");
+    let files = [("calc.py", calc.as_str()), ("tests/test_one.py", ONE_LAW)];
+    let ScoreOutcome::Errored { reason } = scored(&files, ".", "", 3, "calc.py") else { panic!("not a number") };
+    for part in
+        ["not scored", "none of the 3 sampled mutants", "(3 of them", "the scope has 82 mutants", "`max_mutants`"]
+    {
+        assert!(reason.contains(part), "{part}: {reason}");
+    }
+    let all = scored(&files, ".", "", 100, "calc.py");
+    assert!(matches!(all, ScoreOutcome::Scored { killed: 1.., unsampled: 0, .. }), "what it advises works: {all:?}");
+}
+
+#[test]
+fn a_test_that_runs_no_mutated_code_names_every_cause_and_guesses_none() {
+    let (one, other) = ("def one(x):\n    return x + 1\n", "\n\ndef other(x):\n    return x - 1\n");
+    let decorated = format!("def same(f):\n    return f\n\n\n@same\n{one}{other}");
+    let decorated = [("calc.py", decorated.as_str()), ("tests/test_one.py", ONE_LAW)];
+    // The package's folder is on the path, as an editable install puts it there.
+    let deeper = [("lib/calc.py", one), ("lib/tests/test_one.py", ONE_LAW)];
+    for outcome in [scored(&decorated, ".", "", 30, "calc.py"), scored(&deeper, ".", "lib", 30, "lib/calc.py")] {
+        let ScoreOutcome::Errored { reason } = outcome else { panic!("not a number: {outcome:?}") };
+        for part in ["not scored", "cannot tell which", "does not run this code", "decorator", "`root`", "depends on"] {
+            assert!(reason.contains(part), "{part}: {reason}");
+        }
+    }
+    let moved = scored(&deeper, "lib", "lib", 30, "lib/calc.py");
+    assert!(matches!(moved, ScoreOutcome::Scored { killed: 1.., .. }), "what it advises works: {moved:?}");
+}
+
 /// Around five seconds: mutmut copies the fixture, maps the test to the
 /// functions it runs, then runs the twenty-odd mutants of merge.py.
 #[test]
