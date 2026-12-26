@@ -529,6 +529,20 @@ fn failing_property_yields_a_shrunk_counterexample_that_the_seed_reproduces() {
     assert_fixture_untouched();
 }
 
+/// The folder is there after any plain pytest run. Hypothesis warns when the project's
+/// `norecursedirs` does not skip it, and the project makes warnings errors.
+#[test]
+fn a_hypothesis_folder_does_not_stop_a_project_that_makes_warnings_errors() {
+    let copy = copy_fixture();
+    std::fs::create_dir(copy.path().join(".hypothesis")).expect("mkdir");
+    let config = "[pytest]\naddopts = -Werror\nnorecursedirs = build\n";
+    std::fs::write(copy.path().join("pytest.ini"), config).expect("write");
+    let out = adapter()
+        .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(5)), Seed(11))
+        .expect("check runs");
+    assert!(matches!(out.outcome, CheckOutcome::NoCounterexample { .. }), "{:?}", out.outcome);
+}
+
 #[test]
 fn a_seed_only_policy_withholds_the_witness() {
     let a = adapter().with_witness(proob_adapters::WitnessPolicy::SeedOnly);

@@ -40,6 +40,9 @@ version as a comment.
   the project, and each `conftest.py` from there down, now counts as part of the
   check when pytest uses it. **You must approve again** the properties of such a
   project if it has no pytest configuration of its own.
+- A `.hypothesis` folder, which any plain pytest run with a Hypothesis test
+  leaves behind, no longer stops `proob run check` in a project that treats
+  warnings as errors and sets `norecursedirs` itself.
 - `proob validate` also reports malformed labels in text files that are not
   UTF-8. Before, it skipped those files.
 
