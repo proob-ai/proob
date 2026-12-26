@@ -13,7 +13,8 @@
 //! with the headline, an `::error::` per blocking row naming the property
 //! file, outputs for later steps, and exit 1 exactly when an affected
 //! property is Broken or unverified (GitHub's facts were out of reach), or
-//! the head deletes a property, its check, or the config (0 for a bootstrap pull request). Evidence mode
+//! the head deletes a property, its check, or the config, or changes an
+//! approved property's plan together with its code (0 for a bootstrap pull request). Evidence mode
 //! repackages this run's records as evidence records carrying the run's
 //! provenance, writes them under `proob/.cache/evidence/` for the workflow to
 //! upload, renders the status of the default branch, and exits 0, noting any

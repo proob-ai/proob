@@ -83,14 +83,20 @@ fn property_words(verb: &str, paths: &[&String]) -> Option<String> {
     })
 }
 
-/// What the change takes away from the gate, each a reason it blocks.
-fn removed_words(r: &Report) -> impl Iterator<Item = String> {
+/// What blocks beside the policy: what the change takes away from the gate, and plans it edits with their code.
+fn beside_policy_words(r: &Report) -> impl Iterator<Item = String> {
     let (config, properties): (Vec<&String>, Vec<&String>) = r.deleted.iter().partition(|p| *p == CONFIG);
     let config = (!config.is_empty()).then(|| format!("deletes `{CONFIG}`"));
     let unbound: Vec<&String> = r.unbound.iter().collect();
-    [property_words("deletes", &properties), config, property_words("removes the check of", &unbound)]
-        .into_iter()
-        .flatten()
+    let together: Vec<&String> = r.plan_with_code.iter().map(|t| &t.property).collect();
+    [
+        property_words("deletes", &properties),
+        config,
+        property_words("removes the check of", &unbound),
+        property_words("changes both the plan and the code of", &together),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Why the gate cannot pass when properties the change affects have no verdict.
@@ -115,8 +121,8 @@ pub fn summary_line(r: &Report) -> String {
     if let Some(a) = amendments_words(&r.amendments) {
         let _ = write!(line, "; {a}");
     }
-    for removed in removed_words(r) {
-        let _ = write!(line, "; {removed}");
+    for reason in beside_policy_words(r) {
+        let _ = write!(line, "; {reason}");
     }
     if let Some(u) = unverified_words(r) {
         let _ = write!(line, "; {u}");
@@ -256,6 +262,22 @@ pub fn markdown(r: &Report) -> String {
         );
         for p in &r.unbound {
             let _ = writeln!(out, "- `{p}`");
+        }
+        out.push('\n');
+    }
+    if !r.plan_with_code.is_empty() {
+        let _ = writeln!(
+            out,
+            "**Plan and code changed together** (each blocks, also when somebody approved the new plan here). \
+             Move the plan change to its own pull request and merge it first. \
+             [What counts as the plan, and how to split](https://github.com/proob-ai/proob/blob/master/docs/guide.md#team-use)\n"
+        );
+        for t in &r.plan_with_code {
+            let files = |paths: &[String]| paths.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(out, "- `{}`: plan: {}; code: {}", t.property, files(&t.plan), files(&t.code));
+            if let Some(why) = &t.unread {
+                let _ = writeln!(out, "  proob could not compare the check, so it counts as changed: {why}");
+            }
         }
         out.push('\n');
     }

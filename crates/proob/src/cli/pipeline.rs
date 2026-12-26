@@ -637,6 +637,7 @@ fn blocked_report(
         uncovered: None,
         deleted: Vec::new(),
         unbound: Vec::new(),
+        plan_with_code: Vec::new(),
     })
 }
 
@@ -746,6 +747,7 @@ pub fn run(inp: &Inputs<'_>, chk: Option<&CheckInputs<'_>>) -> Result<Report, Cl
         uncovered: None,
         deleted: Vec::new(),
         unbound: Vec::new(),
+        plan_with_code: Vec::new(),
     })
 }
 
@@ -777,5 +779,6 @@ pub fn bootstrap(inp: &Inputs<'_>, base: &str, head: &str) -> Report {
         uncovered: None,
         deleted: Vec::new(),
         unbound: Vec::new(),
+        plan_with_code: Vec::new(),
     }
 }

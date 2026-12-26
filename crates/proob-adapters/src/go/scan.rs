@@ -104,6 +104,11 @@ pub(super) fn word(text: &str) -> String {
 /// kept so lines align, a line comment keeps its `//`, and a literal ends in
 /// its closing quote, so it still reads as an operand.
 pub(crate) fn mask(text: &str) -> String {
+    blanked(text, true)
+}
+
+/// `mask`, or with the strings and runes left as they are.
+pub(crate) fn blanked(text: &str, strings: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -120,9 +125,16 @@ pub(crate) fn mask(text: &str) -> String {
             rest = &rest[c.len_utf8()..];
             continue;
         };
+        if !strings && c != '/' {
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         out.push_str(keep);
         out.extend(rest[keep.len()..end].chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
         if keep.is_empty() && c != '/' {
+            // In place of its last character, so that columns align too.
+            out.pop();
             out.push(c);
         }
         rest = &rest[end..];

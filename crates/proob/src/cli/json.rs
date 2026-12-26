@@ -728,6 +728,9 @@ pub struct ReportJ<'a> {
     /// Property files whose check the base has and the head does not; each blocks. Absent when none.
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     unbound: &'a [String],
+    /// Approved properties whose plan and code the change edits together; each blocks. Absent when none.
+    #[serde(skip_serializing_if = "<[PlanWithCode]>::is_empty")]
+    plan_with_code: &'a [PlanWithCode],
     exit: u8,
 }
 
@@ -791,6 +794,7 @@ pub fn report_json(r: &Report, headline: String, exit: u8) -> ReportJ<'_> {
         uncovered: r.uncovered.as_deref(),
         deleted: &r.deleted,
         unbound: &r.unbound,
+        plan_with_code: &r.plan_with_code,
         exit,
     }
 }

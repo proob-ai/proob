@@ -235,7 +235,7 @@ fn check_blocks_only_an_affected_broken_property_and_base_config_governs() {
 
 #[test]
 fn check_passes_for_re_approve_unbound_after_grace_and_stale_evidence() {
-    let k = with_pr();
+    let k = with_code_pr();
     let out = run(k.check(None).arg("--json"));
     assert_eq!(out.code, 0, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
     let rows = rows_by_id(&out.json());
@@ -253,7 +253,7 @@ fn check_passes_for_re_approve_unbound_after_grace_and_stale_evidence() {
 
 #[test]
 fn a_positive_result_from_this_pr_never_holds() {
-    let k = with_pr();
+    let k = with_code_pr();
     // A is a test and could never hold; J is a proof that holds on main, so its
     // this-PR verification is the case that could wrongly reach Holds.
     let results = k.results(json!({ "result": "no_counterexample", "budget": 256 }));

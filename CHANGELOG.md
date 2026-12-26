@@ -19,6 +19,28 @@ version as a comment.
 
 ### Changed
 
+- **The gate blocks a pull request that changes an approved plan and its code
+  together.** Before, such a property read `Re-approve`, which only warns, so
+  code that did not fit the plan could come with a plan bent to fit it. The plan
+  is the property file, a setting in `proob/config.toml`, and the check: the
+  labelled test or proof and what it names itself. The code is what the `scope`
+  matches, before or after the change. An approval in the same pull request does
+  not lift the block. **This can newly block honest work**, also in open pull
+  requests:
+
+  | What you did in one pull request | What to do |
+  |---|---|
+  | Edited a rule, its check or a setting in `proob/config.toml`, and the code | Move the plan change to its own pull request, merge it, then update the branch. |
+  | Moved or renamed covered code, and the `scope` with it | Merge a `scope` with both paths first, then move the code. |
+  | Changed what the code must do, so that the new check fails on the old code | Merge a waiver with the new wording first, then the new check, then the code, then take the waiver out. |
+
+  Any other edit to a file the approval covers, such as another test beside the
+  check, reads `Re-approve` and does not block, as before. So does an edit to a
+  Verus proof, which proob cannot tell from its code; a note says so. A check
+  that could not be compared, for example because the base has a manifest that
+  does not parse, counts as changed and blocks. Rules that are new in
+  the pull request, or that nobody ever approved, are not blocked. There is no
+  setting to turn this off. See the [guide](docs/guide.md#team-use).
 - `/proob:declare` proposes what looks broken first. Up to two of its proposals
   are now rules the code already seems to break, each with the input and the
   result it gives. Before, such a rule could fall off the list when five others
