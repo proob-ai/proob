@@ -85,7 +85,7 @@ pub const MUTANTS_DIR: &str = "mutants";
 pub const PYPROJECT: &str = "pyproject.toml";
 pub const META_SUFFIX: &str = ".meta";
 /// Root-level files pytest may read that mutmut does not copy by itself.
-pub const ROOT_ALSO_COPY: [&str; 3] = ["pytest.ini", ".pytest.ini", "tox.ini"];
+pub const ROOT_ALSO_COPY: [&str; 5] = ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini"];
 /// mutmut 3.8.0's messages, on stdout, for the runs it stops with exit 1.
 pub const STOP_NO_COVERAGE: &str = "could not find any test case for any mutant";
 pub const STATS_FAILED: &str = "failed to collect stats";

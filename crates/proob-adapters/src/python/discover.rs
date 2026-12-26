@@ -3,11 +3,11 @@
 //! `target/`, and virtual environments, recognised by their `pyvenv.cfg`),
 //! and each bound test's binding set is computed by the rule in the module
 //! doc: the test file, the `conftest.py` files on its directory path, and
-//! the pytest configuration file that applies to it.
+//! the pytest configuration files that can apply to it.
 use crate::python::scan::{Bound, Token, scan};
 use crate::python::{PythonAdapter, check_ref};
 use crate::rust::discover::hash_of;
-use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
+use crate::{AdapterError, Binding, Location, TokenProblem, read_source, slashed};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,8 @@ pub const SKIPPED_DIRS: [&str; 4] = ["__pycache__", "mutants", "node_modules", "
 pub const VENV_MARKER: &str = "pyvenv.cfg";
 pub const CONFTEST: &str = "conftest.py";
 /// pytest's configuration files, in its order of precedence within one directory.
-pub const CONFIG_FILES: [&str; 5] = ["pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+pub const CONFIG_FILES: [&str; 7] =
+    ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
 
 /// pytest's default `python_files`: `test_*.py` and `*_test.py`.
 pub fn is_test_file(name: &str) -> bool {
@@ -57,7 +58,7 @@ fn binding(
     token: Location,
 ) -> Result<Binding, AdapterError> {
     let mut files: Vec<PathBuf> =
-        binding_files(&adapter.root_in(repo), rel).iter().map(|f| adapter.repo_relative(f)).collect();
+        binding_files(repo, adapter.root(), &adapter.repo_relative(rel)).iter().map(|f| slashed(f)).collect();
     files.sort();
     files.dedup();
     let binding_hash = hash_of(repo, &files)?;
@@ -121,14 +122,15 @@ pub fn entries(dir: &Path) -> Result<Vec<PathBuf>, AdapterError> {
     Ok(paths)
 }
 
-/// The files that give the test in `test_file` (root-relative) its meaning,
-/// root-relative and unsorted: the file, its conftests, its pytest config.
-pub fn binding_files(root: &Path, test_file: &Path) -> Vec<PathBuf> {
-    [test_file.to_path_buf()]
-        .into_iter()
-        .chain(conftests(root, test_file))
-        .chain(pytest_config(root, test_file))
-        .collect()
+/// The files that give the test in `test_file` its meaning, all
+/// repo-relative and unsorted: the file, its conftests, its pytest configs.
+/// pytest looks for its configuration above the adapter `root` too, and takes
+/// the conftests from the configuration's directory down.
+pub fn binding_files(repo: &Path, root: &Path, test_file: &Path) -> Vec<PathBuf> {
+    let configs = pytest_configs(repo, test_file);
+    let highest = configs.last().and_then(|c| c.parent()).filter(|d| root.starts_with(d)).unwrap_or(root);
+    let conftests = conftests(repo, test_file).into_iter().filter(|c| c.starts_with(highest));
+    [test_file.to_path_buf()].into_iter().chain(conftests).chain(configs.iter().cloned()).collect()
 }
 
 /// The directories from the root down to the test file's, root-relative
@@ -148,42 +150,65 @@ pub fn conftests(root: &Path, test_file: &Path) -> Vec<PathBuf> {
     lineage(test_file).into_iter().map(|d| d.join(CONFTEST)).filter(|c| root.join(c).is_file()).collect()
 }
 
-/// The configuration file pytest reads for the test: from its directory
-/// upward, the first directory holding one, by pytest's precedence there.
-pub fn pytest_config(root: &Path, test_file: &Path) -> Option<PathBuf> {
-    lineage(test_file).into_iter().rev().find_map(|d| config_in(&root.join(&d)).map(|name| d.join(name)))
+/// Which pytest versions take their configuration from a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadBy {
+    None,
+    Some,
+    Every,
 }
 
-/// The pytest configuration file in one directory, if any.
-pub fn config_in(dir: &Path) -> Option<&'static str> {
-    CONFIG_FILES.into_iter().find(|name| {
-        let path = dir.join(name);
-        match *name {
-            "pyproject.toml" => configures(&path, has_pytest_table),
-            "tox.ini" => configures(&path, |t| has_section(t, "[pytest]")),
-            "setup.cfg" => configures(&path, |t| has_section(t, "[tool:pytest]")),
-            _ => path.is_file(),
+/// The files pytest may take the test's configuration from, nearest directory
+/// first and in its order of precedence. pytest reads the first it knows, and
+/// that depends on its version, which discovery does not run pytest to learn:
+/// so this is every candidate up to the first one that every version reads.
+pub fn pytest_configs(root: &Path, test_file: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for path in lineage(test_file).iter().rev().flat_map(|d| CONFIG_FILES.map(|name| d.join(name))) {
+        let read = read_by(&root.join(&path));
+        if read != ReadBy::None {
+            found.push(path);
         }
-    })
+        if read == ReadBy::Every {
+            break;
+        }
+    }
+    found
 }
 
-/// `[tool.pytest]` or `[tool.pytest.ini_options]`: the table that makes
-/// pytest read a `pyproject.toml`.
-fn has_pytest_table(text: &str) -> bool {
-    match text.parse::<toml::Table>() {
-        Ok(t) => t.get("tool").and_then(|tool| tool.get("pytest")).is_some(),
-        Err(_) => text.lines().any(|l| l.trim_start().starts_with("[tool.pytest")),
+/// Run against pytest 6.2, 7.4, 8.4, 9.0 and 9.1: 9.0 added the `pytest.toml`
+/// names and `[tool.pytest]`; 6.2 does not know `.pytest.ini`.
+fn read_by(path: &Path) -> ReadBy {
+    if !path.is_file() {
+        return ReadBy::None;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let section = |text: &str, header| if has_section(text, header) { ReadBy::Every } else { ReadBy::None };
+    match (name, read_source(path)) {
+        ("pytest.ini", _) => ReadBy::Every,
+        ("pyproject.toml", Ok(text)) => pyproject_read_by(&text),
+        ("tox.ini", Ok(text)) => section(&text, "[pytest]"),
+        ("setup.cfg", Ok(text)) => section(&text, "[tool:pytest]"),
+        // Also a file that cannot be read: hashing the binding set reports it.
+        _ => ReadBy::Some,
     }
 }
 
-/// Whether the file is there and `says` so. One that cannot be read counts, so
-/// that hashing the binding set reports it.
-fn configures(path: &Path, says: impl Fn(&str) -> bool) -> bool {
-    path.is_file() && read_source(path).map_or(true, |text| says(&text))
+fn pyproject_read_by(text: &str) -> ReadBy {
+    match text.parse::<toml::Table>() {
+        Ok(t) => match t.get("tool").and_then(|tool| tool.get("pytest")) {
+            Some(pytest) if pytest.get("ini_options").is_some() => ReadBy::Every,
+            Some(_) => ReadBy::Some,
+            None => ReadBy::None,
+        },
+        Err(_) if text.contains("pytest") => ReadBy::Some,
+        Err(_) => ReadBy::None,
+    }
 }
 
+/// A section header as pytest reads it: at the start of a line, a comment may follow.
 fn has_section(text: &str, header: &str) -> bool {
-    text.lines().any(|l| l.trim() == header)
+    text.lines().any(|l| l.split(['#', ';']).next().is_some_and(|l| l.trim_end() == header))
 }
 
 #[cfg(test)]
@@ -200,42 +225,45 @@ mod tests {
     }
 
     #[test]
-    fn pyproject_counts_only_with_a_pytest_table() {
-        assert!(has_pytest_table("[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n"));
-        assert!(has_pytest_table("[tool.pytest]\n"));
-        assert!(!has_pytest_table("[project]\nname = \"x\"\n"));
-        assert!(
-            has_pytest_table("[tool.pytest.ini_options\nbroken = [\n"),
-            "an unparsable file with the table still counts"
-        );
+    fn a_pyproject_counts_by_its_pytest_table() {
+        assert_eq!(pyproject_read_by("[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n"), ReadBy::Every);
+        assert_eq!(pyproject_read_by("[tool.pytest]\naddopts = [\"-ra\"]\n"), ReadBy::Some);
+        assert_eq!(pyproject_read_by("[project]\nname = \"x\"\n"), ReadBy::None);
+        assert_eq!(pyproject_read_by("[tool.pytest.ini_options\nbroken = [\n"), ReadBy::Some, "not TOML, still counts");
     }
 
     #[test]
-    fn config_precedence_within_a_directory_and_upward() {
+    fn a_section_header_is_read_as_pytest_reads_it() {
+        assert!(has_section("[tox]\n[pytest]  # ours\n", "[pytest]"));
+        assert!(!has_section("[tox]\ndeps =\n  [pytest]\n", "[pytest]"), "indented, it continues a value");
+    }
+
+    #[test]
+    fn config_candidates_within_a_directory_and_upward() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         std::fs::create_dir_all(root.join("tests/unit")).expect("mkdir");
-        std::fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n").expect("write");
-        std::fs::write(root.join("tests/unit/test_x.py"), "").expect("write");
-        assert_eq!(pytest_config(root, Path::new("tests/unit/test_x.py")), Some(PathBuf::from("pyproject.toml")));
-        std::fs::write(root.join("tests/tox.ini"), "[tox]\n").expect("write");
-        assert_eq!(
-            pytest_config(root, Path::new("tests/unit/test_x.py")),
-            Some(PathBuf::from("pyproject.toml")),
-            "a tox.ini without [pytest] is not pytest's"
-        );
-        std::fs::write(root.join("tests/tox.ini"), "[pytest]\n").expect("write");
-        assert_eq!(
-            pytest_config(root, Path::new("tests/unit/test_x.py")),
-            Some(PathBuf::from("tests/tox.ini")),
-            "the nearest directory wins"
-        );
-        std::fs::write(root.join("tests/pytest.ini"), "").expect("write");
-        assert_eq!(
-            pytest_config(root, Path::new("tests/unit/test_x.py")),
-            Some(PathBuf::from("tests/pytest.ini")),
-            "pytest.ini wins even when empty"
-        );
+        let with = |file: &str, text: &str| {
+            std::fs::write(root.join(file), text).expect("write");
+            let found = pytest_configs(root, Path::new("tests/unit/test_x.py"));
+            found.iter().map(|p| p.display().to_string().replace('\\', "/")).collect::<Vec<_>>()
+        };
+        assert_eq!(with("setup.cfg", "[tool:pytest]\n"), ["setup.cfg"]);
+        assert_eq!(with("pyproject.toml", "[tool.pytest]\n"), ["pyproject.toml", "setup.cfg"], "8 reads setup.cfg");
+        assert_eq!(with("pyproject.toml", "[tool.pytest.ini_options]\n"), ["pyproject.toml"]);
+        assert_eq!(with(".pytest.ini", ""), [".pytest.ini", "pyproject.toml"], "6 reads pyproject.toml");
+        assert_eq!(with("pytest.ini", ""), ["pytest.ini"], "even when empty");
+        assert_eq!(with("tests/tox.ini", "[tox]\n"), ["pytest.ini"], "no [pytest] section");
+        assert_eq!(with("tests/tox.ini", "[pytest]\n"), ["tests/tox.ini"], "the nearest directory wins");
+        assert_eq!(with("tests/.pytest.toml", ""), ["tests/.pytest.toml", "tests/tox.ini"], "8 reads tox.ini");
+        assert_eq!(with("tests/pytest.toml", "")[..2], ["tests/pytest.toml", "tests/.pytest.toml"]);
+    }
+
+    #[test]
+    fn conftests_and_skipped_directories() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tests/unit")).expect("mkdir");
         std::fs::write(root.join("conftest.py"), "").expect("write");
         std::fs::write(root.join("tests/unit/conftest.py"), "").expect("write");
         assert_eq!(

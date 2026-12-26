@@ -29,20 +29,24 @@
 //!
 //! The test file; every `conftest.py` on the directory path from the adapter
 //! root down to the test file's directory (pytest imports each of them for
-//! that test); and the configuration file pytest reads for it: walking from
-//! the test file's directory up to the adapter root, the first directory
-//! holding one of `pytest.ini`, `.pytest.ini`, `pyproject.toml` (when it has
-//! a `[tool.pytest…]` table), `tox.ini` (with a `[pytest]` section), or
-//! `setup.cfg` (with `[tool:pytest]`), in pytest's own order within a
-//! directory. Repo-relative, sorted, deduplicated, hashed as
-//! `proob-binding-v1` over each member's normalised content. Python imports
-//! are deliberately not followed: a helper module a test imports is not a
-//! member unless it is a `conftest.py`, which is where shared strategies
-//! belong (the fixture's `tests/conftest.py` registers them with
-//! `st.register_type_strategy`). Dependency pins (`requirements*.txt`, lock
-//! files) are not members, as `Cargo.lock` is not for Rust. The settings
-//! profile plugin proob writes for a run is proob's, versioned by the proob
-//! binary, and is not a member either.
+//! that test); and the files pytest may take its configuration from. pytest
+//! walks from the test file's directory upward and reads the first of
+//! `pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`,
+//! `pyproject.toml` (with a `[tool.pytest…]` table), `tox.ini` (with
+//! `[pytest]`), and `setup.cfg` (with `[tool:pytest]`), but versions before 9
+//! pass over the first two and a `[tool.pytest]` without `ini_options`. So
+//! the set holds each of them up to the first that every version reads, as
+//! far up as the repository root. When that is above the adapter root, so
+//! are the first conftests pytest imports, and they are members.
+//! Repo-relative, sorted, deduplicated, hashed as `proob-binding-v1` over
+//! each member's normalised content. Python imports are deliberately not
+//! followed: a helper module a test imports is not a member unless it is a
+//! `conftest.py`, which is where shared strategies belong (the fixture's
+//! `tests/conftest.py` registers them with `st.register_type_strategy`).
+//! Dependency pins (`requirements*.txt`, lock files) are not members, as
+//! `Cargo.lock` is not for Rust. The settings profile plugin proob writes
+//! for a run is proob's, versioned by the proob binary, and is not a member
+//! either.
 //!
 //! # Running
 //!
