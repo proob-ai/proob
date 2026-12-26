@@ -8,6 +8,15 @@ version as a comment.
 
 ## Unreleased
 
+### Added
+
+- `proob run check <file>.trace.toml --journals <dir>` checks recorded runs of
+  your system against a TLA+ spec. It says whether the design allows the
+  recorded events in their order, and if not, names the first one that does not
+  fit and what the design allowed there. It reads JSON lines, and every check
+  names a known-bad recording it must reject. The result is local, not evidence.
+  See `examples/queue-trace`.
+
 ### Changed
 
 - `/proob:declare` proposes what looks broken first. Up to two of its proposals
@@ -19,6 +28,8 @@ version as a comment.
 
 ### Fixed
 
+- A TLA+ `.cfg` whose constants contain a quoted keyword, such as
+  `Words = {"NEXT"}`, is read correctly. Before, proob cut the string in two.
 - One source file that is not UTF-8 no longer stops proob for the whole
   repository. `proob validate` and `proob run check` ended with "stream did not
   contain valid UTF-8" when, say, a single test file declared

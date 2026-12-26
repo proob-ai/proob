@@ -655,6 +655,63 @@ fn run_check_on_a_holding_model_records_no_violation() {
     assert_eq!(record["outcome"]["result"], "no_violation", "{record}");
 }
 
+/// A repository without `proob/` that holds `examples/queue-trace`, and the example itself.
+fn trace_example() -> (TempRepo, PathBuf) {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/queue-trace");
+    let repo = TempRepo::new();
+    copy_tree(&example, repo.root());
+    (repo, example)
+}
+
+/// The example people run, through the CLI: exit 0, 1 and 2, as text and as JSON.
+#[test]
+fn real_tlc_run_check_reads_recorded_runs_against_the_example_spec() {
+    let Some(jar) = std::env::var_os("PROOB_TLA2TOOLS") else {
+        eprintln!("skipped: PROOB_TLA2TOOLS is not set");
+        return;
+    };
+    let (repo, example) = trace_example();
+    let check = |args: &[&str], which: &str| {
+        let mut cmd = repo.proob();
+        cmd.args(["run", "check", "Queue.trace.toml"]).args(args);
+        cmd.env("PATH", std::env::var_os("PATH").expect("PATH")).env("PROOB_TLA2TOOLS", &jar);
+        run(cmd.env("PROOB_JOURNALS", example.join(which)))
+    };
+    let good = check(&[], "recordings-good");
+    assert_eq!(good.code, 0, "{}", good.stderr);
+    assert!(good.stdout.contains("\nfollows    monday.jsonl: the design allows all 7 events"), "{}", good.stdout);
+    let bad = check(&[], "recordings-bad");
+    assert_eq!(bad.code, 1, "{}", bad.stderr);
+    // The README shows this report; only the tools line differs by machine.
+    let report = bad.stdout.split("tools ").next().expect("report");
+    let readme = std::fs::read_to_string(example.join("README.md")).expect("README");
+    assert!(readme.contains(report), "{report}");
+    let json = check(&["--json"], "recordings-bad").json();
+    assert_eq!(json["known_bad"]["rejected_at"], 3, "{json}");
+    assert_eq!(json["journals"][0]["result"], "diverged", "{json}");
+    assert_eq!(json["journals"][0]["divergence"]["event"], 4, "{json}");
+}
+
+#[test]
+fn run_check_on_a_trace_file_errors_by_name_and_takes_no_other_flag() {
+    let (repo, _) = trace_example();
+    let refused = |args: &[&str], want: &str| {
+        let out = run(repo.proob().arg("run").args(args));
+        assert_eq!(out.code, 2, "{args:?}: {}", out.stdout);
+        assert!(out.stderr.contains(want), "{args:?}: {}", out.stderr);
+    };
+    refused(&["check", "Queue.trace.toml"], "errored: no journal directory: pass --journals <dir>");
+    refused(
+        &["check", "Queue.trace.toml", "--journals", "/no/such"],
+        "errored: the journal directory /no/such does not",
+    );
+    refused(&["check", "gone.trace.toml", "--journals", "."], "errored: gone.trace.toml: cannot be read");
+    refused(&["check", "../Queue.trace.toml", "--journals", "."], "../Queue.trace.toml: not a root-relative path");
+    refused(&["score", "Queue.trace.toml"], "takes only `run check` and --journals");
+    refused(&["check", "Queue.trace.toml", "--seed", "1"], "takes only `run check` and --journals");
+    refused(&["check", TA, "--journals", "."], "--journals goes with a `.trace.toml` file");
+}
+
 // ---------------------------------------------------------------------------
 // Two copies of one repository, and a build directory the user shares
 // ---------------------------------------------------------------------------
