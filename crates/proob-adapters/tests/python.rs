@@ -236,6 +236,21 @@ fn a_label_that_a_shift_jis_backslash_would_hide_is_an_error_and_one_on_line_1_a
 }
 
 #[test]
+fn a_changed_pytest_toml_changes_the_hash_and_the_file_an_older_pytest_reads_still_counts() {
+    for name in ["pytest.toml", ".pytest.toml"] {
+        let copy = copy_fixture();
+        let with = |text: &str| {
+            std::fs::write(copy.path().join(name), text).expect("write");
+            binding(copy.path(), A)
+        };
+        let before = with("[pytest]\n");
+        assert_ne!(with("[pytest]\naddopts = [\"-k\", \"nothing\"]\n").binding_hash, before.binding_hash, "{name}");
+        assert!(before.files.contains(&PathBuf::from("pyproject.toml")), "{:?}", before.files);
+        assert_eq!(score::also_copy(copy.path()), [name], "mutmut's copy has it too");
+    }
+}
+
+#[test]
 fn a_pytest_configuration_in_another_encoding_is_in_the_binding_set() {
     let copy = copy_fixture();
     std::fs::write(copy.path().join("tests/tox.ini"), b"# caf\xe9\n[pytest]\n").expect("write");

@@ -30,6 +30,12 @@ version as a comment.
   found. Before, it was ignored without a message.
 - A `tox.ini`, `setup.cfg` or `pyproject.toml` with pytest settings that is not
   UTF-8 now counts as part of the check, so a change to it is noticed.
+- A change to `pytest.toml` or `.pytest.toml` (pytest 9) now changes the binding
+  hash, and `proob run score` uses those files. Before, a new `addopts` there
+  could change what a check runs while its approval stayed valid. The same goes
+  for a second pytest configuration that only some pytest versions read, and for
+  a `tox.ini` or `setup.cfg` with a comment behind the section header. **You must
+  approve again** the Python properties whose tests use such a file.
 - `proob validate` also reports malformed labels in text files that are not
   UTF-8. Before, it skipped those files.
 

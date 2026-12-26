@@ -29,12 +29,14 @@
 //!
 //! The test file; every `conftest.py` on the directory path from the adapter
 //! root down to the test file's directory (pytest imports each of them for
-//! that test); and the configuration file pytest reads for it: walking from
-//! the test file's directory up to the adapter root, the first directory
-//! holding one of `pytest.ini`, `.pytest.ini`, `pyproject.toml` (when it has
-//! a `[tool.pytest…]` table), `tox.ini` (with a `[pytest]` section), or
-//! `setup.cfg` (with `[tool:pytest]`), in pytest's own order within a
-//! directory. Repo-relative, sorted, deduplicated, hashed as
+//! that test); and the files pytest may take its configuration from. pytest
+//! walks from the test file's directory upward and reads the first of
+//! `pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`,
+//! `pyproject.toml` (with a `[tool.pytest…]` table), `tox.ini` (with
+//! `[pytest]`), and `setup.cfg` (with `[tool:pytest]`), but versions before 9
+//! pass over the first two and a `[tool.pytest]` without `ini_options`. So
+//! the set holds each of them up to the first that every version reads, as
+//! far up as the adapter root. Repo-relative, sorted, deduplicated, hashed as
 //! `proob-binding-v1` over each member's normalised content. Python imports
 //! are deliberately not followed: a helper module a test imports is not a
 //! member unless it is a `conftest.py`, which is where shared strategies
