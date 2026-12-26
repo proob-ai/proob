@@ -7,6 +7,7 @@
 //! against the `proob:<ULID>` grammar.
 use crate::cli::adapters::registry;
 use crate::cli::error::CliError;
+use crate::cli::shadow::report::{Outcome, rows};
 use crate::cli::workspace::{Workspace, parse_config_text};
 use proob_adapters::{AdapterError, Availability, availability};
 use proob_core::types::{Kind, Secs};
@@ -72,6 +73,12 @@ pub fn run(ws: &Workspace, repo: &dyn Repo) -> Result<Findings, CliError> {
         .map(|(id, d)| Unchecked { id: ulid::encode(id), title: d.title })
         .collect();
     Ok(Findings { problems, unchecked })
+}
+
+/// How many labelled checks have no recorded local run of the files as they are
+/// now. Only a hint, so a tree it cannot be worked out for counts none.
+pub fn not_run(ws: &Workspace) -> usize {
+    rows(&ws.root).map_or(0, |rows| rows.iter().filter(|r| r.outcome == Outcome::NotRun).count())
 }
 
 fn check_config(ws: &Workspace, problems: &mut Vec<Problem>) -> Result<Config, CliError> {

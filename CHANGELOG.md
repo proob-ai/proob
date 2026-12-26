@@ -25,9 +25,23 @@ version as a comment.
   ranked higher, without being mentioned. Expect more failing checks on the
   first day; when a document, an example or a test shows the behaviour, the
   proposal names the place, so you can reject it if it is intended.
+- `proob validate` says how many labelled checks have no recorded run on this
+  machine as they are now, and prints the command that runs and records them.
+  Before, it said only "ok" once every property had a label, although a label
+  alone checks nothing. This is a hint: the exit code and `--json` stay as they
+  were.
+- `/proob:declare` names `/proob:falsify` as the next step, and
+  `/proob:falsify` says that it also takes properties nobody has approved yet.
+  It always did. A check approves nothing: a proposal stays `Proposed`.
 
 ### Fixed
 
+- `/proob:sense` saves its picture again. It ran in Claude Code's read-only
+  Explore agent, which may not create files, so it printed the picture and left
+  the saving to you. It now runs in an agent that can write that one file; the
+  tools that edit files or start other agents stay blocked, and it tells you if
+  anything else in the working tree changed meanwhile. Its answer also says
+  where the plugin's `proob` is, because a plain `proob` is usually not on PATH.
 - A TLA+ `.cfg` whose constants contain a quoted keyword, such as
   `Words = {"NEXT"}`, is read correctly. Before, proob cut the string in two.
 - One source file that is not UTF-8 no longer stops proob for the whole

@@ -418,6 +418,57 @@ mod tests {
         assert_eq!(argv(&steps[0]), "/home/me/.local/bin/claude plugin validate --strict .");
     }
 
+    /// A skill's frontmatter value for `key`, or "" when the key is absent.
+    fn front<'a>(skill: &'a str, key: &str) -> &'a str {
+        let head = skill.split("\n---\n").next().unwrap_or_default();
+        head.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).unwrap_or_default().trim()
+    }
+
+    /// `claude plugin validate` accepts a skill that tells a read-only agent to write.
+    /// Explore and Plan may not create files, not even through Bash.
+    #[test]
+    fn a_forked_skill_that_writes_a_file_runs_in_an_agent_that_can() {
+        let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let texts: Vec<(String, String)> = std::fs::read_dir(skills)
+            .expect("skills/")
+            .map(|entry| entry.expect("entry").path().join("SKILL.md"))
+            .map(|path| (path.display().to_string(), std::fs::read_to_string(&path).expect("SKILL.md")))
+            .collect();
+        // An instruction to write starts a sentence: "Write the picture".
+        let writers: Vec<_> =
+            texts.iter().filter(|(_, t)| front(t, "context") == "fork" && t.contains("Write ")).collect();
+        assert!(writers.iter().any(|(path, _)| path.contains("sense")), "sense is a forked skill that writes");
+        for (path, text) in writers {
+            let agent = front(text, "agent");
+            assert!(
+                matches!(agent, "" | "general-purpose"),
+                "{path} says it writes a file, but its agent `{agent}` is not known to be able to"
+            );
+        }
+    }
+
+    #[test]
+    fn sense_blocks_the_other_ways_to_write_and_says_where_proob_is() {
+        let sense = include_str!("../../skills/sense/SKILL.md");
+        let blocked: Vec<&str> = front(sense, "disallowed-tools").split_whitespace().collect();
+        assert_eq!(blocked, ["Edit", "Write", "NotebookEdit", "Agent"]);
+        assert_eq!(sense.matches("fingerprint").count(), 2, "taken before the reading and again after the write");
+        let summary = sense.split("6. Return a summary").nth(1).expect("step 6");
+        assert!(summary.contains("${CLAUDE_PLUGIN_ROOT}/scripts/proob"), "the answer names the plugin's proob");
+    }
+
+    #[test]
+    fn declare_leads_to_falsify_and_falsify_takes_a_proposal() {
+        let declare = include_str!("../../skills/declare/SKILL.md");
+        let report = declare.split("## 7. Report").nth(1).expect("step 7").replace('\n', " ");
+        for said in ["The next step is `/proob:falsify`", "`proob run check`", "A label alone checks nothing"] {
+            assert!(report.contains(said), "declare's report says: {said}");
+        }
+        let falsify = front(include_str!("../../skills/falsify/SKILL.md"), "description");
+        assert!(falsify.contains("approved or still only proposed"), "{falsify}");
+        assert!(falsify.contains("a proposal stays Proposed whatever the result"), "{falsify}");
+    }
+
     #[test]
     fn ci_runs_the_jobs_of_ci_yml_in_order() {
         let names: Vec<&str> = CI_ORDER.iter().map(Task::name).collect();

@@ -1,6 +1,6 @@
 ---
 name: falsify
-description: Bind an approved property to one property-based test (proptest for Rust, Hypothesis for Python, rapid for Go) in the team's own test layout, or a kind = "proof" Rust property to one Kani harness with its bounds traced to the statement, or a kind = "model" property to an invariant of a TLA+ spec of the design the code implements, run it through proob, and open a PR whose merge approves the check. When Kani cannot take a property for a reason it names, land on a test and show the reviewer why. Use when a property reads "Not checked (no check bound)", when the user asks to write, bind, or falsify a property test, or after /proob:declare has merged.
+description: Bind a property, approved or still only proposed, to one property-based test (proptest for Rust, Hypothesis for Python, rapid for Go) in the team's own test layout, or a kind = "proof" Rust property to one Kani harness with its bounds traced to the statement, or a kind = "model" property to an invariant of a TLA+ spec of the design the code implements, run it through proob, and open a PR whose merge approves the check. When Kani cannot take a property for a reason it names, land on a test and show the reviewer why. Use when a property reads "Not checked (no check bound)", when the user asks to write, bind, or falsify a property test, or as the step after /proob:declare, before or after its pull request merges. A check never approves a property: a proposal stays Proposed whatever the result.
 argument-hint: "[id ...|all]"
 allowed-tools: Read Grep Glob
 ---
