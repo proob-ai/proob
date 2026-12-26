@@ -25,6 +25,14 @@ version as a comment.
   ranked higher, without being mentioned. Expect more failing checks on the
   first day; when a document, an example or a test shows the behaviour, the
   proposal names the place, so you can reject it if it is intended.
+- `proob validate` says how many labelled checks have no recorded run on this
+  machine as they are now, and prints the command that runs and records them.
+  Before, it said only "ok" once every property had a label, although a label
+  alone checks nothing. This is a hint: the exit code and `--json` stay as they
+  were.
+- `/proob:declare` names `/proob:falsify` as the next step, and
+  `/proob:falsify` says that it also takes properties nobody has approved yet.
+  It always did. A check approves nothing: a proposal stays `Proposed`.
 
 ### Fixed
 

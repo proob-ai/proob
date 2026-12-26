@@ -426,10 +426,18 @@ fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
         );
         if !unchecked.is_empty() {
             println!(
-                "without a check: {}. Write the label in a comment on the line directly above the test, proof or model that checks it:",
-                unchecked.len()
+                "without a check: {}. Write the label in a comment on the line directly above the test, proof or model that checks it, then run it with `{} run check <id> --record`:",
+                unchecked.len(),
+                called_as(common)
             );
             unchecked.iter().for_each(|u| println!("  proob:{}  {}", u.id, u.title));
+        }
+        let not_run = validate::not_run(&ws);
+        if not_run > 0 {
+            println!(
+                "labelled, but no recorded run here of the check as it is now: {not_run}. A label alone checks nothing; run and record with:\n  {} run check --all --record",
+                called_as(common)
+            );
         }
     } else {
         for p in &problems {

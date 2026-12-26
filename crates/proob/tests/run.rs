@@ -89,6 +89,38 @@ fn status_shows_bound_and_unbound_from_real_discovery() {
     assert_eq!(hash["scope_files"], serde_json::json!(["src/ordering.rs"]));
 }
 
+/// A label alone checks nothing, and `validate` says so until the check ran as it is now.
+#[test]
+fn validate_counts_the_labelled_checks_without_a_recorded_run() {
+    let r = RustRepo::new();
+    let validate = || {
+        let out = run(r.proob().arg("validate"));
+        assert_eq!(out.code, 0, "a hint, not an error: {}{}", out.stdout, out.stderr);
+        out.stdout
+    };
+    let json = || run(r.proob().args(["validate", "--json"])).stdout;
+    let (first, before) = (validate(), json());
+    assert!(
+        first.contains(
+            "\nlabelled, but no recorded run here of the check as it is now: 3. A label alone checks nothing"
+        ),
+        "{first}"
+    );
+    assert!(first.ends_with(" run check --all --record\n"), "{first}");
+
+    // B fails: a check that ran and found something has run.
+    let out = run(r.proob().args(["run", "check", "--all", "--record"]));
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(!validate().contains("no recorded run here"), "{}", validate());
+    assert_eq!(json(), before, "--json does not change with the runs");
+
+    let test = r.repo.read("tests/props.rs");
+    r.repo.write("tests/props.rs", &format!("{test}\n// edited\n"));
+    let after = validate();
+    // A and B are in this file, D is in another.
+    assert!(after.contains("as it is now: 2."), "a run of an older test does not count: {after}");
+}
+
 #[test]
 fn validate_rejects_a_versioned_token_and_a_token_without_a_property() {
     let r = RustRepo::new();
@@ -97,7 +129,8 @@ fn validate_rejects_a_versioned_token_and_a_token_without_a_property() {
     let (ok, named) = out.stdout.split_once('\n').expect("two parts");
     assert_eq!(ok, "proob validate: ok (4 property files)");
     assert!(named.starts_with("without a check: 1. Write the label"), "{named}");
-    assert!(named.ends_with(&format!(":\n  proob:{C}  Counting evens never exceeds the length\n")), "{named}");
+    assert!(named.contains(" run check <id> --record`:\n"), "{named}");
+    assert!(named.contains(&format!(":\n  proob:{C}  Counting evens never exceeds the length\n")), "{named}");
     let json = run(r.proob().args(["validate", "--json"])).json();
     assert_eq!(json["without_check"].as_array().map(Vec::len), Some(1), "{json}");
     r.repo.write(

@@ -357,5 +357,7 @@ without a property, with why; the PR URL, or the body and the commands, or
 on the current branch the commit and the PR-body section; the statements left
 out as duplicates and why; the init files, when init ran. End with: these
 are proposals; each renders `Proposed` until a reviewer merges the pull
-request, and none is checked until `/proob:falsify` binds a test, a Kani
-harness, or a TLA+ spec to it.
+request. The next step is `/proob:falsify`: it writes a test, a Kani harness,
+or a TLA+ spec for each, and runs it with `proob run check`. A label alone
+checks nothing. It can run before the review; its results are local and approve
+nothing.

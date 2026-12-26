@@ -458,6 +458,18 @@ mod tests {
     }
 
     #[test]
+    fn declare_leads_to_falsify_and_falsify_takes_a_proposal() {
+        let declare = include_str!("../../skills/declare/SKILL.md");
+        let report = declare.split("## 7. Report").nth(1).expect("step 7").replace('\n', " ");
+        for said in ["The next step is `/proob:falsify`", "`proob run check`", "A label alone checks nothing"] {
+            assert!(report.contains(said), "declare's report says: {said}");
+        }
+        let falsify = front(include_str!("../../skills/falsify/SKILL.md"), "description");
+        assert!(falsify.contains("approved or still only proposed"), "{falsify}");
+        assert!(falsify.contains("a proposal stays Proposed whatever the result"), "{falsify}");
+    }
+
+    #[test]
     fn ci_runs_the_jobs_of_ci_yml_in_order() {
         let names: Vec<&str> = CI_ORDER.iter().map(Task::name).collect();
         assert_eq!(
