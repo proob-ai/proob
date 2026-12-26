@@ -6,7 +6,7 @@
 //! under, else `INVARIANT`. Pure.
 use crate::tla::scan::{blank, words};
 
-const KEYWORDS: [&str; 18] = [
+const KEYWORDS: [&str; 20] = [
     "CONSTANT",
     "CONSTANTS",
     "INIT",
@@ -22,6 +22,8 @@ const KEYWORDS: [&str; 18] = [
     "CONSTRAINTS",
     "ACTION_CONSTRAINT",
     "ACTION_CONSTRAINTS",
+    "TYPE",
+    "TYPE_CONSTRAINT",
     "CHECK_DEADLOCK",
     "POSTCONDITION",
     "ALIAS",
@@ -36,11 +38,14 @@ pub enum Checked {
     Property,
 }
 
-/// Each section of a cfg, comments blanked: its keyword and its body.
+/// Each section of a cfg, comments blanked: its keyword and its body. A keyword
+/// inside a string is a value.
 pub fn sections(cfg: &str) -> Vec<(&'static str, String)> {
     let text = blank(cfg, false);
-    let starts: Vec<(usize, &'static str)> =
-        words(&text).into_iter().filter_map(|(at, w)| KEYWORDS.iter().find(|k| **k == w).map(|k| (at, *k))).collect();
+    let starts: Vec<(usize, &'static str)> = words(&blank(cfg, true))
+        .into_iter()
+        .filter_map(|(at, w)| KEYWORDS.iter().find(|k| **k == w).map(|k| (at, *k)))
+        .collect();
     starts
         .iter()
         .enumerate()
@@ -112,6 +117,13 @@ mod tests {
         assert_eq!(names("INIT Init NEXT Next \\* SPECIFICATION Spec\n", &["SPECIFICATION"]), Vec::<String>::new());
         assert_eq!(checked_as(CFG, "Live"), Checked::Property);
         assert_eq!(checked_as(CFG, "TypeOK"), Checked::Invariant);
+    }
+
+    #[test]
+    fn a_quoted_keyword_starts_no_section_and_stays_as_written() {
+        let cfg = "CONSTANT Words = {\"NEXT\", \"a INVARIANT b\"}\nSPECIFICATION Spec\n";
+        let words = "Words = {\"NEXT\", \"a INVARIANT b\"}".to_string();
+        assert_eq!(sections(cfg), [("CONSTANT", words), ("SPECIFICATION", "Spec".to_string())]);
     }
 
     #[test]

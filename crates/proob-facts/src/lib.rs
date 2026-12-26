@@ -5,6 +5,7 @@
 //! TOML property and config files (`property`, `config`), the evidence JSON
 //! record (`evidence`), the GitHub payloads the effects layer reads
 //! (`github`), the run-result record a PR or local run writes (`results`),
+//! a recorded run and the trace check that reads it (`journal`, `trace`),
 //! the conversions of each into core types (`convert`), and the paths proob's
 //! files live at (`paths`), with ULID, hex, and date codecs beneath them.
 //!
@@ -18,8 +19,10 @@ pub mod error;
 pub mod evidence;
 pub mod github;
 pub mod hex;
+pub mod journal;
 pub mod parsers;
 pub mod paths;
 pub mod property;
 pub mod results;
+pub mod trace;
 pub mod ulid;

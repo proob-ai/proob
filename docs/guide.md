@@ -359,13 +359,32 @@ A model property declares `kind = "model"` and binds one definition. Write `\* p
 
 Strength is measured on the spec, not the code (`tla-spec-mutants-v1`). proob changes the definitions the cfg's `NEXT` or `SPECIFICATION` reaches, never the bound property, the initial predicate, or the cfg: `=` and `#` swapped where nothing is assigned, `<` and `<=`, `>` and `>=`, `+ 1` and `- 1`, one conjunct of a `/\` list dropped, `TRUE` and `FALSE`. A mutant that violates the bound property is killed; one TLC passes survived; one that runs out of time or memory is a timeout; one that does not parse, or deadlocks, says nothing about the property and is excluded. The unmutated spec must pass first, or nothing is scored.
 
-Code that moves away from its spec flags the spec for re-approval: an approved model property whose scope has commits since approval reads `Re-approve (spec drifted: n commits to the modelled scope)`. Drift is file-granular and over-approximate. It cannot miss a change to the scope, and it cannot tell a refactor from a change of behaviour. No method checks that arbitrary code conforms to a TLA+ spec, so proob does not claim one.
+Code that moves away from its spec flags the spec for re-approval: an approved model property whose scope has commits since approval reads `Re-approve (spec drifted: n commits to the modelled scope)`. Drift is file-granular and over-approximate. It cannot miss a change to the scope, and it cannot tell a refactor from a change of behaviour. No method checks that arbitrary code conforms to a TLA+ spec, so proob does not claim one; it can check [recorded runs](#recorded-runs-against-a-design).
 
 What a model does not cover:
 
 - the code: TLC checks the spec, and whether the code follows it is the reviewer's judgement, renewed on every drift;
 - states beyond the constants in the `.cfg`;
 - definitions written other than at the start of a line, such as infix operators: they are never mutated.
+
+#### Recorded runs against a design
+
+A model says the design is right; it says nothing about the code. If your system records its events, proob can check one recording against the spec: could the design have done these steps, in this order?
+
+```sh
+proob run check specs/Queue.trace.toml --journals <dir>
+```
+
+The recording is JSON lines, one event per line, each with a `kind` and an integer that strictly increases. The `.trace.toml` file names the spec, a cfg with the constants for the run, and a mapping module beside the spec that extends it and says, in TLA+, what each kind of event means; paths are relative to the TLA+ adapter's root. [`examples/queue-trace`](../examples/queue-trace/README.md) is a complete one to run and copy. `--journals`, or `PROOB_JOURNALS`, is the directory of the recordings, outside the repository or not.
+
+proob exits 0 when every recording follows the design and 1 when one does not. It then names the first event that does not fit, what was recorded, the design's state before it, and which other events of the recording would have fitted there. Every trace check also names a known-bad recording, kept beside the `.trace.toml` file. If the check accepts it, or anything else stops an answer (a recording without events, a kind of event the file does not map, a missing file), the run is errored and exits 2, never a pass.
+
+- This is a local result, not evidence: it has no property, no approval, and no place in the gate yet.
+- It speaks for the recorded runs only, up to where each recording stops. It never checks a temporal property.
+- **The mapping and its cfg are trusted.** proob takes the steps your operators describe and does not check that each one is a step of the spec's `Next`. An operator that compares nothing accepts anything: with `FinishEv(e) == UNCHANGED vars`, a finish fits everywhere, even as the first event. One known-bad recording cannot rule that out, because it tries only the operators it reaches before it is rejected. The output names the kinds of event it never reached; the others were reached, not proven. The same goes for a cfg that replaces an operator, such as `FinishEv <- Accept`: it changes the mapping, so read it as part of the mapping. Build every operator from the spec's own actions, as the example does, and review the mapping as part of the design.
+- The spec, the mapping, the cfg and the known-bad recording must be files of the repository, not links that leave it. None of the modules or the cfg may contain `proob_`, which starts the names proob generates, none may have the name of a standard module such as `Naturals`, and the cfg may not replace a symbol such as `+`.
+- One order per recording: one writer or one clock. Logs of separate machines merged by time can put a receive before its send, and proob cannot see that.
+- A float is compared as its text (`0.75` is the string `"0.75"`), a `null` field is left out, and a character outside printable ASCII is written `\u{e9}` in a string. An integer past 2147483647, such as a time in milliseconds, is refused: record it as a string, or leave it out.
 
 ### CLI
 
@@ -379,6 +398,7 @@ proob status                # derive every property's status
 proob check --base main --head HEAD   # the gate: status plus policy for this change
 proob run check <id>        # run one property's bound check locally
 proob run check --all       # run every property's check; exit 0 only when each one passed
+proob run check <file>.trace.toml --journals <dir>   # do recorded runs follow a TLA+ spec?
 proob run score <id>        # measure whether that check can fail
 proob shadow open           # make or refresh the private copy /proob:try uses
 proob shadow report         # what was tried, what failed, how to make it real

@@ -51,12 +51,23 @@ pub fn binding_set(root: &Path, module: &Path, at: &Location) -> Result<Vec<Path
         let problem = TokenProblem::NoTlaConfig { config: cfg.display().to_string() };
         return Err(AdapterError::Token { at: at.clone(), problem });
     }
-    let mut files: BTreeSet<PathBuf> = [cfg].into();
+    Ok(modules(root, module, |_| Ok(()))?.into_iter().chain([cfg]).collect::<BTreeSet<_>>().into_iter().collect())
+}
+
+/// The module and every module beside it that it reaches, root-relative; each
+/// passes `allowed` before it is read.
+pub fn modules(
+    root: &Path,
+    module: &Path,
+    allowed: impl Fn(&Path) -> Result<(), AdapterError>,
+) -> Result<BTreeSet<PathBuf>, AdapterError> {
+    let mut files = BTreeSet::new();
     let mut todo = vec![module.to_path_buf()];
     while let Some(m) = todo.pop() {
         if !files.insert(m.clone()) {
             continue;
         }
+        allowed(&m)?;
         let text = read_source(&root.join(&m))?;
         let dir = m.parent().unwrap_or(Path::new(""));
         todo.extend(
@@ -66,5 +77,5 @@ pub fn binding_set(root: &Path, module: &Path, at: &Location) -> Result<Vec<Path
                 .filter(|p| root.join(p).is_file()),
         );
     }
-    Ok(files.into_iter().collect())
+    Ok(files)
 }

@@ -969,6 +969,7 @@ dependencies = [
 name = "proob-adapters"
 version = "0.2.6"
 dependencies = [
+ "globset",
  "proob-core",
  "proob-facts",
  "proob-spawn",

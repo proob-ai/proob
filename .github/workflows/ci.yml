@@ -228,6 +228,8 @@ jobs:
         run: cargo xtask test -- -p proob-adapters --test tla
       - name: The gate on real TLC results (crates/proob/tests/action.rs)
         run: cargo xtask test -- -p proob --test action real_tlc
+      - name: The recorded-run example against real TLC (crates/proob/tests/run.rs)
+        run: cargo xtask test -- -p proob --test run real_tlc
       - name: proob doctor finds the pinned TLC
         run: cargo xtask test -- -p proob --test init doctor_after_init_tla
 

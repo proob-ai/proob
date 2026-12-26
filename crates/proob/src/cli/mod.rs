@@ -15,6 +15,7 @@ pub mod render;
 pub mod report;
 pub mod run;
 pub mod run_all;
+pub mod run_trace;
 pub mod shadow;
 pub mod uncovered;
 pub mod validate;
@@ -35,6 +36,7 @@ use proob_facts::config::Config;
 use proob_facts::date::SECS_PER_DAY;
 use proob_facts::paths::{CONFIG, PROOB_DIR, PROPERTIES_DIR};
 use proob_facts::results::{RunResultRecord, parse_results};
+use proob_facts::trace::SUFFIX;
 use proob_facts::ulid;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -106,8 +108,11 @@ enum Command {
     Run {
         #[arg(value_enum)]
         what: run::What,
-        /// The property's ULID (or `--all`).
+        /// The property's ULID (or `--all`), or a `.trace.toml` file: do the recorded runs in --journals follow its TLA+ spec?
         id: Option<String>,
+        /// The directory of the recorded runs a `.trace.toml` file checks (default: PROOB_JOURNALS).
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["all", "budget", "seed", "record"])]
+        journals: Option<PathBuf>,
         /// Check every property, one after the other; exit 0 only when each one's check ran and passed.
         #[arg(long, conflicts_with_all = ["id", "seed"])]
         all: bool,
@@ -232,7 +237,19 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
         Command::Hash { id } => cmd_hash(common, &id),
         Command::Status { base, summary } => cmd_status(common, base.as_deref(), summary),
         Command::Check { base, head, results, pr } => cmd_check(common, &base, &head, results.as_deref(), pr),
-        Command::Run { what, id, all, kind, budget, seed, record } => {
+        Command::Run { what, id: Some(file), journals, budget, seed, record, .. } if file.ends_with(SUFFIX) => {
+            if what == run::What::Score || budget.is_some() || seed.is_some() || record {
+                return Err(CliError::Usage(format!(
+                    "{file}: a trace check takes only `run check` and --journals: it has no score, budget, seed or record yet"
+                )));
+            }
+            let ws = Workspace::open(common.repo.as_deref())?;
+            run_trace::run(&ws, &ws.load_config()?.candidate(), &file, journals, common.json)
+        }
+        Command::Run { journals: Some(_), .. } => {
+            Err(CliError::Usage(format!("--journals goes with a `{SUFFIX}` file, not with a property")))
+        }
+        Command::Run { what, id, journals: None, all, kind, budget, seed, record } => {
             if id.is_none() && !all {
                 return Err(CliError::Usage("name a property's id, or pass --all for every property".into()));
             }

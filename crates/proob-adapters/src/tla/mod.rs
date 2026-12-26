@@ -37,6 +37,11 @@
 //! # Scoring
 //!
 //! `score` mutates the spec, not the code (`mutate`, `score`).
+//!
+//! # Recorded runs
+//!
+//! `trace` checks a recorded run of the real system against a spec. It is not
+//! a binding yet: it gives a result, never evidence.
 pub mod cfg;
 pub mod check;
 pub mod discover;
@@ -44,6 +49,7 @@ pub mod mutate;
 pub mod scan;
 pub mod score;
 pub mod tools;
+pub mod trace;
 
 use crate::argv::Checked;
 use crate::{Adapter, AdapterError, Binding, Cases, Check, Language, Readiness, RegistryError, Score, Seed, slashed};
