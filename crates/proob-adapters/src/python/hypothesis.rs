@@ -103,6 +103,14 @@ def pytest_configure(config):
     settings.load_profile("proob")
 
 
+if int(_pytest.__version__.split(".")[0]) >= 7:  # older: another signature, and Hypothesis does not warn
+
+    @_pytest.hookimpl(tryfirst=True)
+    def pytest_ignore_collect(collection_path):
+        # Hypothesis skips its folder with a warning, which stops a project that makes warnings errors.
+        return True if collection_path.name == ".hypothesis" else None
+
+
 @_pytest.hookimpl(hookwrapper=True, trylast=True)
 def pytest_runtest_call(item):
     obj = getattr(item, "obj", None)
