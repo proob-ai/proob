@@ -43,6 +43,13 @@ version as a comment.
 - A `.hypothesis` folder, which any plain pytest run with a Hypothesis test
   leaves behind, no longer stops `proob run check` in a project that treats
   warnings as errors and sets `norecursedirs` itself.
+- A symbolic link that points to nothing no longer stops `proob run score` for
+  Python, Verus and Kani properties. The copy the score works in leaves it out.
+- `proob run score` gives the true reason when a Python property is not scored.
+  When the sampled mutants all miss the code the test runs, it says so, with how
+  many were sampled and how many exist, and that `max_mutants` raises the sample.
+  When the test runs none of the mutated code, it names the possible causes and
+  what to change. Before, both had one message, which was wrong for the first.
 - `proob validate` also reports malformed labels in text files that are not
   UTF-8. Before, it skipped those files.
 

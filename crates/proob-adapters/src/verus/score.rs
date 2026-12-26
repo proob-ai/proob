@@ -27,7 +27,7 @@ use crate::verus::mutate::{Mutant, OPERATOR_SET, apply, mutants};
 use crate::verus::scan::{Bound, Mode, scan};
 use crate::verus::tools::{Resolution, Toolchain, resolve};
 use crate::verus::{CheckRef, VerusAdapter, parse_check_ref};
-use crate::{AdapterError, Binding, Score, ScoreOutcome, ToolVersions};
+use crate::{AdapterError, Binding, Score, ScoreOutcome, ToolVersions, dead_link};
 use proob_spawn::{Output, SpawnError};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -212,7 +212,8 @@ impl<'a> Lab<'a> {
     }
 }
 
-/// Copies a tree, leaving out build output and the repository's history.
+/// Copies a tree, leaving out build output, the repository's history, and dead
+/// links. Any other link becomes a copy of what it names.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
     let io = |path: &Path, e: std::io::Error| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() };
     for entry in std::fs::read_dir(from).map_err(|e| io(from, e))? {
@@ -225,7 +226,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
         if src.is_dir() {
             std::fs::create_dir_all(&dst).map_err(|e| io(&dst, e))?;
             copy_tree(&src, &dst)?;
-        } else {
+        } else if !dead_link(&src) {
             std::fs::copy(&src, &dst).map_err(|e| io(&src, e))?;
         }
     }

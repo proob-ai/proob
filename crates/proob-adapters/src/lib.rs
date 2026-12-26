@@ -349,6 +349,11 @@ pub enum TokenProblem {
     NoTlaConfig { config: String },
 }
 
+/// A symbolic link that nothing can be opened through: a score's copy leaves it out.
+pub(crate) fn dead_link(path: &Path) -> bool {
+    path.is_symlink() && std::fs::metadata(path).is_err()
+}
+
 /// A source file as the scanners read it. Labels are ASCII, so bytes that are
 /// not UTF-8 become U+FFFD and hide none; a byte order mark would hide one on
 /// line 1. For scanning only: hashes are over the file's bytes, and text that

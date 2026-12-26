@@ -25,9 +25,10 @@
 //! Such a mutant is recorded `no tests` (exit code 33) without a run, and
 //! when the bound test reaches no mutated function at all mutmut stops before
 //! any mutant, exit 1, saying it `could not find any test case for any
-//! mutant`. Both count as survivors here, since the bound check cannot tell
-//! them from the original, which is how a vacuous test scores
-//! `Scored { killed: 0, survived: n, .. }`. The mapping onto the score
+//! mutant`. Beside mutants the test did reach, `no tests` counts as survived,
+//! since the bound check cannot tell such a mutant from the original. When it
+//! reached none, or none of the sample, nothing is scored and the reason says
+//! why (`NOT_TRACED`, `sample_missed`). The mapping onto the score
 //! shape: killed → `killed`; survived and no tests → `survived`; timeout →
 //! `timeout`; skipped, suspicious, segfault, caught by type check (no type
 //! checker is configured), interrupted, and not checked → `unviable`,
@@ -69,7 +70,7 @@ use crate::python::hypothesis::{PLUGIN_MODULE, PROFILE, PROFILE_OPTION, SEED_OPT
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
 use crate::rust::score::Outside;
-use crate::{AdapterError, Binding, Score, ScoreOutcome, Seed, ToolVersions, exit_text};
+use crate::{AdapterError, Binding, Score, ScoreOutcome, Seed, ToolVersions, dead_link, exit_text};
 use proob_facts::error::ParseError;
 use proob_facts::parsers::mutmut::{MetaFile, MutmutCounts, counts, parse_meta};
 use proob_spawn::Output;
@@ -253,7 +254,8 @@ pub fn counted(
     metas.iter().map(|m| m.as_ref().map(|r| r.as_ref().map(|m| counts(&keep(m))).map_err(Clone::clone))).collect()
 }
 
-/// Copies a tree, leaving out what `skip_dir` names and `.git`.
+/// Copies a tree, leaving out what `skip_dir` names, `.git`, and dead links.
+/// Any other link becomes a copy of what it names.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
     let io = |path: &Path, e: std::io::Error| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() };
     for src in entries(from)? {
@@ -264,7 +266,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
                 std::fs::create_dir_all(&dst).map_err(|e| io(&dst, e))?;
                 copy_tree(&src, &dst)?;
             }
-        } else {
+        } else if !dead_link(&src) {
             std::fs::copy(&src, &dst).map_err(|e| io(&src, e))?;
         }
     }
@@ -352,7 +354,14 @@ pub fn run(
     };
     let set: BTreeSet<String> = chosen.into_iter().collect();
     let unsampled = u32::try_from(all.len() - set.len()).unwrap_or(u32::MAX);
-    let outcome = with_unsampled(outcome_of(&out, &counted(&metas(&copy, &files), Some(&set))), unsampled);
+    let ran = counted(&metas(&copy, &files), Some(&set));
+    let outcome = match outcome_of(&out, &ran) {
+        ScoreOutcome::Errored { reason } if capped && reason == NOT_TRACED => {
+            let outside = ran.iter().flatten().flatten().map(|c| c.no_tests).sum();
+            ScoreOutcome::Errored { reason: sample_missed(set.len(), outside, all.len()) }
+        }
+        other => with_unsampled(other, unsampled),
+    };
     Ok(Score { outcome, tool_versions: tools.versions, jobs: Some(sized) })
 }
 
@@ -413,10 +422,22 @@ pub fn outcome_of(out: &Output, metas: &[Option<Result<MutmutCounts, ParseError>
 }
 
 /// Why a run where mutmut traced the bound test into no mutated function is
-/// not a score: either the test never runs the code in scope, or mutmut
-/// imported the package before mutating it (as when mutmut itself depends on
-/// the package under test), and the two cannot be told apart from here.
-pub const NOT_TRACED: &str = "not scored: mutmut traced the bound test into none of the code in scope (the test may not run this code, or mutmut loaded the package before mutating it, as it does for packages it depends on itself)";
+/// not a score. mutmut reports every one of these causes alike, so all are
+/// named and none is guessed.
+pub const NOT_TRACED: &str = "not scored: mutmut saw the bound test run none of the code it mutated in scope. proob cannot tell which of these is the cause: \
+(1) the test does not run this code; \
+(2) the function has a decorator: mutmut mutates no decorated function, except one with only @staticmethod or @classmethod; \
+(3) the test imports the original, not mutmut's copy, because the package lies deeper than the adapter's `root` or its `src/`: set `root` in proob/config.toml to the folder that holds the package, with the test inside it; \
+(4) mutmut loaded the package before mutating it, as it does with packages it depends on itself";
+
+/// Why a sample measured nothing: mutmut traced the bound test into mutated
+/// functions (it stops before any mutant when there are none), but no mutant
+/// of theirs that gave a result was chosen.
+pub fn sample_missed(sampled: usize, outside: u32, all: usize) -> String {
+    format!(
+        "not scored: the bound test runs mutated code in scope, but none of the {sampled} sampled mutants measured it ({outside} of them are in functions the test does not run); the scope has {all} mutants: raise `max_mutants` in proob/config.toml to sample more"
+    )
+}
 
 /// A complete run's counts on the score shape (see the module doc). When no
 /// mutant was traced to the bound test at all, there is no score.
