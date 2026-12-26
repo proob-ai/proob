@@ -5,7 +5,7 @@ use crate::python::discover::files_with;
 use crate::rust::discover::hash_of;
 use crate::tla::scan::{Bound, imports, masked, tokens};
 use crate::tla::{TlaAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, TokenProblem};
+use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
 use proob_core::types::Kind;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,16 +14,13 @@ pub fn bindings(adapter: &TlaAdapter, repo: &Path) -> Result<Vec<Binding>, Adapt
     let root = adapter.root_in(repo);
     let mut bindings = Vec::new();
     for rel in files_with(&root, "tla")? {
-        for token in tokens(&read(&root.join(&rel))?) {
+        for token in tokens(&read_source(&root.join(&rel))?) {
             let at = Location { path: adapter.repo_relative(&rel), line: token.line };
             match token.bound {
                 Bound::Problem(problem) => return Err(AdapterError::Token { at, problem }),
                 Bound::Definition { id, name } => {
-                    let files = binding_set(&root, &rel)
-                        .map_err(|problem| AdapterError::Token { at: at.clone(), problem })?
-                        .iter()
-                        .map(|f| adapter.repo_relative(f))
-                        .collect::<Vec<_>>();
+                    let files =
+                        binding_set(&root, &rel, &at)?.iter().map(|f| adapter.repo_relative(f)).collect::<Vec<_>>();
                     bindings.push(Binding {
                         id,
                         kind: Kind::Model,
@@ -47,11 +44,12 @@ pub fn cfg_of(module: &Path) -> PathBuf {
 
 /// The module (root-relative), its `.cfg`, and the modules beside it that
 /// it reaches through `EXTENDS` and `INSTANCE`, sorted. A missing `.cfg` is
-/// the token's problem.
-pub fn binding_set(root: &Path, module: &Path) -> Result<Vec<PathBuf>, TokenProblem> {
+/// the problem of the token `at`.
+pub fn binding_set(root: &Path, module: &Path, at: &Location) -> Result<Vec<PathBuf>, AdapterError> {
     let cfg = cfg_of(module);
     if !root.join(&cfg).is_file() {
-        return Err(TokenProblem::NoTlaConfig { config: cfg.display().to_string() });
+        let problem = TokenProblem::NoTlaConfig { config: cfg.display().to_string() };
+        return Err(AdapterError::Token { at: at.clone(), problem });
     }
     let mut files: BTreeSet<PathBuf> = [cfg].into();
     let mut todo = vec![module.to_path_buf()];
@@ -59,7 +57,7 @@ pub fn binding_set(root: &Path, module: &Path) -> Result<Vec<PathBuf>, TokenProb
         if !files.insert(m.clone()) {
             continue;
         }
-        let text = std::fs::read_to_string(root.join(&m)).unwrap_or_default();
+        let text = read_source(&root.join(&m))?;
         let dir = m.parent().unwrap_or(Path::new(""));
         todo.extend(
             imports(&masked(&text))
@@ -69,8 +67,4 @@ pub fn binding_set(root: &Path, module: &Path) -> Result<Vec<PathBuf>, TokenProb
         );
     }
     Ok(files.into_iter().collect())
-}
-
-fn read(path: &Path) -> Result<String, AdapterError> {
-    std::fs::read_to_string(path).map_err(|e| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() })
 }

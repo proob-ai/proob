@@ -96,6 +96,14 @@ fn discovery_binds_each_label_to_the_test_files_that_can_change_it() {
     assert_eq!(below[0].files, a.files, "repo-relative, whatever the root");
 }
 
+/// Go takes a byte order mark at the start of a file.
+#[test]
+fn a_label_on_line_1_after_a_byte_order_mark_is_found() {
+    let label = format!("\u{feff}// proob:{A}\npackage p\n");
+    let problem = token_problem(&[("x_test.go", &label)]);
+    assert!(matches!(problem, TokenProblem::NoGoFunction), "{problem:?}");
+}
+
 #[test]
 fn a_helper_file_changes_the_hash_and_the_code_under_test_does_not() {
     let test = test_file(PASSES, "");

@@ -394,6 +394,21 @@ fn a_crate_without_verify_true_yields_no_binding_and_an_uncovered_token() {
 }
 
 #[test]
+fn a_module_that_is_not_utf_8_stops_neither_discovery_nor_the_uncovered_list() {
+    let copy = copy_fixture();
+    edit(copy.path(), "clamp/src/lib.rs", |t| format!("{t}\n#[cfg(any())]\nmod legacy;\n"));
+    let label = format!("// caf\u{e9}\n// proob:{C}\n");
+    let latin_1: Vec<u8> = label.chars().map(|c| c as u8).collect();
+    std::fs::write(copy.path().join("clamp/src/legacy.rs"), b"// caf\xe9\n").expect("write");
+    assert!(binding(copy.path(), A).files.contains(&PathBuf::from("clamp/src/legacy.rs")));
+
+    std::fs::write(copy.path().join("clamp/src/legacy.rs"), latin_1).expect("write");
+    edit(copy.path(), "clamp/Cargo.toml", |t| t.replace("verify = true", "verify = false"));
+    let uncovered = adapter().uncovered(copy.path()).expect("uncovered");
+    assert!(uncovered.iter().any(|u| u.id == id(C)), "{uncovered:?}");
+}
+
+#[test]
 fn malformed_dangling_outside_and_duplicate_tokens_are_rejected_with_file_and_line() {
     let versioned = copy_fixture();
     edit(versioned.path(), "clamp/src/lib.rs", |t| t.replace(&format!("// proob:{A}"), &format!("// proob:{A}:v2")));

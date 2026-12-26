@@ -5,7 +5,7 @@
 use crate::rust::manifest::{CrateKind, CrateRoot, Package, crate_roots, is_verus_verified, packages};
 use crate::rust::scan::{Bound, Kani, ModDecl, scan};
 use crate::rust::{RustAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, Uncovered, slashed};
+use crate::{AdapterError, Binding, Location, Uncovered, read_source, slashed};
 use proob_core::binding_hash::binding_hash;
 use proob_core::scope_hash::PathDigest;
 use proob_core::types::Kind;
@@ -93,10 +93,6 @@ pub(crate) fn crates(root: &Path, root_rel: &Path, repo: &Path) -> Result<Vec<(P
     Ok(out)
 }
 
-fn read(path: &Path) -> Result<String, AdapterError> {
-    std::fs::read_to_string(path).map_err(|e| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() })
-}
-
 fn repo_relative(repo: &Path, abs: &Path) -> PathBuf {
     slashed(abs.strip_prefix(repo).unwrap_or(abs))
 }
@@ -120,7 +116,7 @@ fn walk(repo: &Path, root: &CrateRoot) -> Result<Crate, AdapterError> {
             continue;
         }
         let index = krate.files.len();
-        let text = read(&abs)?;
+        let text = read_source(&abs)?;
         let scanned = scan(&text);
         let rel = repo_relative(repo, &abs);
         if let Some(p) = parent {

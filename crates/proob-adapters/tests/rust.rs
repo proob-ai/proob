@@ -118,6 +118,20 @@ fn changing_the_shared_helper_changes_the_binding_hash_and_an_unrelated_test_doe
     assert_eq!(binding(copy.path(), A).binding_hash, after_a);
 }
 
+/// rustc never opens a module that a `cfg` leaves out, so one that is not UTF-8 can be there.
+#[test]
+fn a_module_that_is_not_utf_8_stops_nothing_and_every_byte_of_it_counts() {
+    let copy = copy_fixture();
+    edit(copy.path(), "tests/props.rs", |t| format!("{t}\n#[cfg(any())]\nmod legacy;\n"));
+    let with = |text: &[u8]| {
+        std::fs::write(copy.path().join("tests/legacy.rs"), text).expect("write");
+        binding(copy.path(), A)
+    };
+    let before = with(b"// caf\xe9\n");
+    assert!(before.files.contains(&PathBuf::from("tests/legacy.rs")), "{:?}", before.files);
+    assert_ne!(with(b"// caf\xe8\n").binding_hash, before.binding_hash);
+}
+
 #[test]
 fn a_nextest_config_file_joins_every_binding_set() {
     let copy = copy_fixture();

@@ -17,6 +17,7 @@ use proob_facts::paths::{CACHE_DIR, CONFIG};
 use proob_facts::property::{KindName, PropertyFile, parse_property};
 use proob_facts::ulid;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -297,7 +298,12 @@ fn check_tokens(
         if !small {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&full) else { continue };
+        let Ok(bytes) = std::fs::read(&full) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        // Not UTF-8: text in another encoding, or, with a NUL as git tells them apart, a binary.
+        if matches!(text, Cow::Owned(_)) && bytes.contains(&0) {
+            continue;
+        }
         for (i, line) in text.lines().enumerate() {
             for token in candidate_tokens(line) {
                 if let Err(e) = ulid::decode(token) {
