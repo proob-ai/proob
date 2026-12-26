@@ -737,6 +737,36 @@ fn a_test_module_that_does_not_import_is_a_runner_error_not_a_pass() {
     }
 }
 
+/// A score works in a copy. A link there must hold the file's text, never lead back to
+/// the user's file, and one that leads nowhere must not stop the score.
+#[cfg(unix)]
+#[test]
+fn the_copy_holds_what_links_name_and_leaves_dead_ones_out() {
+    use std::os::unix::fs::symlink;
+    let (repo, out) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
+    let at = |rel: &str| repo.path().join(rel);
+    std::fs::create_dir(at("real")).expect("mkdir");
+    std::fs::write(at("real/data.txt"), "data").expect("write");
+    let links = [
+        ("real/data.txt", "file"),
+        ("real", "folder"),
+        ("missing", "nowhere"),
+        ("real/data.txt\n", "newline"),
+        (".", "real/itself"),
+    ];
+    for (target, link) in links {
+        symlink(target, at(link)).expect("link");
+    }
+    symlink(at("real/data.txt"), at("absolute")).expect("link");
+    score::copy_tree(repo.path(), out.path()).expect("copies");
+    for name in ["file", "folder/data.txt", "absolute"] {
+        let copied = out.path().join(name);
+        assert_eq!(std::fs::read_to_string(&copied).expect("read"), "data", "{name}");
+        assert!(!copied.is_symlink(), "{name}");
+    }
+    assert!(!out.path().join("nowhere").is_symlink() && !out.path().join("newline").is_symlink());
+}
+
 /// Around five seconds: mutmut copies the fixture, maps the test to the
 /// functions it runs, then runs the twenty-odd mutants of merge.py.
 #[test]

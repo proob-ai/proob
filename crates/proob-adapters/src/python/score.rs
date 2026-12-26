@@ -69,7 +69,7 @@ use crate::python::hypothesis::{PLUGIN_MODULE, PROFILE, PROFILE_OPTION, SEED_OPT
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
 use crate::rust::score::Outside;
-use crate::{AdapterError, Binding, Score, ScoreOutcome, Seed, ToolVersions, exit_text};
+use crate::{AdapterError, Binding, Score, ScoreOutcome, Seed, ToolVersions, dead_link, exit_text};
 use proob_facts::error::ParseError;
 use proob_facts::parsers::mutmut::{MetaFile, MutmutCounts, counts, parse_meta};
 use proob_spawn::Output;
@@ -253,7 +253,8 @@ pub fn counted(
     metas.iter().map(|m| m.as_ref().map(|r| r.as_ref().map(|m| counts(&keep(m))).map_err(Clone::clone))).collect()
 }
 
-/// Copies a tree, leaving out what `skip_dir` names and `.git`.
+/// Copies a tree, leaving out what `skip_dir` names, `.git`, and dead links.
+/// Any other link becomes a copy of what it names.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
     let io = |path: &Path, e: std::io::Error| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() };
     for src in entries(from)? {
@@ -264,7 +265,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
                 std::fs::create_dir_all(&dst).map_err(|e| io(&dst, e))?;
                 copy_tree(&src, &dst)?;
             }
-        } else {
+        } else if !dead_link(&src) {
             std::fs::copy(&src, &dst).map_err(|e| io(&src, e))?;
         }
     }
