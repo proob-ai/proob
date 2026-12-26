@@ -3,9 +3,10 @@ name: sense
 description: Read a repository and write proob's picture of it (entry points, state that must stay consistent, invariants the names, tests, comments, and incident notes imply, concurrency and persistence boundaries, existing tests and frameworks, languages and adapter availability) to proob/.cache/sense/picture.md, the local cache that /proob:declare reads. Use before declaring properties, or when asked what proob sees in a codebase. Reads tracked files only, never secret-bearing paths; writes nothing but that one cache file.
 argument-hint: "[path]"
 context: fork
-agent: Explore
+agent: general-purpose
 background: false
 allowed-tools: Read Glob Grep Bash
+disallowed-tools: Edit Write NotebookEdit Agent
 ---
 
 # proob sense
@@ -47,6 +48,11 @@ With no argument, read the whole repository.
    The shim finds or fetches the pinned binary; `PROOB_BIN` overrides it.
    If nothing runs, continue without it and say so: only the "Existing
    declaration" section needs the binary.
+
+   Then fingerprint the working tree, and note the hash it prints:
+   ```sh
+   { git --no-optional-locks status --porcelain -uall -- ':/' ':(top,exclude)proob/.cache/sense'; git --no-optional-locks diff HEAD; } | git hash-object --stdin
+   ```
 
 2. Inventory. `git ls-files` (under `$ARGUMENTS` when given), then apply the
    exclusions above. Note the languages by their marker files, at any depth,
@@ -100,13 +106,18 @@ With no argument, read the whole repository.
    the summary: `proob init`, which declare runs first, adds the ignore
    line. Never `git add` the cache.
 
+   Run step 1's fingerprint again. A different hash means something besides
+   the picture changed while you worked: say so in the summary, with the
+   paths `git status --short` lists. Do not undo anything.
+
 6. Return a summary of at most twelve lines: the picture's path; the count
    per section; the three invariants with the strongest evidence, each with
    its citation; the languages and whether proob has an adapter for each;
    how many paths were excluded as secret-bearing (a count, never content);
    and the sentence "This is my reading of the code, not a fact about the
    system; nothing here is approved or checked." Name `/proob:declare` as the
-   next step.
+   next step, and say that proob runs as `${CLAUDE_PLUGIN_ROOT}/scripts/proob`:
+   a plain `proob` is usually not on PATH, which does not mean it is missing.
 
 ## What a good invariant looks like
 

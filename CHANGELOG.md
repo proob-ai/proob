@@ -28,6 +28,12 @@ version as a comment.
 
 ### Fixed
 
+- `/proob:sense` saves its picture again. It ran in Claude Code's read-only
+  Explore agent, which may not create files, so it printed the picture and left
+  the saving to you. It now runs in an agent that can write that one file; the
+  tools that edit files or start other agents stay blocked, and it tells you if
+  anything else in the working tree changed meanwhile. Its answer also says
+  where the plugin's `proob` is, because a plain `proob` is usually not on PATH.
 - A TLA+ `.cfg` whose constants contain a quoted keyword, such as
   `Words = {"NEXT"}`, is read correctly. Before, proob cut the string in two.
 - One source file that is not UTF-8 no longer stops proob for the whole
