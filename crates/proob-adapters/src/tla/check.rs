@@ -149,6 +149,10 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
     }
 }
 
+fn io(path: &Path, e: std::io::Error) -> AdapterError {
+    AdapterError::Io { path: path.to_path_buf(), message: e.to_string() }
+}
+
 /// A temporary directory with copies of the binding set's modules and the
 /// generated cfg, where TLC runs (and where `score` writes its mutants).
 pub(crate) struct Lab {
@@ -162,21 +166,36 @@ pub(crate) struct Lab {
 
 impl Lab {
     pub(crate) fn new(adapter: &TlaAdapter, repo: &Path, binding: &Binding, r: &CheckRef) -> Result<Lab, AdapterError> {
-        let io = |path: &Path, e: std::io::Error| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() };
+        let modules = binding.files.iter().filter(|f| f.extension().is_some_and(|e| e == "tla"));
+        let name = Path::new(r.module.as_str()).file_name().unwrap_or_default();
+        let lab = Lab::with_modules(modules.map(|f| repo.join(f)), Path::new(name))?;
+        let cfg_path = adapter.root_in(repo).join(cfg_of(Path::new(r.module.as_str())));
+        let original = std::fs::read_to_string(&cfg_path).map_err(|e| io(&cfg_path, e))?;
+        lab.write(CFG_NAME, &cfg::only(&original, r.name.as_str()))?;
+        Ok(Lab { unchecked: cfg::dropped(&original, r.name.as_str()), ..lab })
+    }
+
+    /// A lab with copies of `modules` where `spec` is the module TLC runs; its cfg is still to be written.
+    pub(crate) fn with_modules(modules: impl Iterator<Item = PathBuf>, spec: &Path) -> Result<Lab, AdapterError> {
         let dir = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
         let model = dir.path().join("model");
         std::fs::create_dir(&model).map_err(|e| io(&model, e))?;
-        for file in binding.files.iter().filter(|f| f.extension().is_some_and(|e| e == "tla")) {
+        for file in modules {
             let to = model.join(file.file_name().unwrap_or_default());
-            std::fs::copy(repo.join(file), &to).map_err(|e| io(&repo.join(file), e))?;
+            std::fs::copy(&file, &to).map_err(|e| io(&file, e))?;
         }
-        let cfg_path = adapter.root_in(repo).join(cfg_of(Path::new(r.module.as_str())));
-        let original = std::fs::read_to_string(&cfg_path).map_err(|e| io(&cfg_path, e))?;
-        let generated = model.join(CFG_NAME);
-        std::fs::write(&generated, cfg::only(&original, r.name.as_str())).map_err(|e| io(&generated, e))?;
-        let name = Path::new(r.module.as_str()).file_name().unwrap_or_default();
-        let unchecked = cfg::dropped(&original, r.name.as_str());
-        Ok(Lab { spec: model.join(name), dir, unchecked, runs: Cell::new(0) })
+        Ok(Lab { spec: model.join(spec), dir, unchecked: Vec::new(), runs: Cell::new(0) })
+    }
+
+    /// The directory's random name: a mark no file written before this run can contain.
+    pub(crate) fn tag(&self) -> &str {
+        self.dir.path().file_name().and_then(|n| n.to_str()).unwrap_or_default()
+    }
+
+    /// Writes one generated file beside the spec.
+    pub(crate) fn write(&self, name: &str, text: &str) -> Result<(), AdapterError> {
+        let path = self.spec.with_file_name(name);
+        std::fs::write(&path, text).map_err(|e| io(&path, e))
     }
 
     /// One TLC run in the lab, with a metadir of its own (TLC refuses to reuse one).

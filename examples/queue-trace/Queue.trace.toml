@@ -1,0 +1,15 @@
+spec = "Queue.tla"
+cfg = "QueueTrace.cfg"
+mapping = "QueueTrace.tla"
+journals = ["*.jsonl"]                  # in the directory given with --journals
+known_bad = "Queue.known-bad.jsonl"     # beside this file; the check must reject it
+
+[source]
+format = "jsonl"
+order = "seq"
+
+[events]
+add = "AddEv"
+claim = "ClaimEv"
+finish = "FinishEv"
+ignore = ["ping"]

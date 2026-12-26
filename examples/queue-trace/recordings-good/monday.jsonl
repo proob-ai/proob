@@ -1,0 +1,7 @@
+{"seq": 1, "kind": "add", "job": "a"}
+{"seq": 2, "kind": "add", "job": "b"}
+{"seq": 3, "kind": "claim", "job": "a"}
+{"seq": 4, "kind": "ping", "load": 0.75}
+{"seq": 5, "kind": "finish", "job": "a"}
+{"seq": 6, "kind": "claim", "job": "b"}
+{"seq": 7, "kind": "finish", "job": "b"}

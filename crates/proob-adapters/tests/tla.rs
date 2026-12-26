@@ -7,9 +7,10 @@
 use proob_adapters::tla::TlaAdapter;
 use proob_adapters::tla::check::{outcome, plan, stopped};
 use proob_adapters::tla::tools::{JAR_ENV, Resolution, Tools, resolve};
+use proob_adapters::tla::trace::{self, Divergence, Fit, Traced};
 use proob_adapters::{
     Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, RegistryError, ScoreOutcome, Seed, TokenProblem,
-    WITNESS_CAP,
+    WITNESS_CAP, WitnessPolicy,
 };
 use proob_core::types::Kind;
 use proob_facts::parsers::tlc::classify;
@@ -435,4 +436,445 @@ fn the_score_of_the_holding_invariant_kills_a_spec_mutant() {
         "{:?}",
         errored.outcome
     );
+}
+
+// ---------------------------------------------------------------------------
+// Recorded runs: `examples/queue-trace`, changed one thing at a time
+// ---------------------------------------------------------------------------
+
+const TRACE: &str = "Queue.trace.toml";
+const KNOWN_BAD: &str = "Queue.known-bad.jsonl";
+const MAPPING: &str = "QueueTrace.tla";
+
+/// A copy of the example, its recordings in `journals/`.
+struct Example(tempfile::TempDir);
+
+impl Example {
+    /// The example with the recordings of `recordings-<which>`.
+    fn new(which: &str) -> Example {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/queue-trace");
+        let example = Example(tempfile::tempdir().expect("tempdir"));
+        let copy = |from: &Path, to: &Path| {
+            std::fs::create_dir_all(to).expect("dir");
+            for entry in std::fs::read_dir(from).expect("example").map(|e| e.expect("entry").path()) {
+                if entry.is_file() {
+                    std::fs::copy(&entry, to.join(entry.file_name().expect("name"))).expect("copy");
+                }
+            }
+        };
+        copy(&from, example.root());
+        copy(&from.join(format!("recordings-{which}")), &example.root().join("journals"));
+        example
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn change(self, file: &str, from: &str, to: &str) -> Example {
+        let text = std::fs::read_to_string(self.root().join(file)).expect("read");
+        assert!(text.contains(from), "{file} has {from}");
+        write(self.root(), file, &text.replace(from, to));
+        self
+    }
+
+    /// One recording, `journals/run.jsonl`, in place of the example's.
+    fn recording(self, lines: &[&str]) -> Example {
+        std::fs::remove_dir_all(self.root().join("journals")).expect("remove");
+        write(self.root(), "journals/run.jsonl", &format!("{}\n", lines.join("\n")));
+        self
+    }
+
+    fn run_with(&self, journals: Option<&Path>, witness: WitnessPolicy) -> Result<Traced, String> {
+        trace::run(&TlaAdapter::at("."), self.root(), Path::new(TRACE), journals, witness)
+    }
+
+    fn run(&self) -> Result<Traced, String> {
+        self.run_with(Some(&self.root().join("journals")), WitnessPolicy::Full)
+    }
+
+    fn errored(&self) -> String {
+        self.run().expect_err("errored")
+    }
+
+    /// The only recording's divergence.
+    fn diverged(&self) -> Divergence {
+        let traced = self.run().expect("an answer");
+        assert_eq!(traced.journals.len(), 1);
+        traced.journals[0].diverged.clone().expect("diverges")
+    }
+}
+
+const ADD_A: &str = r#"{"seq":1,"kind":"add","job":"a"}"#;
+
+#[test]
+fn a_recording_that_follows_the_design_conforms_and_nothing_is_written_beside_it() {
+    if !tlc_here() {
+        return;
+    }
+    let example = Example::new("good");
+    let before = listing(example.root());
+    let traced = example.run().expect("an answer");
+    assert_eq!(traced.known_bad, (PathBuf::from(KNOWN_BAD), 3), "the known-bad recording is rejected");
+    let journals: Vec<_> = traced.journals.iter().map(|j| (j.path.to_str(), j.events, &j.diverged)).collect();
+    assert_eq!(journals, [(Some("monday.jsonl"), 7, &None)]);
+    let tools: Vec<&str> = traced.tool_versions.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(tools, ["java", "tlc"]);
+    assert_eq!(listing(example.root()), before);
+}
+
+#[test]
+fn a_recording_that_diverges_names_the_event_the_state_and_what_would_have_fitted_every_time() {
+    if !tlc_here() {
+        return;
+    }
+    let d = Example::new("bad").diverged();
+    assert_eq!((d.event, d.line, d.order, d.kind.as_str()), (4, 4, 4, "claim"));
+    let detail = d.detail.clone().expect("details");
+    assert_eq!(detail.recorded, r#"{"seq": 4, "kind": "claim", "job": "b"}"#);
+    assert_eq!(detail.state, ["done = {}", "held = \"a\"", "waiting = <<\"b\">>"]);
+    let fit = |kind: &str, like| Fit { kind: kind.into(), like };
+    assert_eq!(detail.fits, Some(vec![fit("add", 1), fit("finish", 5)]));
+    assert_eq!(detail.untried, Vec::<String>::new());
+    assert_eq!(Example::new("bad").diverged(), d, "two runs give one report");
+}
+
+#[test]
+fn the_first_and_the_last_event_can_be_the_one_that_diverges() {
+    if !tlc_here() {
+        return;
+    }
+    let first = Example::new("good")
+        .recording(&[r#"{"seq":1,"kind":"claim","job":"a"}"#, r#"{"seq":2,"kind":"add","job":"a"}"#]);
+    let d = first.diverged();
+    let detail = d.detail.expect("details");
+    assert_eq!((d.event, detail.state.len(), detail.untried), (1, 3, vec!["finish".to_string()]));
+    assert_eq!(detail.fits.expect("tried").iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), ["add"]);
+    let last =
+        Example::new("good").recording(&[ADD_A, r#"{"seq":2,"kind":"ping"}"#, r#"{"seq":3,"kind":"claim","job":"b"}"#]);
+    assert_eq!(last.diverged().event, 3);
+}
+
+/// The run is errored, whatever the other recordings did.
+#[test]
+fn a_known_bad_recording_that_conforms_makes_the_run_errored() {
+    if !tlc_here() {
+        return;
+    }
+    let good = Example::new("good").change(KNOWN_BAD, r#""claim", "job": "b""#, r#""claim", "job": "a""#);
+    assert!(
+        good.errored().contains("the known-bad recording Queue.known-bad.jsonl was accepted"),
+        "{}",
+        good.errored()
+    );
+    // A mapping that checks nothing accepts the wrong job too.
+    let vacuous = Example::new("good").change(MAPPING, "Claim /\\ held' = e.job", "Claim");
+    assert!(vacuous.errored().contains("make the operators in QueueTrace.tla compare"), "{}", vacuous.errored());
+}
+
+#[test]
+fn a_float_is_compared_as_its_source_text() {
+    if !tlc_here() {
+        return;
+    }
+    let run = |load: &str| {
+        let ping = format!(r#"{{"seq":2,"kind":"ping","load":{load}}}"#);
+        Example::new("good")
+            .change(TRACE, "ignore = [\"ping\"]", "ping = \"PingEv\"")
+            .change(MAPPING, "FinishEv(e)", "PingEv(e) == e.load = \"0.750\" /\\ UNCHANGED vars\n\nFinishEv(e)")
+            .recording(&[ADD_A, &ping])
+            .run()
+            .expect("an answer")
+            .journals[0]
+            .diverged
+            .is_none()
+    };
+    assert!(run("0.750"));
+    assert!(!run("0.75"));
+}
+
+/// In some encodings TLC reads every letter outside ASCII as the same `?`.
+#[test]
+fn two_different_letters_outside_ascii_stay_different() {
+    if !tlc_here() {
+        return;
+    }
+    let run = |claimed: &str| {
+        let claim = format!(r#"{{"seq":2,"kind":"claim","job":"{claimed}"}}"#);
+        Example::new("good")
+            .change(MAPPING, "e.job \\in Jobs /\\ ", "")
+            .recording(&[r#"{"seq":1,"kind":"add","job":"é"}"#, &claim])
+            .run()
+            .expect("an answer")
+            .journals[0]
+            .diverged
+            .is_none()
+    };
+    assert!(run("é") && run("\\u00e9"));
+    assert!(!run("è"));
+}
+
+/// `finish` reads a field its events lack once TLC tries it early; the divergence still stands.
+#[test]
+fn a_divergence_stands_when_what_would_fit_cannot_be_evaluated() {
+    if !tlc_here() {
+        return;
+    }
+    let example =
+        Example::new("bad").change(MAPPING, "Finish /\\ held = e.job", "Finish /\\ held = e.job /\\ e.absent");
+    let d = example.diverged();
+    let detail = d.detail.expect("details");
+    assert_eq!((d.event, detail.fits, detail.state.len()), (4, None, 3));
+}
+
+#[test]
+fn under_seed_only_the_state_and_the_event_stay_out() {
+    if !tlc_here() {
+        return;
+    }
+    let example = Example::new("bad");
+    let traced = example.run_with(Some(&example.root().join("journals")), WitnessPolicy::SeedOnly).expect("an answer");
+    let d = traced.journals[0].diverged.as_ref().expect("diverges");
+    assert_eq!((d.event, &d.detail), (4, &None));
+}
+
+#[test]
+fn tlcs_own_errors_are_errored_never_an_answer() {
+    if !tlc_here() {
+        return;
+    }
+    let unknown = Example::new("good").change(TRACE, "\"FinishEv\"", "\"Finnish\"");
+    assert!(unknown.errored().contains("Unknown operator: `Finnish'"), "{}", unknown.errored());
+    let open = Example::new("good").change("Queue.tla", "/\\ UNCHANGED done", "");
+    assert!(open.errored().contains("unrecognised TLC output"), "{}", open.errored());
+    let empty = Example::new("good").change("Queue.tla", "Init == ", "Init == FALSE /\\ ");
+    assert!(empty.errored().contains("0 reachable states"), "{}", empty.errored());
+}
+
+/// All refused before TLC starts, each by name.
+#[test]
+fn a_trace_check_that_could_not_check_what_it_says_is_errored_by_name() {
+    let says = |example: Example, want: &str| {
+        let why = example.errored();
+        assert!(why.contains(want), "wanted {want:?} in {why:?}");
+    };
+    let good = || Example::new("good");
+    says(good().change(TRACE, "known_bad = \"Queue.known-bad.jsonl\"", ""), "missing field `known_bad`");
+    says(good().change(TRACE, "Queue.known-bad", "gone"), "the known-bad recording gone.jsonl does not exist");
+    says(good().change(TRACE, "Queue.known-bad", "../x"), "`known_bad` = \"../x.jsonl\"");
+    let none = good().run_with(None, WitnessPolicy::Full).expect_err("errored");
+    assert!(none.contains("no journal directory: pass --journals <dir> or set PROOB_JOURNALS"), "{none}");
+    let example = good();
+    for name in ["gone", TRACE] {
+        let why = example.run_with(Some(&example.root().join(name)), WitnessPolicy::Full).expect_err("errored");
+        assert!(why.contains(name) && why.contains("does not exist or is not a directory"), "{why}");
+    }
+    says(good().change(TRACE, "[\"*.jsonl\"]", "[\"../*.jsonl\"]"), "\"../*.jsonl\"");
+    says(good().change(TRACE, "[\"*.jsonl\"]", "[\"/tmp/*.jsonl\"]"), "\"/tmp/*.jsonl\"");
+    says(good().change(TRACE, "[\"*.jsonl\"]", "[\"*.jsonl\", \"q/*.jsonl\"]"), "\"q/*.jsonl\": matches no file");
+    says(good().change(TRACE, "[\"*.jsonl\"]", "[]"), "`journals`: is empty");
+    says(good().recording(&[]), "run.jsonl: has no events");
+    says(good().recording(&[r#"{"seq":1,"kind":"ping"}"#]), "run.jsonl: has only events of kinds in `ignore`");
+    let unmapped = "add = \"AddEv\"\nclaim = \"ClaimEv\"\nfinish = \"FinishEv\"\n";
+    says(good().change(TRACE, unmapped, ""), "`events`: maps no event kind to an operator");
+    says(good().recording(&[ADD_A, r#"{"seq":2,"kind":"drop"}"#]), "run.jsonl: line 2: event kind \"drop\"");
+    says(good().recording(&[ADD_A, ADD_A]), "run.jsonl: line 2: `seq` is 1, not greater than the 1 on line 1");
+    says(
+        good().change("QueueTrace.cfg", "INIT Init", "INIT Init\nCONSTRAINT Small"),
+        "QueueTrace.cfg: has a CONSTRAINT",
+    );
+    says(good().change("QueueTrace.cfg", "INIT Init", "SPECIFICATION Spec"), "names no single INIT");
+    says(good().change(MAPPING, "EXTENDS Queue", "EXTENDS Sequences"), "QueueTrace.tla does not extend Queue.tla");
+    says(good().change("Queue.tla", "vars ==", "all =="), "`ignore` needs Queue.tla to define `vars`");
+    says(good().change(TRACE, "\"AddEv\"", "\"Add /\\\\ TRUE\""), "not the name of a TLA+ operator");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leaves_the_journal_directory_or_hides_one_is_refused_by_name() {
+    use std::os::unix::fs::symlink;
+    let example = Example::new("good");
+    symlink(example.root().join(KNOWN_BAD), example.root().join("journals/out.jsonl")).expect("link");
+    assert!(example.errored().contains("out.jsonl: is a symbolic link that leaves"), "{}", example.errored());
+    let example = Example::new("good");
+    symlink(example.root(), example.root().join("journals/more")).expect("link");
+    assert!(example.errored().contains("more is a symbolic link to a directory"), "{}", example.errored());
+}
+
+// Nothing the design, cfg, mapping or recording writes may look like the check's own result.
+
+/// The names proob generates can be neither replaced nor used, in any file it hands to TLC.
+#[test]
+fn a_name_proob_generates_is_refused_in_the_cfg_the_modules_and_the_events() {
+    let free = |e: Example| e.change("Queue.tla", "Claim ==", "Free == held = Nobody\n\nClaim ==");
+    let taken = [
+        free(Example::new("bad")).change("QueueTrace.cfg", "INIT", "CONSTANT proob_Unfinished <- Free\nINIT"),
+        Example::new("bad").change("Queue.tla", "Nobody ==", "proob_x == 1\nNobody =="),
+        Example::new("bad").change(MAPPING, "held' = e.job", "held' = e.job /\\ proob_l' = 6"),
+    ];
+    for example in taken {
+        assert!(example.errored().contains("`proob_`"), "{}", example.errored());
+    }
+    let mapped = Example::new("bad").change(TRACE, "\"ClaimEv\"", "\"proob_Takes\"");
+    assert!(mapped.errored().contains("not the name of a TLA+ operator"), "{}", mapped.errored());
+}
+
+/// A module beside the spec with a standard module's name would replace the arithmetic proob counts with.
+#[test]
+fn a_standard_module_beside_the_spec_is_refused() {
+    let example = Example::new("bad").change("Queue.tla", "EXTENDS Sequences", "EXTENDS Sequences, Naturals");
+    write(example.root(), "Naturals.tla", "---- MODULE Naturals ----\na + b == a\n====\n");
+    assert!(example.errored().contains("Naturals.tla has the name of a module"), "{}", example.errored());
+}
+
+#[test]
+fn what_a_mapping_prints_moves_neither_the_event_nor_what_would_fit() {
+    if !tlc_here() {
+        return;
+    }
+    let want = Example::new("bad").diverged();
+    for print in [
+        r#"PrintT(<<"proob-prefix", 1>>)"#,
+        r#"PrintT(<<"proob-fits", 0, 6>>)"#,
+        r#"PrintT("x\nThe depth of the complete state graph search is 2.")"#,
+        r#"PrintT("x\nError: Invariant proob-Unfinished is violated.")"#,
+    ] {
+        let example = Example::new("bad").change(MAPPING, "EXTENDS Queue", "EXTENDS Queue, TLC").change(
+            MAPPING,
+            "ClaimEv(e) == ",
+            &format!("ClaimEv(e) == {print} /\\ "),
+        );
+        assert_eq!(example.diverged(), want, "{print}");
+    }
+}
+
+/// The search ends early, so neither "follows" nor "diverges" would be true.
+#[test]
+fn a_mapping_that_stops_tlc_early_gets_no_answer() {
+    if !tlc_here() {
+        return;
+    }
+    let example = Example::new("good").change(MAPPING, "EXTENDS Queue", "EXTENDS Queue, TLC").change(
+        MAPPING,
+        "FinishEv(e) == ",
+        "FinishEv(e) == TLCSet(\"exit\", TRUE) /\\ ",
+    );
+    assert!(example.run().is_err(), "{:?}", example.run());
+}
+
+/// A cfg can replace any operator by name, those proob's harness could use included.
+#[test]
+fn a_cfg_that_replaces_a_standard_operator_does_not_turn_the_result() {
+    if !tlc_here() {
+        return;
+    }
+    for (name, with) in [("Len", "Zero(s) == 0"), ("TLCGet", "Zero(s) == 99"), ("PrintT", "Zero(s) == TRUE")] {
+        let example = Example::new("bad")
+            .change(MAPPING, "EXTENDS Queue", "EXTENDS Queue, TLC")
+            .change(MAPPING, "AddEv(e) ==", &format!("{with}\n\nAddEv(e) =="))
+            .change("QueueTrace.cfg", "INIT", &format!("CONSTANT {name} <- Zero\nINIT"));
+        match example.run() {
+            Err(_) => {}
+            Ok(t) => assert_eq!(t.journals[0].diverged.as_ref().map(|d| d.event), Some(4), "{name}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_design_file_that_is_a_link_out_of_the_repository_is_refused_by_name() {
+    let outside = tempfile::tempdir().expect("tempdir");
+    for name in [TRACE, "QueueTrace.cfg", "Queue.tla", MAPPING, KNOWN_BAD] {
+        let example = Example::new("good");
+        let to = outside.path().join(name);
+        std::fs::rename(example.root().join(name), &to).expect("move");
+        std::os::unix::fs::symlink(&to, example.root().join(name)).expect("link");
+        let why = example.errored();
+        assert!(why.contains(name) && why.contains("symbolic link that leaves"), "{name}: {why}");
+    }
+}
+
+/// One known-bad recording does not try every operator; the result says which it never reached.
+#[test]
+fn the_kinds_the_known_bad_recording_never_reached_are_named() {
+    if !tlc_here() {
+        return;
+    }
+    assert_eq!(Example::new("good").run().expect("an answer").unreached, ["finish"]);
+}
+
+/// A spec without `Naturals` may define `<` or `+` itself; that is its own, not the harness's.
+#[test]
+fn a_spec_that_defines_its_own_arithmetic_changes_no_result() {
+    if !tlc_here() {
+        return;
+    }
+    let want = Example::new("bad").diverged();
+    for own in ["a < b == FALSE", "a + b == a", "a .. b == {}", "PrintT(a) == TRUE"] {
+        let with = |which| Example::new(which).change("Queue.tla", "Nobody ==", &format!("{own}\n\nNobody =="));
+        assert_eq!(with("bad").diverged(), want, "{own}");
+        assert_eq!(with("good").run().expect("an answer").journals[0].diverged, None, "{own}");
+    }
+}
+
+#[test]
+fn a_cfg_that_replaces_a_symbol_is_refused() {
+    for symbol in ["+", "-.", "<"] {
+        let example = Example::new("bad").change("QueueTrace.cfg", "INIT", &format!("CONSTANT {symbol} <- Add\nINIT"));
+        assert!(example.errored().contains("replaces an operator that is a symbol"), "{}", example.errored());
+    }
+    let hidden = Example::new("bad").change("QueueTrace.cfg", "INIT", "TYPE_CONSTRAINT Small\nINIT");
+    assert!(hidden.errored().contains("has a TYPE_CONSTRAINT"), "{}", hidden.errored());
+}
+
+/// Nothing behind a link out of the repository is opened: what is in it does not show in the error.
+#[cfg(unix)]
+#[test]
+fn a_design_file_outside_the_repository_is_refused_before_it_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().expect("tempdir");
+    for name in [TRACE, "QueueTrace.cfg", "Queue.tla", MAPPING, KNOWN_BAD] {
+        let example = Example::new("good");
+        let to = outside.path().join(name);
+        std::fs::write(&to, b"\xff\xfe").expect("write");
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        std::fs::remove_file(example.root().join(name)).expect("remove");
+        std::os::unix::fs::symlink(&to, example.root().join(name)).expect("link");
+        let why = example.errored();
+        assert!(why.contains(name) && why.contains("symbolic link that leaves"), "{name}: {why}");
+    }
+}
+
+#[test]
+fn a_quoted_word_in_a_cfg_is_a_value_not_syntax() {
+    if !tlc_here() {
+        return;
+    }
+    let example = Example::new("good")
+        .change("QueueTrace.cfg", "\"c\"}", "\"NEXT\", \"<-\", \"CONSTRAINT\"}")
+        .recording(&[r#"{"seq":1,"kind":"add","job":"NEXT"}"#, r#"{"seq":2,"kind":"add","job":"<-"}"#]);
+    assert_eq!(example.run().expect("an answer").journals[0].diverged, None);
+}
+
+/// TLC prints the only variable of a state, proob's own here, without `/\`.
+#[test]
+fn a_design_without_variables_gets_an_answer() {
+    if !tlc_here() {
+        return;
+    }
+    let example = |job: &str| {
+        let add = format!(r#"{{"seq":2,"kind":"add","job":"{job}"}}"#);
+        let example = Example::new("good").recording(&[ADD_A, &add]);
+        write(example.root(), "Queue.tla", "---- MODULE Queue ----\nCONSTANT Jobs\nInit == TRUE\n====\n");
+        write(
+            example.root(),
+            MAPPING,
+            "---- MODULE QueueTrace ----\nEXTENDS Queue\nAddEv(e) == e.job \\in Jobs\n====\n",
+        );
+        write(example.root(), KNOWN_BAD, "{\"seq\":1,\"kind\":\"add\",\"job\":\"z\"}\n");
+        example.change(TRACE, "claim = \"ClaimEv\"\nfinish = \"FinishEv\"\nignore = [\"ping\"]\n", "")
+    };
+    assert_eq!(example("b").run().expect("an answer").journals[0].diverged, None);
+    let d = example("z").diverged();
+    assert_eq!((d.event, d.detail.expect("details").state), (2, Vec::<String>::new()));
 }
