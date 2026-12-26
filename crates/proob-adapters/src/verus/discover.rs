@@ -10,7 +10,7 @@ use crate::rust::manifest::{
 use crate::rust::scan as rust_scan;
 use crate::verus::scan::{Bound, scan};
 use crate::verus::{VerusAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, Uncovered, slashed};
+use crate::{AdapterError, Binding, Location, Uncovered, read_source, slashed};
 use proob_core::types::Kind;
 use proob_facts::ulid;
 use std::collections::BTreeSet;
@@ -46,7 +46,7 @@ pub fn bindings(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, Ada
         let files = binding_files(adapter, repo, &root_manifest, &pkg, &sources, toolchain.as_deref())?;
         let binding_hash = hash_of(repo, &files)?;
         for file in &sources {
-            for token in scan(&read(&file.abs)?).tokens {
+            for token in scan(&read_source(&file.abs)?).tokens {
                 let at = Location { path: file.rel.clone(), line: token.line };
                 match token.bound {
                     Bound::Item { id, item } => {
@@ -83,7 +83,7 @@ pub fn uncovered(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Uncovered>, 
         );
         for root in crate_roots(&pkg)? {
             for file in walk(repo, &root.file)? {
-                let text = read(&file.abs)?;
+                let text = read_source(&file.abs)?;
                 found.extend(token_lines(&text).map(|(line, id)| Uncovered {
                     id,
                     token: Location { path: file.rel.clone(), line },
@@ -104,10 +104,6 @@ fn token_lines(text: &str) -> impl Iterator<Item = (usize, u128)> + '_ {
         }
         ulid::decode(rest.trim_start().strip_prefix("proob:")?.trim_end()).ok().map(|id| (i + 1, id))
     })
-}
-
-fn read(path: &Path) -> Result<String, AdapterError> {
-    std::fs::read_to_string(path).map_err(|e| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() })
 }
 
 fn repo_relative(repo: &Path, abs: &Path) -> PathBuf {
@@ -134,7 +130,7 @@ fn walk(repo: &Path, root_file: &Path) -> Result<Vec<SourceFile>, AdapterError> 
         if !seen.insert(abs.clone()) {
             continue;
         }
-        let text = read(&abs)?;
+        let text = read_source(&abs)?;
         let is_root = out.is_empty();
         for decl in &rust_scan::scan(&text).mods {
             if let Some(child) = resolve_mod(&abs, is_root, decl) {

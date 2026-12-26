@@ -450,6 +450,26 @@ fn validate_fails_on_a_secret_pattern_naming_file_and_line() {
 }
 
 #[test]
+fn validate_reads_files_that_are_not_utf_8_and_leaves_binaries_alone() {
+    let repo = offline_repo();
+    repo.write("proob/config.toml", &format!("{CONFIG_TOML}\n[[adapters]]\nroot = \".\"\nlanguage = \"python\"\nrunner = \"pytest\"\nmutation_tool = \"mutmut\"\n"));
+    let write = |path: &str, bytes: &[u8]| std::fs::write(repo.root().join(path), bytes).expect("write");
+    write("legacy.py", b"# coding: windows-1251\nNAME = '\xcf\xf0\xe8'\n");
+    let token = b"proob:01J9Z3W1V8Q4K7N2M5R8T1X4A\n";
+    write("tool.bin", &[b"\x00\xff\n", &token[..]].concat());
+    repo.commit("legacy", NOW - DAY);
+    let out = run(repo.proob().arg("validate"));
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+
+    write("notes.txt", &[b"caf\xe9\n", &token[..]].concat());
+    repo.commit("notes", NOW - DAY);
+    let out = run(repo.proob().arg("validate"));
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("notes.txt:2: binding token"), "{}", out.stdout);
+    assert!(!out.stdout.contains("tool.bin"), "{}", out.stdout);
+}
+
+#[test]
 fn validate_rejects_a_malformed_binding_token_and_a_schema_error() {
     let repo = offline_repo();
     repo.write(

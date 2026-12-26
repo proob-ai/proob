@@ -102,6 +102,24 @@ fn a_root_below_the_repository_and_its_problems() {
     assert!(matches!(adapter.discover(root), Err(AdapterError::Duplicate { .. })));
 }
 
+#[test]
+fn an_imported_module_that_is_not_utf_8_still_brings_its_own_imports() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    write(root, "A.tla", "---- MODULE A ----\nEXTENDS B\n\\* proob:01K8V5NQ4A0F3R7Y2M9D6P1XWA\nInv == TRUE\n====\n");
+    write(root, "A.cfg", "INVARIANT Inv\n");
+    write(root, "C.tla", "---- MODULE C ----\n====\n");
+    let with = |name: &[u8]| {
+        let text = [b"---- MODULE B ----\n\\* caf", name, b"\nEXTENDS C\n====\n"].concat();
+        std::fs::write(root.join("B.tla"), text).expect("write");
+        TlaAdapter::at(".").discover(root).expect("discovery succeeds").remove(0)
+    };
+    let before = with(b"\xe9");
+    let files: Vec<PathBuf> = ["A.cfg", "A.tla", "B.tla", "C.tla"].iter().map(PathBuf::from).collect();
+    assert_eq!(before.files, files);
+    assert_ne!(with(b"\xe8").binding_hash, before.binding_hash);
+}
+
 // ---------------------------------------------------------------------------
 // Argv and config
 // ---------------------------------------------------------------------------

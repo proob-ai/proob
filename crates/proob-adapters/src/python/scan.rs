@@ -206,7 +206,9 @@ fn def_name(masked: &str) -> Option<String> {
     if !after.starts_with(char::is_whitespace) {
         return None;
     }
-    let name: String = after.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    // U+FFFD: a letter of a file that is not UTF-8 (`read_source`).
+    let in_name = |c: &char| c.is_alphanumeric() || ['_', '\u{fffd}'].contains(c);
+    let name: String = after.trim_start().chars().take_while(in_name).collect();
     (!name.is_empty()).then_some(name)
 }
 

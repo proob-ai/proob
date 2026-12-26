@@ -178,6 +178,70 @@ fn a_pytest_ini_wins_over_pyproject_in_the_binding_set() {
     );
 }
 
+/// `# coding: <name>` and these bytes, as a file in the copy.
+fn write_coded(root: &Path, rel: &str, coding: &str, body: &[u8]) {
+    std::fs::write(root.join(rel), [format!("# coding: {coding}\n").as_bytes(), body].concat()).expect("write");
+}
+
+#[test]
+fn an_unbound_file_in_another_encoding_stops_neither_discovery_nor_the_check() {
+    let copy = copy_fixture();
+    let before = discover(copy.path());
+    write_coded(copy.path(), "tests/legacy.py", "windows-1251", b"NAME = '\xcf\xf0\xe8\xe2\xe5\xf2'\n");
+    assert_eq!(discover(copy.path()), before);
+    let out = adapter()
+        .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(5)), Seed(11))
+        .expect("check runs");
+    assert!(matches!(out.outcome, CheckOutcome::NoCounterexample { .. }), "{:?}", out.outcome);
+}
+
+#[test]
+fn a_bound_test_in_a_latin_1_file_is_found_and_every_byte_of_it_counts() {
+    let copy = copy_fixture();
+    let with = |name: &[u8]| {
+        let label = format!("# proob:{C}\ndef test_");
+        let body =
+            [b"\"\"\"caf\xe9\"\"\"\nNAME = '", name, b"'\n\n", label.as_bytes(), b"name(): assert NAME\n"].concat();
+        write_coded(copy.path(), "tests/test_latin.py", "latin-1", &body);
+        binding(copy.path(), C)
+    };
+    let before = with(b"\xe9");
+    assert_eq!(before.check_ref, "tests/test_latin.py::test_name");
+    assert_eq!(before.token.to_string(), "tests/test_latin.py:5");
+    assert_ne!(with(b"\xe8").binding_hash, before.binding_hash, "both bytes read as U+FFFD");
+
+    let body = format!("# proob:{C}\ndef test_").into_bytes();
+    write_coded(copy.path(), "tests/test_latin.py", "latin-1", &[&body[..], b"\xe9t\xe9(): ...\n"].concat());
+    let named = adapter().discover(copy.path());
+    assert!(
+        matches!(&named, Err(AdapterError::Token { problem: TokenProblem::NonAsciiName { .. }, .. })),
+        "never bound as `test_`: {named:?}"
+    );
+}
+
+#[test]
+fn a_label_that_a_shift_jis_backslash_would_hide_is_an_error_and_one_on_line_1_after_a_bom_is_found() {
+    let copy = copy_fixture();
+    let label = format!("# proob:{C}\ndef test_name(): ...\n");
+    // The second byte of U+8868 is a backslash, here before the closing quotes.
+    let docstring = [b"\"\"\"\x95\x5c\"\"\"\n", label.as_bytes()].concat();
+    write_coded(copy.path(), "tests/test_coded.py", "shift_jis", &docstring);
+    let err = adapter().discover(copy.path()).expect_err("the label must not vanish").to_string();
+    assert!(err.contains("tests/test_coded.py: its encoding hides"), "{err}");
+    write_coded(copy.path(), "tests/test_coded.py", "shift_jis", &[b"NAME = '\x95\x5c'\n", label.as_bytes()].concat());
+    assert_eq!(binding(copy.path(), C).token.line, 3);
+
+    std::fs::write(copy.path().join("tests/test_coded.py"), format!("\u{feff}{label}")).expect("write");
+    assert_eq!(binding(copy.path(), C).token.line, 1);
+}
+
+#[test]
+fn a_pytest_configuration_in_another_encoding_is_in_the_binding_set() {
+    let copy = copy_fixture();
+    std::fs::write(copy.path().join("tests/tox.ini"), b"# caf\xe9\n[pytest]\n").expect("write");
+    assert!(binding(copy.path(), A).files.contains(&PathBuf::from("tests/tox.ini")));
+}
+
 #[test]
 fn a_versioned_token_is_rejected_with_file_and_line() {
     let copy = copy_fixture();

@@ -4,10 +4,10 @@
 //! and each bound test's binding set is computed by the rule in the module
 //! doc: the test file, the `conftest.py` files on its directory path, and
 //! the pytest configuration file that applies to it.
-use crate::python::scan::{Bound, scan};
+use crate::python::scan::{Bound, Token, scan};
 use crate::python::{PythonAdapter, check_ref};
 use crate::rust::discover::hash_of;
-use crate::{AdapterError, Binding, Location, TokenProblem};
+use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
@@ -32,9 +32,8 @@ pub fn bindings(adapter: &PythonAdapter, repo: &Path) -> Result<Vec<Binding>, Ad
     let root = adapter.root_in(repo);
     let mut bindings: Vec<Binding> = Vec::new();
     for rel in python_files(&root)? {
-        let text = read(&root.join(&rel))?;
         let test_file = rel.file_name().and_then(|n| n.to_str()).is_some_and(is_test_file);
-        for token in scan(&text).tokens {
+        for token in tokens(&root.join(&rel))? {
             let at = Location { path: adapter.repo_relative(&rel), line: token.line };
             match token.bound {
                 Bound::Problem(problem) => return Err(AdapterError::Token { at, problem }),
@@ -65,8 +64,25 @@ fn binding(
     Ok(Binding { id, kind: Kind::Test, check_ref: check_ref(rel, function), files, binding_hash, token })
 }
 
-fn read(path: &Path) -> Result<String, AdapterError> {
-    std::fs::read_to_string(path).map_err(|e| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() })
+/// The tokens of a source file. In Shift-JIS, GBK and Big5 the second byte of
+/// a character can be a backslash, which would escape the quote after it and
+/// hide the labels below: when it matters whether such a byte is one, proob
+/// cannot tell, and says so.
+fn tokens(path: &Path) -> Result<Vec<Token>, AdapterError> {
+    let text = read_source(path)?;
+    let tokens = scan(&text).tokens;
+    if !text.contains('\u{fffd}') {
+        return Ok(tokens);
+    }
+    let pairs = std::iter::once(' ').chain(text.chars()).zip(text.chars());
+    let without: String = pairs.filter(|(before, c)| *c != '\\' || before.is_ascii()).map(|(_, c)| c).collect();
+    if scan(&without).tokens != tokens {
+        return Err(AdapterError::Io {
+            path: path.to_path_buf(),
+            message: "its encoding hides where a string ends, so proob cannot tell which labels count; save the file as UTF-8".into(),
+        });
+    }
+    Ok(tokens)
 }
 
 /// Every `.py` file under `root`, root-relative, sorted by path.
@@ -143,9 +159,9 @@ pub fn config_in(dir: &Path) -> Option<&'static str> {
     CONFIG_FILES.into_iter().find(|name| {
         let path = dir.join(name);
         match *name {
-            "pyproject.toml" => std::fs::read_to_string(&path).is_ok_and(|t| has_pytest_table(&t)),
-            "tox.ini" => has_section(&path, "[pytest]"),
-            "setup.cfg" => has_section(&path, "[tool:pytest]"),
+            "pyproject.toml" => configures(&path, has_pytest_table),
+            "tox.ini" => configures(&path, |t| has_section(t, "[pytest]")),
+            "setup.cfg" => configures(&path, |t| has_section(t, "[tool:pytest]")),
             _ => path.is_file(),
         }
     })
@@ -160,8 +176,14 @@ fn has_pytest_table(text: &str) -> bool {
     }
 }
 
-fn has_section(path: &Path, header: &str) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|t| t.lines().any(|l| l.trim() == header))
+/// Whether the file is there and `says` so. One that cannot be read counts, so
+/// that hashing the binding set reports it.
+fn configures(path: &Path, says: impl Fn(&str) -> bool) -> bool {
+    path.is_file() && read_source(path).map_or(true, |text| says(&text))
+}
+
+fn has_section(text: &str, header: &str) -> bool {
+    text.lines().any(|l| l.trim() == header)
 }
 
 #[cfg(test)]

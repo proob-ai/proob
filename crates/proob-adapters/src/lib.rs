@@ -349,6 +349,17 @@ pub enum TokenProblem {
     NoTlaConfig { config: String },
 }
 
+/// A source file as the scanners read it. Labels are ASCII, so bytes that are
+/// not UTF-8 become U+FFFD and hide none; a byte order mark would hide one on
+/// line 1. For scanning only: hashes are over the file's bytes, and text that
+/// is written back must be read strictly.
+pub(crate) fn read_source(path: &Path) -> Result<String, AdapterError> {
+    let bytes =
+        std::fs::read(path).map_err(|e| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() })?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
 /// The problem of a token that would bind `next` although the first test
 /// declared in the comments between them (0-based lines) is another one.
 /// `declares` names the test a line of source declares. An old version of `next` itself

@@ -8,7 +8,7 @@ use crate::go::scan::scan;
 use crate::go::{GoAdapter, check_ref};
 use crate::python::discover::entries;
 use crate::rust::discover::hash_of;
-use crate::{AdapterError, Binding, Location, TokenProblem};
+use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
 use proob_core::types::Kind;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ pub fn bindings(adapter: &GoAdapter, repo: &Path) -> Result<Vec<Binding>, Adapte
     let mut bindings = Vec::new();
     let mut directories: BTreeMap<PathBuf, Directory> = BTreeMap::new();
     for file in files {
-        let text = read(&file)?;
+        let text = read_source(&file)?;
         let rel = file.strip_prefix(&root).unwrap_or(&file);
         for token in scan(&text) {
             let at = Location { path: adapter.repo_relative(rel), line: token.line };
@@ -77,12 +77,6 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), AdapterError> {
     Ok(())
 }
 
-fn read(path: &Path) -> Result<String, AdapterError> {
-    let bytes =
-        std::fs::read(path).map_err(|e| AdapterError::Io { path: path.to_path_buf(), message: e.to_string() })?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 /// The Go files of one directory: its test files by name, and the code under test.
 struct Directory {
     tests: Vec<(String, GoFile)>,
@@ -93,7 +87,7 @@ impl Directory {
     fn read(dir: &Path) -> Result<Directory, AdapterError> {
         let (mut tests, mut code) = (Vec::new(), Vec::new());
         for path in entries(dir)?.iter().filter(|p| is_go_file(p) && p.is_file()) {
-            let file = GoFile::read(&read(path)?);
+            let file = GoFile::read(&read_source(path)?);
             match path.file_name().and_then(|n| n.to_str()) {
                 Some(name) if is_test_file(path) => tests.push((name.to_string(), file)),
                 _ => code.push(file),

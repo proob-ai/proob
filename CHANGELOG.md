@@ -17,6 +17,22 @@ version as a comment.
   first day; when a document, an example or a test shows the behaviour, the
   proposal names the place, so you can reject it if it is intended.
 
+### Fixed
+
+- One source file that is not UTF-8 no longer stops proob for the whole
+  repository. `proob validate` and `proob run check` ended with "stream did not
+  contain valid UTF-8" when, say, a single test file declared
+  `coding: windows-1251`. proob now finds labels in such files too, and any
+  changed byte still changes the binding hash. One case stays an error: a
+  Shift-JIS, GBK or Big5 file where proob cannot tell where a string ends, and
+  so which labels count. Save that file as UTF-8.
+- A label on the first line of a file that starts with a byte order mark is
+  found. Before, it was ignored without a message.
+- A `tox.ini`, `setup.cfg` or `pyproject.toml` with pytest settings that is not
+  UTF-8 now counts as part of the check, so a change to it is noticed.
+- `proob validate` also reports malformed labels in text files that are not
+  UTF-8. Before, it skipped those files.
+
 ## v0.2.6 (2026-12-25)
 
 Upgrade from v0.2.5 if you rely on the gate with Kani or Verus: it can pass
