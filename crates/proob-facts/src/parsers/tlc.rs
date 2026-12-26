@@ -88,6 +88,8 @@ const TRACE_INTROS: [&str; 2] =
 const VERSION: &str = "TLC2 Version ";
 /// `<N> states generated, <M> distinct states found, <K> states left on queue.`
 const DISTINCT: (&str, &str) = (" states generated, ", " distinct states found");
+const EXPLORED: &str = ", 0 states left on queue.";
+const DEPTH: &str = "The depth of the complete state graph search is ";
 const DETAIL_LINES: usize = 6;
 
 /// The class of one run, from its stdout and stderr.
@@ -258,6 +260,34 @@ fn is_state_line(line: &str) -> bool {
     line.starts_with("/\\ ") || line.starts_with([' ', '\t']) && !line.trim().is_empty() || lone
 }
 
+/// The length in states of the longest shortest path of a search that explored
+/// everything: `None` when TLC left states on its queue or did not say. TLC
+/// quotes and escapes whatever a spec prints, so no spec can write this line.
+pub fn depth(stdout: &str) -> Option<usize> {
+    let mut found = stdout.lines().filter_map(|l| l.strip_prefix(DEPTH)?.strip_suffix('.')?.parse().ok());
+    let explored = stdout.lines().rfind(|l| l.contains(DISTINCT.1))?.ends_with(EXPLORED);
+    found.next().filter(|_| explored && found.next().is_none())
+}
+
+/// The numbers of each `<<"tag", 3, 17>>` line that `PrintT` wrote, in order.
+pub fn printed(stdout: &str, tag: &str) -> Vec<Vec<usize>> {
+    let start = format!("<<\"{tag}\", ");
+    let numbers =
+        |l: &str| l.trim_end().strip_prefix(&start)?.strip_suffix(">>")?.split(", ").map(|n| n.parse().ok()).collect();
+    stdout.lines().filter_map(numbers).collect()
+}
+
+/// The variables of one state of a trace, each `name = value`, without the
+/// state's header. TLC writes `/\` before each, unless there is only one.
+pub fn variables(state: &str) -> Vec<String> {
+    let body = state.split_once('\n').map_or("", |(_, body)| body);
+    match body.strip_prefix("/\\ ") {
+        Some(all) => all.split("\n/\\ ").map(str::to_string).collect(),
+        None if body.is_empty() => Vec::new(),
+        None => vec![body.to_string()],
+    }
+}
+
 /// The TLC release a run printed, from `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`.
 pub fn version(stdout: &str) -> Option<String> {
     stdout.lines().find_map(|l| l.strip_prefix(VERSION)).map(|v| v.trim().to_string())
@@ -389,6 +419,26 @@ mod tests {
         ];
         let blocks: Vec<String> = states(&lines).iter().map(|b| b.join("\n")).collect();
         assert_eq!(all(&blocks), "State 1: <Initial predicate>\nx = 0\nState 2: <Inc>\nx = 1\nBack to state 1: <Inc>");
+    }
+
+    #[test]
+    fn the_depth_is_that_of_a_search_that_explored_everything() {
+        let out = read("no_error.stdout.txt");
+        assert!(depth(&out).is_some_and(|d| d > 1));
+        assert_eq!(depth(&out.replace(", 0 states left", ", 3 states left")), None);
+        assert_eq!(depth(&format!("{out}{DEPTH}2.\n")), None, "two depths are none");
+        assert_eq!(depth(&format!("\"{DEPTH}2.\"\n{out}")), depth(&out), "a printed string is quoted");
+        assert_eq!(depth(""), None);
+    }
+
+    #[test]
+    fn printed_numbers_and_state_variables_are_read_by_name() {
+        let out = "<<\"k\", 1>>\n<<\"kk\", 9>>\nProgress\n<<\"k\", 2, 30>>\n<<\"k\", x>>\n";
+        assert_eq!(printed(out, "k"), [vec![1], vec![2, 30]]);
+        let state = "State 2: <A>\n/\\ q = << 1,\n   2 >>\n/\\ l = 1";
+        assert_eq!(variables(state), ["q = << 1,\n   2 >>", "l = 1"]);
+        assert_eq!(variables("State 1: <Initial predicate>\nl = 1"), ["l = 1"], "a lone variable has no conjunction");
+        assert_eq!(variables("State 1: <Initial predicate>"), Vec::<String>::new());
     }
 
     /// `n` states, `State <i>: <Step>` with two variables each.
