@@ -72,13 +72,20 @@ fn rapid_failures(
     adapter: &GoAdapter,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), AdapterError> {
-    let saved = root.join(dir).join("testdata/rapid");
-    if !saved.is_dir() || saved.is_symlink() {
+    let testdata = root.join(dir).join("testdata");
+    if safe_directory(&testdata)?.is_none() {
+        return Ok(());
+    }
+    let saved = testdata.join("rapid");
+    if safe_directory(&saved)?.is_none() {
         return Ok(());
     }
     for directory in entries(&saved)? {
         let Some(name) = directory.file_name().and_then(|n| n.to_str()) else { continue };
-        if directory.is_symlink() || !directory.is_dir() || (name != test && !name.starts_with(&format!("{test}_"))) {
+        if name != test && !name.starts_with(&format!("{test}_")) {
+            continue;
+        }
+        if safe_directory(&directory)?.is_none() {
             continue;
         }
         let prefix = format!("{name}-");
@@ -87,13 +94,36 @@ fn rapid_failures(
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".fail"));
-            if !path.is_symlink() && path.is_file() && is_failure {
+            if !is_failure {
+                continue;
+            }
+            let metadata = safe_metadata(&path)?;
+            if metadata.is_some_and(|m| m.is_file()) {
                 let rel = path.strip_prefix(root).unwrap_or(&path);
                 out.push(adapter.repo_relative(rel));
             }
         }
     }
     Ok(())
+}
+
+/// Rapid follows links while globbing saved failures. Proob cannot safely bind
+/// whatever a link reaches, so stop before following it instead of preserving
+/// evidence that omits an input Rapid can consume.
+fn safe_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, AdapterError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(AdapterError::Io {
+            path: path.to_path_buf(),
+            message: "Rapid can read this saved failure through a symbolic link, but proob cannot bind files outside the Go project; replace the link with a regular file or directory inside the project".into(),
+        }),
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(AdapterError::Io { path: path.to_path_buf(), message: error.to_string() }),
+    }
+}
+
+fn safe_directory(path: &Path) -> Result<Option<std::fs::Metadata>, AdapterError> {
+    Ok(safe_metadata(path)?.filter(std::fs::Metadata::is_dir))
 }
 
 /// Go ignores a name that starts with `.` or `_`: an editor's lock link, a parked file.

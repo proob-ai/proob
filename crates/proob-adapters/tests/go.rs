@@ -154,10 +154,51 @@ fn rapids_saved_examples_are_part_of_the_check() {
     assert_ne!(added.binding_hash, before.binding_hash, "adding a replay invalidates the old record");
 
     std::fs::write(dir.path().join("testdata/rapid/TestX/TestX-1.fail"), "saved input two\n").expect("write");
-    assert_ne!(bound(dir.path(), A).binding_hash, added.binding_hash, "editing a replay invalidates the record");
+    let edited = bound(dir.path(), A);
+    assert_ne!(edited.binding_hash, added.binding_hash, "editing a replay invalidates the record");
 
     std::fs::remove_file(dir.path().join("testdata/rapid/TestX/TestX-1.fail")).expect("remove");
-    assert_ne!(bound(dir.path(), A).binding_hash, added.binding_hash, "deleting a replay invalidates the record");
+    let deleted = bound(dir.path(), A);
+    assert_ne!(deleted.binding_hash, added.binding_hash, "deleting a replay invalidates the recorded version");
+    assert_ne!(
+        deleted.binding_hash, edited.binding_hash,
+        "deleting a replay invalidates the immediately preceding version"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rapid_replays_reached_through_symlinks_stop_discovery() {
+    use std::os::unix::fs::symlink;
+
+    let test = test_file(PASSES, "");
+    let rejected = |link: &str, target: &str, directories: &[&str]| {
+        let dir = module(&[("x_test.go", &test)]);
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        for path in directories {
+            std::fs::create_dir_all(outside.path().join(path)).expect("outside directory");
+        }
+        std::fs::write(outside.path().join("payload"), "outside fixture sentinel\n").expect("outside payload");
+        let at = dir.path().join(link);
+        std::fs::create_dir_all(at.parent().expect("link parent")).expect("inside directory");
+        symlink(outside.path().join(target), &at).expect("link");
+        match GoAdapter::at(".").discover(dir.path()) {
+            Err(AdapterError::Io { path, message }) => {
+                assert_eq!(path, at);
+                assert!(
+                    message.contains("replace the link with a regular file or directory inside the project"),
+                    "{message}"
+                );
+                assert!(!message.contains("outside fixture sentinel"), "the target was read: {message}");
+            }
+            other => panic!("did not reject {link}: {other:?}"),
+        }
+    };
+
+    rejected("testdata", ".", &["rapid/TestX"]);
+    rejected("testdata/rapid", ".", &["TestX"]);
+    rejected("testdata/rapid/TestX", ".", &[]);
+    rejected("testdata/rapid/TestX/TestX-renamed.fail", "payload", &[]);
 }
 
 #[test]
