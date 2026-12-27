@@ -118,6 +118,8 @@ pub struct Row {
     pub severity: SeverityName,
     pub rationale: String,
     pub outcome: Outcome,
+    /// The newest check run errored, whatever `outcome` shows of an earlier one.
+    pub errored_last: bool,
     pub strength: Strength,
 }
 
@@ -177,8 +179,8 @@ fn row(
     records: &[RunResultRecord],
     p: &LoadedProperty,
 ) -> Result<Row, CliError> {
-    let (outcome, strength) = match d.filter(|d| d.binding(p.id).is_some()) {
-        None => (Outcome::NoTest, Strength::NotScored),
+    let (outcome, errored_last, strength) = match d.filter(|d| d.binding(p.id).is_some()) {
+        None => (Outcome::NoTest, false, Strength::NotScored),
         Some(d) => {
             let bindings = d.bindings();
             let h = with_offline_backend(ws, Some(&bindings), |b| hashes(ws, b, p, config.waiver_max_days))?;
@@ -198,6 +200,7 @@ fn row(
             };
             (
                 primary.map_or(Outcome::NotRun, |r| outcome_of(&r.outcome, r.replay.as_ref())),
+                errored_last(&current),
                 score.map_or(unscored, |r| strength_of(&r.outcome)),
             )
         }
@@ -209,6 +212,7 @@ fn row(
         severity: p.file.severity,
         rationale: p.file.rationale.clone(),
         outcome,
+        errored_last,
         strength,
     })
 }
@@ -218,6 +222,12 @@ fn row(
 fn primary<'a>(current: &[&'a RunResultRecord]) -> Option<&'a RunResultRecord> {
     let checks = || current.iter().copied().filter(|r| r.kind != EvidenceKind::Score);
     checks().rfind(|r| matches!(outcome_of(&r.outcome, None), Outcome::Fails { .. })).or_else(|| checks().next_back())
+}
+
+/// Whether the newest check run on this content and binding gave no result.
+fn errored_last(current: &[&RunResultRecord]) -> bool {
+    let last = current.iter().rfind(|r| r.kind != EvidenceKind::Score);
+    last.is_some_and(|r| matches!(r.outcome, OutcomeRecord::Errored { .. }))
 }
 
 fn seed(replay: Option<&Replay>) -> Option<String> {
@@ -548,6 +558,9 @@ mod tests {
         assert_eq!(primary(&[&fail, &err, &pass]), Some(&fail));
         assert_eq!(primary(&[&pass, &err]), Some(&err), "with no failure, the newest run");
         assert_eq!(primary(&[]), None);
+        assert_eq!(primary(&[&fail, &err]), Some(&fail), "an error does not hide it either");
+        assert!(errored_last(&[&fail, &err]) && errored_last(&[&pass, &err]));
+        assert!(!errored_last(&[&err, &fail]) && !errored_last(&[&err, &pass]) && !errored_last(&[]));
     }
 
     #[test]
@@ -577,6 +590,7 @@ mod tests {
             severity: SeverityName::High,
             rationale: "r".into(),
             outcome,
+            errored_last: false,
             strength,
         }
     }

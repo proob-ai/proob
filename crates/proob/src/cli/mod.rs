@@ -420,9 +420,9 @@ fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
                 .unwrap_or_default()
         );
     } else if ok {
-        let not_run = validate::not_run(&ws);
+        let (to_run, errored) = validate::to_run(&ws);
         // On the first line too: `validate | head -1` hides the hint below.
-        let stale = match not_run {
+        let stale = match to_run {
             0 => String::new(),
             n => format!("; {n} check{} without a current recorded run", vocab::plural(n as u64)),
         };
@@ -439,9 +439,14 @@ fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
             );
             unchecked.iter().for_each(|u| println!("  proob:{}  {}", u.id, u.title));
         }
-        if not_run > 0 {
+        if to_run > 0 {
+            let retry = match errored {
+                0 => String::new(),
+                1 => ", of which 1 errored and needs a retry".to_string(),
+                n => format!(", of which {n} errored and need a retry"),
+            };
             println!(
-                "labelled, but no recorded run here of the check as it is now: {not_run}. A label alone checks nothing; run and record with:\n  {} run check --all --record",
+                "labelled, but no recorded run here of the check as it is now: {to_run}{retry}. A label alone checks nothing; run and record with:\n  {} run check --all --record",
                 called_as(common)
             );
         }

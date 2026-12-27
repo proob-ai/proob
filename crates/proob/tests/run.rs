@@ -117,6 +117,13 @@ fn validate_counts_the_labelled_checks_without_a_recorded_run() {
     assert_eq!(ok(&validate()), "proob validate: ok (4 property files)");
     assert_eq!(json(), before, "--json does not change with the runs");
 
+    // A pass, then a run that finds no cargo (the sandbox PATH holds only git), then a retry.
+    let out = run(r.repo.proob().args(["run", "check", A, "--record"]));
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert_eq!(ok(&validate()), "proob validate: ok (4 property files; 1 check without a current recorded run)");
+    assert_eq!(run(r.proob().args(["run", "check", A, "--record"])).code, 0);
+    assert_eq!(ok(&validate()), "proob validate: ok (4 property files)");
+
     let test = r.repo.read("tests/props.rs");
     r.repo.write("tests/props.rs", &format!("{test}\n// edited\n"));
     let after = validate();

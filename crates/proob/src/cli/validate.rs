@@ -75,10 +75,14 @@ pub fn run(ws: &Workspace, repo: &dyn Repo) -> Result<Findings, CliError> {
     Ok(Findings { problems, unchecked })
 }
 
-/// How many labelled checks have no recorded local run of the files as they are
-/// now. Only a hint, so a tree it cannot be worked out for counts none.
-pub fn not_run(ws: &Workspace) -> usize {
-    rows(&ws.root).map_or(0, |rows| rows.iter().filter(|r| r.outcome == Outcome::NotRun).count())
+/// The labelled checks to run: how many in all, and how many of those because
+/// the newest run errored. The others have no recorded local run of the rule
+/// and the check as they are now. Only a hint, so a tree it cannot be worked
+/// out for counts none.
+pub fn to_run(ws: &Workspace) -> (usize, usize) {
+    let rows = rows(&ws.root).unwrap_or_default();
+    let errored = rows.iter().filter(|r| r.errored_last).count();
+    (rows.iter().filter(|r| r.errored_last || r.outcome == Outcome::NotRun).count(), errored)
 }
 
 fn check_config(ws: &Workspace, problems: &mut Vec<Problem>) -> Result<Config, CliError> {
