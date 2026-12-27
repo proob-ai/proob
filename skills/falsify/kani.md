@@ -146,7 +146,8 @@ the test (step 6).
   default-branch run records `verified` and a score at the floor.
 - `proof_failed`: Kani found an input that breaks the statement. It is a bug, reported exactly
   as a counterexample in `SKILL.md`, step 5: quote `outcome.diagnostics` verbatim (the failed check and its
-  location), give the two exits, and stop; until an exit is taken the gate shows the property as
+  location), give the two exits, and end the work on this property, not the run: go on with the next
+  one (`SKILL.md`, step 5). Until an exit is taken the gate shows the property as
   `Broken (proof failed on this PR)`. Never fall back to a test from it, even though a test
   might pass and turn the PR green: a sampled test that misses the input hides a known failure.
 - `errored`: quote `outcome.reason`, then read its first words:

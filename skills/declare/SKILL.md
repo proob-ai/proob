@@ -20,9 +20,11 @@ text, an issue number (`#123`), or a URL.
 
 Take one rule all the way before you propose a second: write it (step 4),
 validate it (step 5), then run `/proob:falsify <ULID>`, which ends when proob
-itself has run the check and recorded the result. Then come back for the next
-rule, up to the cap, and last for the pull request (step 6). When money or time
-is short, do fewer rules, never fewer steps, and say which ones you left out.
+itself has run the check and recorded the result. A counterexample is such a
+result: report it, leave the code and the rule to the human, and go on. Then
+come back for the next rule, up to the cap, and last for the pull request (step
+6). When money or time is short, do fewer rules, never fewer steps, and say
+which ones you left out.
 
 When the user asked only for proposals, or proob has no adapter for the
 language, do not run falsify: do steps 3 to 5 for all of them, then step 6.

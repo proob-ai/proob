@@ -538,6 +538,25 @@ mod tests {
         assert!(report.contains("`/proob:falsify <id>`") && report.contains("`/proob:declare`"), "{report}");
         assert!(between(&falsify, "## 6. Open the pull request", "## Words").contains("`/proob:verify <id>`"));
 
+        // A counterexample ends the work on its property, not the run.
+        let kani = skill("falsify/kani.md");
+        let tla = skill("falsify/tla.md");
+        let found = [
+            between(report, "- `counterexample`:", "- `errored`:"),
+            between(&kani, "- `proof_failed`:", "- `errored`:"),
+            between(&tla, "- `violation`:", "- `errored`:"),
+        ];
+        for text in found {
+            assert!(text.contains("the work on this property, not the run"), "{text}");
+            assert!(!text.contains("Then stop") && !text.contains("and stop"), "{text}");
+        }
+        assert!(report.contains("Next command, after a counterexample too"), "{report}");
+        assert!(report.contains("lists every open counterexample first"), "{report}");
+        assert!(first.contains("A counterexample is such a result"), "{first}");
+        for tool in [kani, tla] {
+            assert!(tool.contains("was not found …\" | stop and quote it"), "a missing toolchain still stops");
+        }
+
         let summary = skill("sense/SKILL.md");
         assert!(summary.contains("Name `/proob:declare` as the next step"), "sense names declare");
         for name in ["declare", "falsify"] {

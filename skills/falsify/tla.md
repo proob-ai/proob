@@ -145,7 +145,8 @@ repository.
   last states), then say in one plain sentence what the trace does in the scoped code's terms.
   Give the human exactly two exits: the design is wrong (fix the code, and the spec with it, so
   the action models what the code now does), or the statement is wrong (amend it as a new PR to
-  the property file, which re-enters review). Then stop. Until an exit is taken the gate shows the
+  the property file, which re-enters review). That ends the work on this property, not the run: touch neither the
+  code, the property nor the spec, and go on with the next one (`SKILL.md`, step 5). Until an exit is taken the gate shows the
   property as `Broken (violation on this PR)` on any PR that carries the binding. Never weaken
   the invariant, drop an action, or shrink a constant so the trace disappears.
 - `errored`: quote `outcome.reason`, then read its first words:

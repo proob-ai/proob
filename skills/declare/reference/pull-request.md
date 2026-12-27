@@ -12,6 +12,9 @@ without a property after your proposals.
 In shadow (the file `.proob-shadow` exists at the root): skip branch, commit,
 push, and PR; print nothing about reviewers; the files stay in shadow.
 
+A rule whose check found a counterexample is proposed like the others: the
+reviewer decides whether the code or the rule is wrong.
+
 Write the PR body (or, on the current branch, the PR-body section) to
 `proob/.cache/declare/pr-body.md` from
 [pr-body.md](pr-body.md): read that file first and keep
@@ -53,7 +56,8 @@ the gate's next run will list the proposals as `Proposed`.
 
 ## 7. Report
 
-In this order: the mode line (step 0); the `proob validate` line; the
+In this order: the mode line (step 0); every open counterexample, with its two
+exits; the `proob validate` line; the
 `headline` from `proob status --json` with its verification state ("local,
 unverified" when it is not `verified`); each proposal as `<ULID> —
 <statement> — <severity> — <scope>`, with its `kind` when it has one (and,

@@ -120,8 +120,9 @@ committed: the gate and the evidence run replay that and nothing else. When a Ru
 compile, or is not found, for lack of a cargo feature, `rust.md` names the one setting to add.
 Never run the check in a scratch copy, or with flags of your own, and report that as its result.
 
-After the run, `validate` no longer counts this check under "no recorded run". If it does, the
-run was not recorded: this step is not done.
+After the run, `validate` again: it counts the checks with "no recorded run here of the check as it
+is now". None means this step is done. A label or an edit in a file that holds an earlier check
+makes that check's run out of date: run the same command again for that id, and report the new run.
 
 ## 5. Report the outcome, in proob's words
 
@@ -135,9 +136,9 @@ Quote the JSON `outcome` and `replay` fields. The wording per `outcome.result`:
 - `counterexample`: give `outcome.witness` and `replay.seed` verbatim, the replay command
   `proob run check <id> --seed <seed> --budget <replay.cases>` (no `--budget` when `replay.cases` is
   absent; without a `replay`, the test generated no inputs, so give the command with no seed), and exactly two exits for the human: fix the code, or amend
-  the statement as a new PR to the property file, which re-enters review. Then stop. You do not
-  pick an exit, do not edit the property file, do not loosen the generators or the assertion, and
-  do not add `#[ignore]`. Until an exit is taken the gate will show this property as
+  the statement as a new PR to the property file, which re-enters review. That ends the work on this property, not the run. You do not
+  pick an exit, do not edit the code or the property file, do not loosen the generators or the
+  assertion, and do not add `#[ignore]`. Until an exit is taken the gate will show this property as
   `Broken (counterexample on this PR)` on any PR that carries the binding.
   Then say, in one plain sentence, whether the input is one the code meets in real use. When it
   only fails on an extreme input (a timestamp near 2^53, an infinity or NaN, a megabyte-long
@@ -150,9 +151,10 @@ Quote the JSON `outcome` and `replay` fields. The wording per `outcome.result`:
   that begins "not tested: …" means the test ran and tried nothing (a skip, `#[ignore]`, an early
   return, an empty table): never report it as a pass; make the test generate inputs.
 
-After a counterexample you stop here. Otherwise the next command, while there is time and money, is
-`/proob:falsify <id>` for the next property without a check, or `/proob:declare` when the user
-asked for more rules. After the last one, step 6.
+Next command, after a counterexample too, while there is time and money: `/proob:falsify <id>` for
+the next property without a check, or `/proob:declare` when the user asked for more rules. After
+the last one, step 6. Your final report lists every open counterexample first, each with its two
+exits.
 
 ## 6. Open the pull request
 

@@ -3,6 +3,9 @@
 Step 6 of falsify. When the proposals these checks bind are not committed yet, commit them first
 (`/proob:declare`, step 6) and branch from that branch.
 
+A check with a counterexample, a failed proof or a violation goes into the pull request like the
+others: its row says so, and the gate shows the property as `Broken` until an exit is taken.
+
 Branch `proob/falsify-<YYYY-MM-DD>`; commit only the test, harness, and spec files (a model's
 `.tla` modules and `.cfg` under `proob/specs/`), plus a fallback's
 property file and a `features` line you added to `proob/config.toml` (step 4; nothing else in

@@ -58,7 +58,8 @@ version as a comment.
 - `/proob:declare` and `/proob:falsify` take one rule all the way to a recorded
   check before the next one, and write the pull request last. With little time
   or money they do fewer rules, not fewer steps. If you ask only for proposals,
-  you still get only proposals. `/proob:falsify` now uses a test you already
+  you still get only proposals. A counterexample ends the work on its rule, not
+  the run: it is reported, and the agent goes on. `/proob:falsify` now uses a test you already
   have when it fits the rule: it reads the test against the statement, labels
   it, and lets proob run it. What only some runs need (Kani, TLA+, Rust and Go
   details, the pull request) moved to files read only then.
