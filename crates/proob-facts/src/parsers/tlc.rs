@@ -15,7 +15,9 @@
 //! Classification fails closed: `NoError` needs the completion line, no
 //! `Error:` line at all, and at least one distinct state in TLC's
 //! `<N> states generated, <M> distinct states found` line (none is
-//! `NoStates`: the property held over nothing; no such line is `Unrecognised`); a violation needs exactly one recognised error and
+//! `NoStates`: the property held over nothing; no such line is `Unrecognised`),
+//! and none of the warnings that say TLC can have missed a violation
+//! (`MayMiss`); a violation needs exactly one recognised error and
 //! nothing else TLC calls an error; anything else is `Unrecognised`, never a
 //! pass and never a violation. The exit code is the adapter's to check.
 
@@ -27,6 +29,9 @@ pub enum Class {
     /// TLC completed without error over zero distinct states: `Init` (or a
     /// `CONSTRAINT`) admits no state, so every property holds vacuously.
     NoStates,
+    /// TLC completed without error, but warned that it can have missed a
+    /// violation for this reason.
+    MayMiss(Blind),
     /// A state violates the invariant `invariant`; `trace` is every state
     /// of the error trace, in order, one string each (render with `trace`).
     InvariantViolated {
@@ -69,6 +74,27 @@ pub enum Class {
     },
 }
 
+/// Why TLC can miss a violation in a run it completes without error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blind {
+    /// A `CONSTRAINT` or `ACTION_CONSTRAINT` under a liveness property: it can
+    /// cut off every fair behaviour, and then any liveness property holds.
+    Constraint,
+    /// `SYMMETRY` under a liveness property.
+    Symmetry,
+    /// The subscript `v` of the spec's `[][Next]_v` leaves out a variable, so
+    /// the spec allows steps that change it while TLC tries only `Next`'s.
+    Subscript,
+}
+
+/// How each warning of the pinned TLC that means this begins. Its others are
+/// about speed, printing, or a step the spec rules out.
+const BLIND: [(&str, Blind); 4] = [
+    ("Warning: Declaring state or action constraints during liveness checking is dangerous", Blind::Constraint),
+    ("Warning: Declaring symmetry during liveness checking is dangerous", Blind::Symmetry),
+    ("Warning: The subscript of the next-state relation specified by the specification", Blind::Subscript),
+    ("Warning: TLC could not determine if the subscript of the next-state relation contains", Blind::Subscript),
+];
 const NO_ERROR: &str = "Model checking completed. No error has been found.";
 const INVARIANT: &str = "Error: Invariant ";
 const PROPERTIES: [&str; 2] = ["Error: Action property ", "Error: Property "];
@@ -115,13 +141,19 @@ pub fn classify(stdout: &str, stderr: &str) -> Class {
     match (completed, errors.as_slice()) {
         (true, []) => match distinct_found(&lines) {
             Some(0) => Class::NoStates,
-            Some(_) => Class::NoError,
+            Some(_) => blind(&lines).map_or(Class::NoError, Class::MayMiss),
             None => unrecognised("a completion line but no count of distinct states", &lines),
         },
         (false, [(at, line)]) => violation(&lines, *at, line),
         (_, []) => unrecognised("no completion line and no error", &lines),
         _ => unrecognised(&errors.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("; "), &lines),
     }
+}
+
+/// Whether TLC warned that it can have missed a violation, however it broke the lines.
+fn blind(lines: &[&str]) -> Option<Blind> {
+    let said = lines.iter().flat_map(|l| l.split_whitespace()).collect::<Vec<_>>().join(" ");
+    BLIND.iter().find(|(warning, _)| said.contains(warning)).map(|(_, why)| *why)
 }
 
 /// `M` of TLC's last `<N> states generated, <M> distinct states found` line.
@@ -380,6 +412,15 @@ mod tests {
         assert_eq!(distinct_found(&read("no_error.stdout.txt").lines().collect::<Vec<_>>()), Some(10));
         let no_count = format!("{NO_ERROR}\n");
         assert!(matches!(classify(&no_count, ""), Class::Unrecognised { .. }), "no count of states fails closed");
+    }
+
+    #[test]
+    fn a_complete_run_that_can_have_missed_a_violation_is_no_pass() {
+        assert_eq!(captured("may_miss_constraint"), Class::MayMiss(Blind::Constraint));
+        assert_eq!(captured("may_miss_symmetry"), Class::MayMiss(Blind::Symmetry));
+        assert_eq!(captured("may_miss_subscript"), Class::MayMiss(Blind::Subscript));
+        let wrapped = read("may_miss_constraint.stdout.txt").replace("Warning: ", "  Warning:\n");
+        assert_eq!(classify(&wrapped, ""), Class::MayMiss(Blind::Constraint));
     }
 
     #[test]

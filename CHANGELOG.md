@@ -99,6 +99,13 @@ version as a comment.
   what to change. Before, both had one message, which was wrong for the first.
 - `proob validate` also reports malformed labels in text files that are not
   UTF-8. Before, it skipped those files.
+- A TLA+ check no longer passes when TLC warns that it can miss a violation. It
+  is errored, and says what to change, in three cases: a liveness property, such
+  as `<>done`, whose `.cfg` has a `CONSTRAINT` or `ACTION_CONSTRAINT`; one whose
+  `.cfg` has `SYMMETRY`; and a spec `[][Next]_vars` whose `vars` does not list
+  every variable. Before, a false property could pass in each. An invariant
+  under a constraint passes as before. **A TLA+ property that passed until now
+  can be errored**; the edit that fixes it needs a new approval.
 
 ## v0.2.6 (2026-12-25)
 

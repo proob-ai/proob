@@ -9,7 +9,8 @@ Java exception is all it printed.
 
 Four cases were added on 2026-12-25 from the same jar: `action_violated`,
 `action_violated_at_a_line`, `invariant_violated_initially` and
-`property_violated_initially`.
+`property_violated_initially`. The three `may_miss_*` cases were added on
+2026-12-27 from the same jar.
 
 Each case is `<case>.stdout.txt` (`<case>.stderr.txt` for `unrecognised`) and
 `<case>.exit` (the exit code). The spec is
@@ -32,4 +33,7 @@ with a cfg of `SPECIFICATION Spec`, `CONSTANT Procs = {p1, p2}`, and one line:
 | `parse_error` | `INVARIANT MutualExclusion` | `CountBelowTwo == count < ` |
 | `semantic_error` | `INVARIANT MutualExclusion` | `CountBelowTwo == cnt < 2` |
 | `unrecognised` | `INVARIANT MutualExclusion` | as is, rerun within the same second into the same `-metadir` |
+| `may_miss_constraint` | `CONSTRAINT CountBelowTwo`, `PROPERTY SomeoneEnters` | `Spec == ... /\ WF_vars(Next)` |
+| `may_miss_symmetry` | `SYMMETRY Perms`, `PROPERTY SomeoneEnters` | as above, and `Perms == Permutations(Procs)` added (`EXTENDS ..., TLC`) |
+| `may_miss_subscript` | `INVARIANT MutualExclusion` | `Spec == Init /\ [][Next]_<<pc, lock>>` |
 | `no_states` | `INVARIANT MutualExclusion` | `Init == FALSE /\ ...` (captured 2026-12-14: exit 0, no error, 0 distinct states) |
