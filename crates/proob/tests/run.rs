@@ -134,6 +134,20 @@ fn validate_counts_the_labelled_checks_without_a_recorded_run() {
 }
 
 #[test]
+fn run_with_an_empty_scope_explains_how_to_make_new_files_visible() {
+    let r = RustRepo::new();
+    r.repo.write("src/untracked.rs", "pub fn new_code() {}\n");
+    r.repo.write(&property_path(A), &property_toml(A, "New code stays valid", &["src/untracked.rs"], "test"));
+
+    let out = run(r.proob().args(["run", "check", A]));
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("scope matches no tracked file"), "{}", out.stderr);
+    assert!(out.stderr.contains("stage only those files with `git add -- <path>`"), "{}", out.stderr);
+    assert!(out.stderr.contains("do not force-add an ignored file solely for proob"), "{}", out.stderr);
+    assert!(out.stderr.contains("Otherwise correct `scope`"), "{}", out.stderr);
+}
+
+#[test]
 fn validate_rejects_a_versioned_token_and_a_token_without_a_property() {
     let r = RustRepo::new();
     let out = run(r.proob().arg("validate"));

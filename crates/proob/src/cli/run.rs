@@ -271,7 +271,7 @@ fn property_hashes(ws: &Workspace, config: &Config, d: &Discovered, p: &LoadedPr
     let h = with_offline_backend(ws, Some(&bindings), |backend| hashes(ws, backend, p, config.waiver_max_days))?;
     if h.scope_hash.is_none() {
         return Err(CliError::Usage(format!(
-            "{}: the scope matches no tracked file, so no run can be about anything (the property is Broken: scope matches nothing)",
+            "{}: the scope matches no tracked file, so no run can be about anything (the property is Broken: scope matches nothing). If matching files are new and meant to be tracked, stage only those files with `git add -- <path>`, then run this check again; do not force-add an ignored file solely for proob. Otherwise correct `scope` (or the ignore rule, if the file should be tracked)",
             p.path
         )));
     }
