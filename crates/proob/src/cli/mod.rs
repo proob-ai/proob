@@ -420,8 +420,14 @@ fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
                 .unwrap_or_default()
         );
     } else if ok {
+        let not_run = validate::not_run(&ws);
+        // On the first line too: `validate | head -1` hides the hint below.
+        let stale = match not_run {
+            0 => String::new(),
+            n => format!("; {n} check{} without a current recorded run", vocab::plural(n as u64)),
+        };
         println!(
-            "proob validate: ok ({} property file{})",
+            "proob validate: ok ({} property file{}{stale})",
             ws.property_paths()?.len(),
             vocab::plural(ws.property_paths()?.len() as u64)
         );
@@ -433,7 +439,6 @@ fn cmd_validate(common: &Common) -> Result<Exit, CliError> {
             );
             unchecked.iter().for_each(|u| println!("  proob:{}  {}", u.id, u.title));
         }
-        let not_run = validate::not_run(&ws);
         if not_run > 0 {
             println!(
                 "labelled, but no recorded run here of the check as it is now: {not_run}. A label alone checks nothing; run and record with:\n  {} run check --all --record",

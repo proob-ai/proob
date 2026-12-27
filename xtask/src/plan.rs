@@ -464,6 +464,10 @@ mod tests {
         for said in ["The next step is `/proob:falsify`", "`proob run check`", "A label alone checks nothing"] {
             assert!(report.contains(said), "declare's report says: {said}");
         }
+        let before = report.split("End with").next().unwrap_or_default();
+        for said in ["whole output", "`\"$proob\" run check --all --record`", "say how many"] {
+            assert!(before.contains(said), "before the report, declare says: {said}");
+        }
         let falsify = front(include_str!("../../skills/falsify/SKILL.md"), "description");
         assert!(falsify.contains("approved or still only proposed"), "{falsify}");
         assert!(falsify.contains("a proposal stays Proposed whatever the result"), "{falsify}");

@@ -120,9 +120,10 @@ committed: the gate and the evidence run replay that and nothing else. When a Ru
 compile, or is not found, for lack of a cargo feature, `rust.md` names the one setting to add.
 Never run the check in a scratch copy, or with flags of your own, and report that as its result.
 
-After the run, `validate` again: it counts the checks with "no recorded run here of the check as it
-is now". None means this step is done. A label or an edit in a file that holds an earlier check
-makes that check's run out of date: run the same command again for that id, and report the new run.
+After the run, `validate` again: this step is done when it counts no check without a current
+recorded run. An edit to a check's `binding_files`, such as its test file or a `conftest.py` above
+it, puts the run out of date: run that id again and report the new run. To avoid it, finish the
+edits first, or put the next test in a file outside them, where the team's layout allows.
 
 ## 5. Report the outcome, in proob's words
 

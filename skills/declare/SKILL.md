@@ -217,8 +217,14 @@ commit, push, and PR; print nothing about reviewers; the files stay in shadow.
 
 ## 7. Report
 
+First run `"$proob" validate` again and read its whole output, not only the
+first line. It counts the checks without a current recorded run: an edit to a
+check's files puts its run out of date. It does not count an edit to the code
+they check. After either, run `"$proob" run check --all --record`, or say how
+many runs are out of date.
+
 End with: these are proposals; each renders `Proposed` until a reviewer merges
-the pull request. For each without a recorded run, say so and why. The next
+the pull request. For each without a current recorded run, say so and why. The next
 step is `/proob:falsify`: it labels a test that fits or writes a check, and
 runs it with `proob run check`. A label alone checks nothing. It can run before
 the review; its results are local and approve nothing.
