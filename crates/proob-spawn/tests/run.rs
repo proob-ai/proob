@@ -187,6 +187,39 @@ fn interrupted(name: &str, program: &str, args: fn(&Path) -> Vec<OsString>) {
     assert!(gone(&pid_file), "the grandchild outlived the interrupted proob");
 }
 
+/// Three threads each run one child after another, as a parallel score does. One child takes a second to
+/// stop, so proob is still waiting for it when the other two threads are free to go on.
+#[test]
+fn an_interrupted_proob_starts_no_next_run_beside_the_ones_it_stops() {
+    const CHILD: &str = "PROOB_SPAWN_TEST_SIDE_BY_SIDE";
+    if let Some(starts) = std::env::var_os(CHILD) {
+        // This process is the "proob" being interrupted.
+        let next = |stop: &'static str| {
+            let script = format!("trap '{stop}exit 1' TERM; echo $$ >> \"$0\"; while :; do sleep 0.1; done");
+            let script = args(&["-c", &script, &starts.to_string_lossy()]);
+            (0..5).for_each(|_| drop(run(Path::new("sh"), &script, None, &[], 60 * SECOND)));
+        };
+        std::thread::scope(|s| ["sleep 1; ", "", ""].map(|stop| drop(s.spawn(move || next(stop)))));
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let starts = dir.path().join("starts");
+    let pids = || std::fs::read_to_string(&starts).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+    let mut proob = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "an_interrupted_proob_starts_no_next_run_beside_the_ones_it_stops", "--nocapture"])
+        .env(CHILD, &starts)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("re-run this test as the child");
+    assert!(eventually(|| pids().len() == 3), "three runs side by side: {:?}", pids());
+    let sent = std::process::Command::new("kill").args(["-INT", &proob.id().to_string()]).status();
+    assert!(sent.is_ok_and(|s| s.success()));
+    assert!(!proob.wait().expect("the child exits").success(), "the interrupt ends proob");
+    assert_eq!(pids().len(), 3, "no run started after the interrupt");
+    let alive = |pid: &String| std::process::Command::new("kill").args(["-0", pid]).status().is_ok_and(|s| s.success());
+    assert!(!pids().iter().any(alive), "a run outlived the interrupted proob");
+}
+
 #[test]
 fn missing_program_is_a_start_error() {
     let err = run(Path::new("/nonexistent/proob-no-such-program"), &[], None, &[], SECOND).unwrap_err();

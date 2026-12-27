@@ -141,10 +141,14 @@ fn run_within(
     timeout: Duration,
     limit: Option<u64>,
 ) -> Result<(Output, Option<u64>), SpawnError> {
+    #[cfg(unix)]
+    group::park_if_stopping();
     let mut child =
         command.spawn().map_err(|e| SpawnError::Start { program: program.to_path_buf(), message: e.to_string() })?;
     #[cfg(unix)]
     let _live = group::Live::track(child.id());
+    #[cfg(unix)]
+    group::stop_if_stopping(child.id());
     let stdout = drain_stdout(child.stdout.take());
     let stderr = drain_stderr(child.stderr.take());
     let stopped = match watch(&mut child, timeout, limit) {
@@ -313,7 +317,7 @@ mod group {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::sync::Once;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
     /// A child beyond this many, or one spawned in the instant before it is
     /// tracked, is killed at its timeout while proob lives, but outlives an
@@ -322,10 +326,28 @@ mod group {
     const SLOTS: usize = 64;
     static LIVE: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
     static HANDLERS: Once = Once::new();
+    /// Set once a signal is ending proob: the handler holds one thread, and the others must start nothing more.
+    static STOPPING: AtomicBool = AtomicBool::new(false);
 
     pub fn lead(command: &mut Command) {
         command.process_group(0);
         HANDLERS.call_once(install);
+    }
+
+    /// Never returns once a signal is ending proob, so no run starts and no
+    /// result is made of the runs the signal stopped.
+    pub fn park_if_stopping() {
+        while STOPPING.load(Ordering::SeqCst) {
+            std::thread::park();
+        }
+    }
+
+    /// For a group tracked too late for the handler to have seen it.
+    pub fn stop_if_stopping(pid: u32) {
+        if let (true, Ok(pgid)) = (STOPPING.load(Ordering::SeqCst), i32::try_from(pid)) {
+            send(pgid, libc::SIGKILL);
+            park_if_stopping();
+        }
     }
 
     /// Stops the group `pid` leads: SIGTERM, then SIGKILL once the leader has
@@ -406,6 +428,7 @@ mod group {
     }
 
     extern "C" fn on_signal(signal: libc::c_int) {
+        STOPPING.store(true, Ordering::SeqCst);
         live().for_each(|pgid| send(pgid, libc::SIGTERM));
         until_exited(live);
         live().for_each(|pgid| send(pgid, libc::SIGKILL));
