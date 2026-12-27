@@ -469,6 +469,84 @@ mod tests {
         assert!(falsify.contains("a proposal stays Proposed whatever the result"), "{falsify}");
     }
 
+    /// The words of `skills/<path>`, one space between them, so a sentence can be looked for.
+    fn skill(path: &str) -> String {
+        let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let text = std::fs::read_to_string(skills.join(path)).unwrap_or_else(|e| panic!("skills/{path}: {e}"));
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The part of `text` from `from` up to `to`.
+    fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+        let tail = text.split_once(from).unwrap_or_else(|| panic!("no {from:?}")).1;
+        tail.split_once(to).unwrap_or_else(|| panic!("no {to:?} after {from:?}")).0
+    }
+
+    /// What every run reads, whatever the language or the kind of check. The two
+    /// texts were 3,240 and 3,968 words when agents skipped them to save money.
+    /// 2,100 leaves each about one paragraph of room: what only some runs need
+    /// belongs in a reference file.
+    #[test]
+    fn the_main_road_of_declare_and_falsify_stays_short() {
+        for name in ["declare", "falsify"] {
+            let words = skill(&format!("{name}/SKILL.md")).split_whitespace().count();
+            assert!(words <= 2100, "skills/{name}/SKILL.md has {words} words; move what only some runs need");
+        }
+    }
+
+    #[test]
+    fn every_reference_file_exists_and_is_named_in_its_skill() {
+        let named = |dir: &str, files: &[&str]| {
+            let main = skill(&format!("{dir}/SKILL.md"));
+            for file in files {
+                assert!(!skill(&format!("{dir}/{file}")).trim().is_empty(), "{dir}/{file} is empty");
+                assert!(main.contains(file), "{dir}/SKILL.md does not name {file}");
+            }
+        };
+        named(
+            "declare",
+            &[
+                "reference/branch.md",
+                "reference/dedupe.md",
+                "reference/first-run.md",
+                "reference/kinds.md",
+                "reference/pull-request.md",
+                "reference/requirement.md",
+            ],
+        );
+        named("falsify", &["conventions.md", "go.md", "kani.md", "pull-request.md", "rust.md", "tla.md"]);
+        assert!(skill("declare/reference/pull-request.md").contains("(pr-body.md)"));
+        assert!(skill("falsify/pull-request.md").contains("`pr-template.md`"));
+    }
+
+    #[test]
+    fn one_rule_goes_all_the_way_and_each_step_names_the_next_command() {
+        let declare = skill("declare/SKILL.md");
+        let first = between(&declare, "## One rule first", "## Rules that hold throughout");
+        assert!(first.contains("before you propose a second"), "{first}");
+        assert!(first.contains("do fewer rules, never fewer steps"), "{first}");
+        let validate = between(&declare, "## 5. Validate", "## 6. Commit, pull request");
+        assert!(validate.contains("Next command: `/proob:falsify <ULID>`"), "{validate}");
+
+        let falsify = skill("falsify/SKILL.md");
+        let label = between(&falsify, "### A test that exists already", "### A new test");
+        for said in ["go to step 4", "never narrow the statement"] {
+            assert!(label.contains(said), "a test that exists: {said}");
+        }
+        assert!(between(&falsify, "## 4. Run it", "## 5.").contains("run check <id> --json --record"));
+        let report = between(&falsify, "## 5. Report the outcome", "## 6. Open the pull request");
+        assert!(report.contains("`/proob:falsify <id>`") && report.contains("`/proob:declare`"), "{report}");
+        assert!(between(&falsify, "## 6. Open the pull request", "## Words").contains("`/proob:verify <id>`"));
+
+        let summary = skill("sense/SKILL.md");
+        assert!(summary.contains("Name `/proob:declare` as the next step"), "sense names declare");
+        for name in ["declare", "falsify"] {
+            let text = std::fs::read_to_string(format!("{}/../skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR")));
+            let said = front(&text.expect("SKILL.md"), "description").contains("The road is short for one rule");
+            assert!(said, "{name}'s description says how short the road is");
+        }
+    }
+
     #[test]
     fn ci_runs_the_jobs_of_ci_yml_in_order() {
         let names: Vec<&str> = CI_ORDER.iter().map(Task::name).collect();

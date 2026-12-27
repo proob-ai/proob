@@ -55,6 +55,13 @@ version as a comment.
 - `/proob:declare` names `/proob:falsify` as the next step, and
   `/proob:falsify` says that it also takes properties nobody has approved yet.
   It always did. A check approves nothing: a proposal stays `Proposed`.
+- `/proob:declare` and `/proob:falsify` take one rule all the way to a recorded
+  check before the next one, and write the pull request last. With little time
+  or money they do fewer rules, not fewer steps. If you ask only for proposals,
+  you still get only proposals. `/proob:falsify` now uses a test you already
+  have when it fits the rule: it reads the test against the statement, labels
+  it, and lets proob run it. What only some runs need (Kani, TLA+, Rust and Go
+  details, the pull request) moved to files read only then.
 
 ### Fixed
 

@@ -120,7 +120,7 @@ strong, stops at `Checked (tested)`.
 
 ## Kani: a harness on ordinary Rust
 
-`/proob:falsify` writes and binds the harness (its `conventions.md` has the convention); verify
+`/proob:falsify` writes and binds the harness (its `kani.md` has the convention); verify
 reads the run and the score. A harness is checked for every input it admits and no other, so a
 Kani result always travels with its bounds: the `kani::assume`s, size bounds, and unwind bounds
 the binding PR's "Proved for" block lists.
@@ -159,7 +159,7 @@ checked.
 ## The model route: a TLA+ spec of the design
 
 `/proob:falsify` writes the spec under `proob/specs/` and binds its invariant (its
-`conventions.md` has the convention); verify reads the run and the score. A model is a claim
+`tla.md` has the convention); verify reads the run and the score. A model is a claim
 about the design over the constants in its `.cfg`, never about the code: TLC never runs the
 code, and nothing checks that the code follows the spec.
 

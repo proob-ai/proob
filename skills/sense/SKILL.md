@@ -1,6 +1,6 @@
 ---
 name: sense
-description: Read a repository and write proob's picture of it (entry points, state that must stay consistent, invariants the names, tests, comments, and incident notes imply, concurrency and persistence boundaries, existing tests and frameworks, languages and adapter availability) to proob/.cache/sense/picture.md, the local cache that /proob:declare reads. Use before declaring properties, or when asked what proob sees in a codebase. Reads tracked files only, never secret-bearing paths; writes nothing but that one cache file.
+description: Read a repository and write proob's picture of it (entry points, state that must stay consistent, invariants the names, tests, comments, and incident notes imply, concurrency and persistence boundaries, existing tests and frameworks, languages and adapter availability) to proob/.cache/sense/picture.md, the local cache that /proob:declare reads. Use before declaring properties, or when asked what proob sees in a codebase. Give it the path you work on and it reads only that; without one it reads the whole repository. Reads tracked files only, never secret-bearing paths; writes nothing but that one cache file.
 argument-hint: "[path]"
 context: fork
 agent: general-purpose

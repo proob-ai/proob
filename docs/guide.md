@@ -103,7 +103,7 @@ Open your repository in Claude Code and run the skills in order:
 ```text
 /proob:sense      read the code; write proob's picture of it to a local cache
 /proob:declare    propose properties and open a pull request for your team
-/proob:falsify    write one test per approved property and run it
+/proob:falsify    label a test that fits each property, or write one, and run it
 /proob:verify     measure whether each test can fail; explain the survivors
 /proob:guard      show where the team stands and what is missing
 ```
