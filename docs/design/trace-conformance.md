@@ -4,7 +4,7 @@ Status: proposal. Slice 1 is built: #63 (`5179efa`) added `proob run check <file
 --journals <dir>`, a local result with no property, evidence record or gate (see slice 1 for where
 it differs from this design). Nothing else here is built. The owner answered four of the open questions on
 2026-12-13, two more on 2026-12-25, and on 2026-12-26 replaced one of them: trace checks run
-before merging (see the "Decided by the owner" sections). Each slice from 2 on needs its own yes.
+before merging, and on 2026-12-27 answered two more (see the "Decided by the owner" sections). Each slice from 2 on needs its own yes.
 
 Scope: the field report's P8 (trace conformance), P2 (several cfgs per module), P3 (expected
 violations), P4 option B (unchecked names in evidence), and P9 and P12 only as far as they fall
@@ -37,10 +37,11 @@ Where a proposal strains one of these, the section says so under **Strain**.
 | 2 | Several cfgs and expected violations as words on the token line: `cfg=` and `expect=violation` | `positive` takes the binding's expectation | none |
 | 3 | Unchecked cfg names stay out of evidence; the PR comment derives them from the repository, only when asked (`unbound_cfg_names = true` in `proob/config.toml`; off by default); `proob run`'s "not checked here" line stays on by default | none | none |
 | 4 | P9: two properties, grouped in the comment by exact `(module, name)`; P12: optional code paths per event, informational | none | none |
-| 5 | Journals are existing files outside the repository, in a directory that a workflow step fills and names with `--journals` (or `PROOB_JOURNALS`); proob never runs a command to produce them, and journals are not in the binding set | none | each trace record lists every journal it read, with sha256 and event count |
+| 5 | Journals are existing files outside the repository, in a directory that a workflow step fills and names with `--journals` (or `PROOB_JOURNALS`); proob never runs a command to produce them, and journals are not in the binding set. The known-bad journal is the exception: a fixed test file in the repository, beside the `.trace.toml`, in the binding set | none | each trace record lists every journal it read, with sha256 and event count |
 | 6 | Each journal set stores the commit it was recorded from; a commit to the scope after that one reads `Re-record` | none (drift is computed from git and the stored commit) | each trace record carries `recorded_from` |
 | 7 | Trace checks run before merging: the pull request's own CI step records the journals and the gate reads them. The default branch's evidence runs record and check again, and only those runs are evidence | none (this pull request's run is already an input of the verdict) | none: a pull request's result is never a record |
 | 8 | Before a trace check may stop a merge (slice 5), every mapped step must also be a step of the spec's own `Next`; the mapping alone is not trusted | none | none |
+| 9 | A trace property fed only by production logs is not exempt: every affected pull request needs journals its tests write from that commit, or it blocks | none | none |
 
 ## 1. Trace conformance (P8)
 
@@ -80,7 +81,7 @@ spec = "specs/Queue.tla"            # the spec module, root-relative
 cfg = "specs/Queue_Trace.cfg"       # constants for the trace run (see "Bounds" below)
 mapping = "specs/QueueTrace.tla"    # the user's mapping module, written in TLA+
 journals = ["queue/*.sqlite"]       # relative to the journal directory, never a repo path
-known_bad = "known-bad/settle-before-claim.sqlite"   # must be rejected (see below)
+known_bad = "known-bad/settle-before-claim.sqlite"   # in the repository; must be rejected (see below)
 
 [source]
 format = "sqlite"                   # or "jsonl"
@@ -168,14 +169,16 @@ between them, is a later design.
 **One known-bad journal.** Every trace binding names a journal that the check must reject:
 
 ```toml
-known_bad = "known-bad/settle-before-claim.sqlite"   # relative to the journal directory
+known_bad = "known-bad/settle-before-claim.sqlite"   # relative to this .trace.toml, in the repository
 ```
 
 It is usually a good journal with one event moved, removed, or changed. proob checks it with the same
 mapping in every run, and reports the event at which it was rejected. If it conforms, the check
 cannot fail in the way its author expected, and the run is errored: never a pass, whatever the good
-journals did. A missing `known_bad` line or file is errored too. It is not part of the set
-`RECORDED_FROM` speaks for. It shows that the check can fail once; the score (see "Strength") shows
+journals did. A missing `known_bad` line or file is errored too, and so is a path that leaves the
+repository. Unlike the recorded journals, it is a fixed test file, so it lives in the repository and
+is in the binding set: swapping it changes the binding hash and needs review, like the spec (owner,
+2026-12-27). It is not part of the set `RECORDED_FROM` speaks for. It shows that the check can fail once; the score (see "Strength") shows
 how much of the spec it would notice.
 
 ### Before merging
@@ -217,9 +220,26 @@ checked one is errored, and an errored run of an affected property is `Broken (r
 (row 10). It never reads as a pass or as "not run": otherwise deleting the recording step would be
 the easiest way through. The same holds when a journal that diverged in the last evidence record is
 not in the pull request's set: the run is errored and names it. A pull request that affects no trace
-property needs no journals. A property whose journals come only from a deployed system cannot
-be checked before merging, since that code has not run yet; its affected pull requests would block
-(open question 3).
+property needs no journals.
+
+**No exemption for production-only journals** (owner, 2026-12-27). A property whose journals come
+only from a deployed system must also have journals its tests write, so that no rule goes unchecked
+before a merge. proob does not need to know where a journal came from to tell the case: in a pull
+request the journal set must be recorded from the checked commit, and production logs cannot be,
+because that code has not been deployed. So for such a property the pull request's directory has no
+journal set that matches its globs from that commit, and the run is errored, which blocks (row 10).
+The first pull request to hit this is the one that adds the property, since a new property is
+affected by its own pull request, so a production-only rule never merges. It prints:
+
+```
+specs/Queue.trace.toml: no journals recorded from this commit (3f9c1e2…) match "queue/*.jsonl".
+  A trace rule needs journals its tests write, so it is checked before every merge.
+  Journals from a deployed system are checked on the default branch only.
+  Add a step to proob-gate.yml that runs the tests that write these journals.
+```
+
+On the default branch, a set recorded from an ancestor commit, such as the deployed one, is still
+read, as "The commit a journal set was recorded from" says.
 
 **Forks.** A pull request from a fork runs the same two jobs. The `execute` job has no token in
 its environment, for forks and for branches alike, so a recording step that only runs the test suite
@@ -413,7 +433,8 @@ breadth-first search, and has to be measured before slice 7.
 
 **Journals are outside the binding set.** The binding set is the `.trace.toml` (with its
 `journals` globs), the spec and every module beside it that it reaches, the mapping module, and
-the trace cfg. Those move the binding hash and need re-approval; a journal's bytes do not. Adding,
+the trace cfg, and the known-bad journal. Those move the binding hash and need re-approval; a
+recorded journal's bytes do not. Adding,
 changing, or deleting a journal needs no review (decision 5).
 
 **Every record lists its journals.** The risk the owner accepted is that a failing journal can
@@ -598,7 +619,7 @@ spec that hides the bug is caught.
 | Add, change, or delete a journal | nobody (journals are outside the binding) | none; the next trace record lists it by name, and a missing diverging journal keeps `Broken` |
 | Change the recording step in the gate or the evidence workflow | nobody | that workflow, as any edit to it |
 | Change the tests or log calls that write the journals | nobody | none; a reviewer has to look (see "Before merging") |
-| Edit the mapping module or `.trace.toml` | that trace property | that binding |
+| Edit the mapping module, the known-bad journal, or `.trace.toml` | that trace property | that binding |
 | Edit the spec | model and trace properties that reach it | those bindings |
 | Commit to the modelled scope | none | model: spec drift, as today; trace: `Re-record`, unless the journals were recorded again from the new code |
 
@@ -708,9 +729,6 @@ Each slice ships alone, behind nothing, with its test.
    Where #63 differs from this slice (file:line at `5179efa`, unchanged on master):
    - Several journals, by globs over the journal directory, not one
      (`crates/proob-facts/src/trace.rs:21`, `crates/proob-adapters/src/tla/trace.rs:57`).
-   - `known_bad` is relative to the `.trace.toml` and must be inside the repository, not in the
-     journal directory (`crates/proob-facts/src/trace.rs:22`,
-     `crates/proob-adapters/src/tla/trace.rs:286`); see open question 4.
    - The first bad event comes from the depth of TLC's search, not from the `Longest` register
      (`crates/proob-adapters/src/tla/trace.rs:9`, `:372`).
    - "Conforms" also needs TLC's exit code for a broken invariant, and generated names are
@@ -857,6 +875,13 @@ if it ever shows in run time. Peak memory grew with the module's size at the sam
 9. **`proob run`'s "not checked here: ..." line stays on by default**, as it has been since v0.2.3
    (`crates/proob/src/cli/run.rs:480`). Only the PR comment line is opt-in, through
    `unbound_cfg_names` (decision 3).
+10. **The known-bad journal lives in the repository, under approval.** It is a fixed test file, so it
+    is in the binding set, and swapping it needs review like the spec. The recorded journals stay
+    outside ("One known-bad journal"). #63 already does this.
+11. **A trace property fed only by production logs is not exempt.** It must also have journals its
+    tests write, so no rule goes unchecked before a merge; without them every affected pull request
+    blocks, starting with the one that adds it (decision 9; "No exemption for production-only
+    journals").
 
 ## Open questions for the owner
 
@@ -865,10 +890,3 @@ if it ever shows in run time. Peak memory grew with the module's size at the sam
    set is local, as the working assumption.
 2. **How does a person change the approved design?** Under discussion; this document does not design
    it. What it relies on is only today's rule: a changed spec needs a new approval.
-3. **What about a trace property whose journals come only from a deployed system?** Its code has not
-   run before the merge, so there is nothing to record, and as written every pull request that
-   affects it blocks. Such a property needs journals from tests as well, or an exception the owner
-   has not decided.
-4. **Where does the known-bad journal live?** Answer 5 keeps journals out of the repository, so the
-   design reads it from the journal directory. It is a fixed test file, not a recording, and would
-   be safer in the repository, under approval.
