@@ -1,0 +1,9 @@
+# Checked by the test `the_first_line_counts_every_check_without_a_current_run`
+# in crates/proob/tests/recorded.rs.
+id = "01MAV1SD8PYWJ3AVS7HGA66VAB"
+title = "The first line of validate counts every check without a current run"
+statement = "The first line of the validation output counts exactly the labelled checks that were never run, whose rule or check files changed after their last recorded run, or whose latest run ended in an error."
+scope = ["crates/proob/src/cli/mod.rs", "crates/proob/src/cli/validate.rs", "crates/proob/src/cli/shadow/report.rs"]
+severity = "high"
+rationale = "In a trial an agent read only the first line and reported outdated runs as current. A run that errored checked nothing, so it must not look like a result. An edit to the code a check is about is not counted; that is a known limit."
+kind = "test"

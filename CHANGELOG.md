@@ -52,8 +52,10 @@ version as a comment.
   Before, it said only "ok" once every property had a label, although a label
   alone checks nothing. The first line has the number too: `proob validate: ok
   (6 property files; 5 checks without a current recorded run)`. Without such
-  checks it is as before. This is a hint: the exit code and `--json` stay as they
-  were.
+  checks it is as before. A check whose latest run errored, for example because
+  pytest is missing, counts too, also after an earlier pass, until a retry gives
+  a result. A counterexample is a result. This is a hint: the exit code and
+  `--json` stay as they were.
 - `/proob:declare` names `/proob:falsify` as the next step, and
   `/proob:falsify` says that it also takes properties nobody has approved yet.
   It always did. A check approves nothing: a proposal stays `Proposed`.

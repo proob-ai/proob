@@ -959,6 +959,7 @@ dependencies = [
  "proob-effects",
  "proob-facts",
  "proob-spawn",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
