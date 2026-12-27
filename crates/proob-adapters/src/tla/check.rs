@@ -215,14 +215,34 @@ impl Lab {
         std::fs::write(&path, text).map_err(|e| io(&path, e))
     }
 
-    /// One TLC run in the lab, with a metadir of its own (TLC refuses to reuse one).
+    /// Another lab with the same modules and cfg, for a run beside this one's.
+    pub(crate) fn twin(&self) -> Result<Lab, AdapterError> {
+        let model = self.spec.parent().unwrap_or(Path::new("/"));
+        let entries = std::fs::read_dir(model).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+        let files = entries.map_err(|e| io(model, e))?.into_iter().map(|e| e.path()).filter(|p| p.is_file());
+        Lab::with_modules(files, Path::new(self.spec.file_name().unwrap_or_default()))
+    }
+
+    /// One TLC run in the lab under the whole memory budget.
     pub(crate) fn run(&self, adapter: &TlaAdapter, tools: &Tools, timeout: Duration) -> Result<Output, SpawnError> {
+        self.run_limited(adapter, tools, timeout, proob_spawn::memory_budget()).map(|(out, _)| out)
+    }
+
+    /// One TLC run under `limit` bytes of memory, with the peak read, and with
+    /// a metadir of its own (TLC refuses to reuse one).
+    pub(crate) fn run_limited(
+        &self,
+        adapter: &TlaAdapter,
+        tools: &Tools,
+        timeout: Duration,
+        limit: Option<u64>,
+    ) -> Result<(Output, Option<u64>), SpawnError> {
         let n = self.runs.get() + 1;
         self.runs.set(n);
         let metadir = self.dir.path().join(format!("meta-{n}"));
         // The lab's runs are sequential, so its root serves as each one's java.io.tmpdir.
         plan(tools, &self.spec, &self.spec.with_file_name(CFG_NAME), &metadir, self.dir.path(), timeout)
             .envs(adapter.tool_env())
-            .run()
+            .run_limited(limit)
     }
 }

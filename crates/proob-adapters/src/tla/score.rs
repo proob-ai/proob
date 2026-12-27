@@ -17,10 +17,20 @@
 //! baseline's time, at least `MIN_MUTANT_TIMEOUT`. Mutants
 //! beyond `max_mutants` are chosen by `mutation::sample` under the
 //! property's scoring seed and the rest counted as unsampled.
+//!
+//! # Jobs
+//!
+//! Mutants run side by side (`mutation::Limits::jobs_for`), each in a TLC
+//! process of its own with the check's one worker, in a lab of its own. The
+//! jobs share one memory budget: no more run than baselines fit in it
+//! (`Jobs::within_memory`), and each is stopped past its equal share. Only
+//! a verdict that load cannot change stands (`settled`); every other mutant,
+//! such as one out of time or memory, runs again alone with the whole budget,
+//! so the score is the one a sequential run gives.
 use crate::mutation::sample;
 use crate::tla::check::{Lab, judge, out_of_memory, versions_of};
 use crate::tla::discover::cfg_of;
-use crate::tla::mutate::{OPERATOR_SET, mutants};
+use crate::tla::mutate::{Mutant, OPERATOR_SET, mutants};
 use crate::tla::tools::{Resolution, Tools, resolve};
 use crate::tla::{TlaAdapter, cfg, parse_check_ref};
 use crate::verus::score::{BASELINE_TIMEOUT, TIMEOUT_MULTIPLIER};
@@ -28,6 +38,7 @@ use crate::{AdapterError, Binding, CheckOutcome, Score, ScoreOutcome, Seed, Tool
 use proob_facts::parsers::tlc::{Class, classify};
 use proob_spawn::{Output, SpawnError};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Recorded in `tool_versions` under `OPERATOR_SET_KEY`.
@@ -36,6 +47,10 @@ pub const OPERATOR_SET_KEY: &str = "spec-mutants";
 /// that unbounds the state space (`+ 1` to `- 1` on a counter) runs until
 /// this, so it is far below the cargo adapters' minimum.
 pub const MIN_MUTANT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// TLC's exit codes for a spec, a safety or a liveness property it could not
+/// evaluate (`FAILURE_*_EVAL` in its `EC.ExitStatus`): the spec's fault, not the load's.
+const EVAL_FAILURES: std::ops::RangeInclusive<i32> = 75..=77;
 
 /// What one mutant's TLC run means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +97,34 @@ pub fn fate(run: Result<&Output, &SpawnError>, name: &str) -> Result<Fate, Strin
     }
 }
 
+/// Pure: the fate of a run that had others beside it, when it is also the fate
+/// of the same run alone: TLC finished and said something it always says of
+/// this spec. Out of time or memory, not started, killed, or not understood
+/// can be the load's doing: `None`.
+pub fn settled(run: Result<&Output, &SpawnError>, name: &str) -> Option<Fate> {
+    let out = run.ok().filter(|out| out.code.is_some())?;
+    match classify(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr)) {
+        Class::Unrecognised { .. } if out.code.is_some_and(|c| EVAL_FAILURES.contains(&c)) => Some(Fate::Unviable),
+        Class::OutOfMemory | Class::Unrecognised { .. } => None,
+        class => Some(fate_of(&class, out.code, name)),
+    }
+}
+
+/// `f` of every index below `n`, in index order, computed by one thread per worker.
+fn pool<W: Send, T: Send>(workers: Vec<W>, n: usize, f: impl Fn(&W, usize) -> T + Sync) -> Vec<T> {
+    let (next, f) = (&AtomicUsize::new(0), &f);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let work = |w: W| {
+            let claimed = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < n));
+            claimed.map(|i| (i, f(&w, i))).collect::<Vec<_>>()
+        };
+        let threads: Vec<_> = workers.into_iter().map(|w| scope.spawn(move || work(w))).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, t)| t).collect()
+}
+
 /// Pure: the counts of a sample.
 pub fn scored(fates: &[Fate], unsampled: u32) -> ScoreOutcome {
     let count = |f: Fate| fates.iter().filter(|x| **x == f).count() as u32;
@@ -121,16 +164,35 @@ pub fn run(adapter: &TlaAdapter, repo: &Path, binding: &Binding) -> Result<Score
         return Ok(Score { outcome: ScoreOutcome::NoMutants, tool_versions: versions(tools.versions), jobs: None });
     }
     let names: Vec<String> = all.iter().map(|m| m.name.clone()).collect();
-    let chosen = sample(&names, adapter.max_mutants(), Seed::for_scoring(binding.id));
+    let chosen = sample(&names, adapter.limits().max_mutants, Seed::for_scoring(binding.id));
     let lab = Lab::new(adapter, repo, binding, &r)?;
-    let (took, baseline_versions) = match baseline(adapter, &lab, &tools, r.name.as_str()) {
+    let (took, peak, baseline_versions) = match baseline(adapter, &lab, &tools, r.name.as_str()) {
         Ok(ok) => ok,
         Err(reason) => return Ok(errored(reason, versions(tools.versions))),
     };
     let per_mutant = (took * TIMEOUT_MULTIPLIER).max(MIN_MUTANT_TIMEOUT);
     let io = |e: std::io::Error| AdapterError::Io { path: lab.spec.clone(), message: e.to_string() };
-    let mut fates = Vec::with_capacity(chosen.len());
-    for m in chosen.iter().map(|&i| &all[i]) {
+    let budget = proob_spawn::memory_budget();
+    let jobs = adapter.limits().jobs_for(&std::env::temp_dir(), None).within_memory(budget, peak);
+    let sampled: Vec<&Mutant> = chosen.iter().map(|&i| &all[i]).collect();
+    let beside = |lab: &Lab, i: usize, share: Option<u64>| {
+        std::fs::write(&lab.spec, sampled[i].apply(&text)).ok()?;
+        let run = lab.run_limited(adapter, &tools, per_mutant, share).map(|(out, _)| out);
+        settled(run.as_ref(), r.name.as_str())
+    };
+    let first = match (jobs.count() as usize).min(sampled.len()) {
+        0 | 1 => vec![None; sampled.len()],
+        n => {
+            let labs = (0..n).map(|_| lab.twin()).collect::<Result<Vec<_>, _>>()?;
+            pool(labs, sampled.len(), |lab, i| beside(lab, i, budget.map(|b| b / n as u64)))
+        }
+    };
+    let mut fates = Vec::with_capacity(sampled.len());
+    for (m, first) in sampled.iter().zip(first) {
+        if let Some(f) = first {
+            fates.push(f);
+            continue;
+        }
         std::fs::write(&lab.spec, m.apply(&text)).map_err(io)?;
         match fate(lab.run(adapter, &tools, per_mutant).as_ref(), r.name.as_str()) {
             Ok(f) => fates.push(f),
@@ -138,16 +200,21 @@ pub fn run(adapter: &TlaAdapter, repo: &Path, binding: &Binding) -> Result<Score
         }
     }
     let unsampled = u32::try_from(all.len() - chosen.len()).unwrap_or(u32::MAX);
-    Ok(Score { outcome: scored(&fates, unsampled), tool_versions: versions(baseline_versions), jobs: None })
+    Ok(Score { outcome: scored(&fates, unsampled), tool_versions: versions(baseline_versions), jobs: Some(jobs) })
 }
 
-/// The unmutated spec must hold; how long it took and the versions it
-/// printed, or why it did not.
-fn baseline(adapter: &TlaAdapter, lab: &Lab, tools: &Tools, name: &str) -> Result<(Duration, ToolVersions), String> {
+/// The unmutated spec must hold; how long it took, the most memory it was seen
+/// to use, and the versions it printed, or why it did not.
+fn baseline(
+    adapter: &TlaAdapter,
+    lab: &Lab,
+    tools: &Tools,
+    name: &str,
+) -> Result<(Duration, Option<u64>, ToolVersions), String> {
     let started = Instant::now();
-    let why = match lab.run(adapter, tools, BASELINE_TIMEOUT) {
-        Ok(out) => match judge(&out, name) {
-            CheckOutcome::NoViolation => return Ok((started.elapsed(), versions_of(tools, &out))),
+    let why = match lab.run_limited(adapter, tools, BASELINE_TIMEOUT, proob_spawn::memory_budget()) {
+        Ok((out, peak)) => match judge(&out, name) {
+            CheckOutcome::NoViolation => return Ok((started.elapsed(), peak, versions_of(tools, &out))),
             CheckOutcome::Violation { trace } => format!("violation: {trace}"),
             CheckOutcome::Errored { reason } => reason,
             other => format!("{other:?}"),
@@ -199,6 +266,39 @@ mod tests {
         let oom = SpawnError::OutOfMemory { program: "java".into(), limit_bytes: 1, peak_bytes: 2 };
         assert_eq!(fate(Err(&oom), "Inv"), Ok(Fate::Timeout));
         assert!(fate(Err(&SpawnError::Start { program: "java".into(), message: "gone".into() }), "Inv").is_err());
+    }
+
+    #[test]
+    fn beside_others_only_a_verdict_load_cannot_change_is_settled() {
+        let out = |code, stdout: &str| Output { code, stdout: stdout.as_bytes().to_vec(), stderr: Vec::new() };
+        let violated = "Error: Invariant Inv is violated.\n";
+        assert_eq!(settled(Ok(&out(Some(12), violated)), "Inv"), Some(Fate::Killed));
+        assert_eq!(settled(Ok(&out(Some(11), "Error: Deadlock reached.\n")), "Inv"), Some(Fate::Unviable));
+        assert_eq!(settled(Ok(&out(None, violated)), "Inv"), None, "killed by a signal");
+        assert_eq!(settled(Ok(&out(Some(1), "java.lang.OutOfMemoryError: Java heap space\n")), "Inv"), None);
+        assert_eq!(settled(Ok(&out(Some(1), "could not reserve enough space\n")), "Inv"), None);
+        assert_eq!(settled(Ok(&out(Some(75), "Error: y is not assigned\n")), "Inv"), Some(Fate::Unviable));
+        assert_eq!(settled(Ok(&out(Some(75), "java.lang.OutOfMemoryError\n")), "Inv"), None);
+        let program = || "java".into();
+        for e in [
+            SpawnError::TimedOut { program: program(), after: Duration::from_secs(1) },
+            SpawnError::OutOfMemory { program: program(), limit_bytes: 1, peak_bytes: 2 },
+            SpawnError::Start { program: program(), message: "no more processes".into() },
+        ] {
+            assert_eq!(settled(Err(&e), "Inv"), None, "{e}");
+        }
+    }
+
+    #[test]
+    fn a_pool_gives_every_index_once_in_order_whichever_finishes_first() {
+        let slow_first = |w: &u8, i: usize| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 50 } else { 1 }));
+            (i, *w)
+        };
+        let done = pool(vec![1_u8, 2, 3], 20, slow_first);
+        assert_eq!(done.iter().map(|(i, _)| *i).collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
+        assert!(done[1..].iter().any(|(_, w)| *w != done[0].1), "another worker went on beside the slow one");
+        assert!(pool(vec![1_u8], 0, slow_first).is_empty());
     }
 
     #[test]

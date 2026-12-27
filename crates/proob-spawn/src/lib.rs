@@ -102,7 +102,21 @@ pub fn run(
     env: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Result<Output, SpawnError> {
-    run_within(command(program, args, cwd, env), program, timeout, memory_budget())
+    run_within(command(program, args, cwd, env), program, timeout, memory_budget()).map(|(out, _)| out)
+}
+
+/// `run` under `limit` bytes instead of the whole budget (`None` watches
+/// nothing), for a caller that shares the budget out among runs side by side;
+/// with the output, the most memory a poll read, `None` when none read any.
+pub fn run_limited(
+    program: &Path,
+    args: &[OsString],
+    cwd: Option<&Path>,
+    env: &[(OsString, OsString)],
+    timeout: Duration,
+    limit: Option<u64>,
+) -> Result<(Output, Option<u64>), SpawnError> {
+    run_within(command(program, args, cwd, env), program, timeout, limit)
 }
 
 /// `run` with `input` as the child's stdin instead of `/dev/null`. A file, so
@@ -117,16 +131,16 @@ pub fn run_with_input(
 ) -> Result<Output, SpawnError> {
     let mut command = command(program, args, cwd, env);
     command.stdin(input);
-    run_within(command, program, timeout, memory_budget())
+    run_within(command, program, timeout, memory_budget()).map(|(out, _)| out)
 }
 
-/// `run` with the budget in bytes given; `None` watches nothing.
+/// `run_limited` on a built command.
 fn run_within(
     mut command: Command,
     program: &Path,
     timeout: Duration,
     limit: Option<u64>,
-) -> Result<Output, SpawnError> {
+) -> Result<(Output, Option<u64>), SpawnError> {
     let mut child =
         command.spawn().map_err(|e| SpawnError::Start { program: program.to_path_buf(), message: e.to_string() })?;
     #[cfg(unix)]
@@ -134,12 +148,10 @@ fn run_within(
     let stdout = drain_stdout(child.stdout.take());
     let stderr = drain_stderr(child.stderr.take());
     let stopped = match watch(&mut child, timeout, limit) {
-        Ok(Ended::Exited(status)) => {
-            return Ok(Output {
-                code: status.code(),
-                stdout: joined(program, stdout)?,
-                stderr: joined(program, stderr)?,
-            });
+        Ok(Ended::Exited { status, peak_bytes }) => {
+            let out =
+                Output { code: status.code(), stdout: joined(program, stdout)?, stderr: joined(program, stderr)? };
+            return Ok((out, peak_bytes));
         }
         Ok(Ended::TimedOut) => SpawnError::TimedOut { program: program.to_path_buf(), after: timeout },
         Ok(Ended::OutOfMemory { limit_bytes, peak_bytes }) => {
@@ -157,7 +169,7 @@ fn run_within(
 
 /// How a watched child stopped running.
 enum Ended {
-    Exited(ExitStatus),
+    Exited { status: ExitStatus, peak_bytes: Option<u64> },
     TimedOut,
     OutOfMemory { limit_bytes: u64, peak_bytes: u64 },
 }
@@ -166,16 +178,20 @@ enum Ended {
 /// group's memory passes `limit`.
 fn watch(child: &mut Child, timeout: Duration, limit: Option<u64>) -> std::io::Result<Ended> {
     let deadline = Instant::now() + timeout;
+    let mut peak = None;
     loop {
         if let Some(status) = child.wait_timeout(POLL.min(deadline.saturating_duration_since(Instant::now())))? {
-            return Ok(Ended::Exited(status));
+            return Ok(Ended::Exited { status, peak_bytes: peak });
         }
         if Instant::now() >= deadline {
             return Ok(Ended::TimedOut);
         }
-        let over = limit.and_then(|l| group_rss(child.id()).filter(|rss| *rss > l).map(|rss| (l, rss)));
-        if let Some((limit_bytes, peak_bytes)) = over {
-            return Ok(Ended::OutOfMemory { limit_bytes, peak_bytes });
+        if let Some(limit_bytes) = limit {
+            let rss = group_rss(child.id());
+            if let Some(peak_bytes) = rss.filter(|rss| *rss > limit_bytes) {
+                return Ok(Ended::OutOfMemory { limit_bytes, peak_bytes });
+            }
+            peak = peak.max(rss);
         }
     }
 }
@@ -302,7 +318,7 @@ mod group {
     /// A child beyond this many, or one spawned in the instant before it is
     /// tracked, is killed at its timeout while proob lives, but outlives an
     /// interrupted proob: it is outside the terminal's foreground group.
-    /// proob runs one child at a time today.
+    /// Only a score with more parallel jobs than this gets there.
     const SLOTS: usize = 64;
     static LIVE: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
     static HANDLERS: Once = Once::new();
@@ -447,7 +463,7 @@ mod tests {
     #[test]
     fn a_child_under_the_budget_runs_to_the_end() {
         // Long enough for the watch to read the group at least once.
-        let out = run_within(
+        let (out, peak) = run_within(
             command(Path::new("sleep"), &[OsString::from("1")], None, &[]),
             Path::new("sleep"),
             Duration::from_secs(10),
@@ -455,5 +471,6 @@ mod tests {
         )
         .expect("sleep runs");
         assert!(out.success());
+        assert!(peak.is_some_and(|b| b > 0 && b < GB), "{peak:?}");
     }
 }

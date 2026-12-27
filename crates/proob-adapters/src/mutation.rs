@@ -21,6 +21,8 @@
 //! the tree and builds it once per parallel job. A copy's size is measured by
 //! the adapter when it can be (rust: the source tree plus its `target/debug`),
 //! else taken as `BYTES_PER_JOB`. The score's text output says which bound won.
+//! The tla adapter starts the runs itself, so its jobs also share one memory
+//! budget (`Jobs::within_memory`).
 use crate::{Language, RegistryError, Seed};
 use proob_facts::config::Adapter as AdapterConfig;
 use std::path::Path;
@@ -39,12 +41,28 @@ pub enum Jobs {
     /// `jobs(cpus, free, per_job)`; `measured` says whether `per_job` came
     /// from the tree or is `BYTES_PER_JOB`.
     Sized { jobs: u32, cpus: usize, free: Option<u64>, per_job: u64, measured: bool },
+    /// As many runs of `per_run` bytes as fit in the memory `budget`, fewer
+    /// than `Sized` allows; `None`: the budget is off or unknown.
+    Memory { jobs: u32, budget: Option<u64>, per_run: u64 },
 }
 
 impl Jobs {
     pub fn count(self) -> u32 {
         match self {
-            Jobs::Configured(n) | Jobs::Sized { jobs: n, .. } => n,
+            Jobs::Configured(n) | Jobs::Sized { jobs: n, .. } | Jobs::Memory { jobs: n, .. } => n,
+        }
+    }
+
+    /// At most as many jobs as runs of `per_run` bytes (unmeasured:
+    /// `BYTES_PER_JOB`) fit in `budget`, at least 1; without a budget nothing
+    /// would stop their sum, so 1. A configured count stands. Pure.
+    pub fn within_memory(self, budget: Option<u64>, per_run: Option<u64>) -> Jobs {
+        let per_run = per_run.filter(|b| *b > 0).unwrap_or(BYTES_PER_JOB);
+        let fit = u32::try_from(budget.unwrap_or(0) / per_run).unwrap_or(u32::MAX).max(1);
+        match self {
+            Jobs::Configured(_) => self,
+            _ if self.count() <= fit => self,
+            _ => Jobs::Memory { jobs: fit, budget, per_run },
         }
     }
 
@@ -59,6 +77,12 @@ impl Jobs {
                 gb(per_job),
                 if measured { ", measured" } else { ", not measured: assumed" }
             ),
+            Jobs::Memory { jobs, budget: Some(budget), per_run } => {
+                format!("{jobs}: memory budget {} / {} per run, at least 1", gb(budget), gb(per_run))
+            }
+            Jobs::Memory { jobs, budget: None, .. } => {
+                format!("{jobs}: no memory budget to share; set `jobs` in proob/config.toml to run more")
+            }
         }
     }
 }
@@ -239,6 +263,21 @@ mod tests {
         assert!(jobs(12, None, None).line().contains("unknown free / 1.5 GB per copy, not measured: assumed"));
         assert_eq!(Limits { max_mutants: 1, jobs: Some(3) }.jobs_for(Path::new("."), None), Jobs::Configured(3));
         assert_eq!(Jobs::Configured(3).line(), "3 (set by `jobs` in proob/config.toml)");
+    }
+
+    #[test]
+    fn jobs_share_one_memory_budget_unless_configured() {
+        const GB: u64 = 1_000_000_000;
+        let six = jobs(12, None, None);
+        assert_eq!(six.within_memory(Some(17 * GB), Some(GB)), six, "six runs fit");
+        let two = six.within_memory(Some(17 * GB), Some(8 * GB));
+        assert_eq!((two.count(), two.line().as_str()), (2, "2: memory budget 17.0 GB / 8.0 GB per run, at least 1"));
+        assert_eq!(six.within_memory(Some(GB), Some(8 * GB)).count(), 1, "never below one");
+        assert_eq!(six.within_memory(Some(3 * GB), None).count(), 2, "unmeasured: 1.5 GB a run");
+        let off = six.within_memory(None, None);
+        assert_eq!(off.count(), 1, "nothing would stop their sum");
+        assert!(off.line().contains("no memory budget"), "{}", off.line());
+        assert_eq!(Jobs::Configured(4).within_memory(None, Some(GB)), Jobs::Configured(4));
     }
 
     #[test]

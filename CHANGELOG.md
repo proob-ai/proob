@@ -19,6 +19,12 @@ version as a comment.
 
 ### Changed
 
+- Scoring a TLA+ property runs its spec mutants side by side, each still in a
+  TLC of its own with one worker and a fixed fingerprint and seed. By default
+  half the CPUs, and no more than fit in one memory budget together; the
+  adapter's `jobs` setting, refused before, sets another number. The counts are
+  those of a sequential run: a mutant that runs out of time or memory beside
+  others runs again alone.
 - **The gate blocks a pull request that changes an approved plan and its code
   together.** Before, such a property read `Re-approve`, which only warns, so
   code that did not fit the plan could come with a plan bent to fit it. The plan
