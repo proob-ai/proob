@@ -124,6 +124,30 @@ fn a_helper_file_changes_the_hash_and_the_code_under_test_does_not() {
 }
 
 #[test]
+fn rapids_saved_examples_are_part_of_the_check() {
+    let test = test_file(PASSES, "");
+    let dir = module(&[
+        ("x_test.go", &test),
+        ("testdata/rapid/TestX/TestX-1.fail", "saved input one\n"),
+        ("testdata/rapid/TestX_sub/TestX_sub-2.fail", "saved subtest input\n"),
+        ("testdata/rapid/TestX/not-a-failure", "ignored\n"),
+        ("testdata/rapid/TestY/TestY-2.fail", "another test\n"),
+    ]);
+    let before = bound(dir.path(), A);
+    assert_eq!(
+        before.files,
+        [
+            PathBuf::from("testdata/rapid/TestX/TestX-1.fail"),
+            PathBuf::from("testdata/rapid/TestX_sub/TestX_sub-2.fail"),
+            PathBuf::from("x_test.go"),
+        ]
+    );
+
+    std::fs::write(dir.path().join("testdata/rapid/TestX/TestX-1.fail"), "saved input two\n").expect("write");
+    assert_ne!(bound(dir.path(), A).binding_hash, before.binding_hash);
+}
+
+#[test]
 fn what_the_program_prints_is_no_part_of_the_example() {
     let print = "fmt.Println(\"key=s3cret\\n        s3cret\"); fmt.Fprint(os.Stderr, \"s3cret\")";
     let body = format!(

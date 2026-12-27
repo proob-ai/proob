@@ -16,7 +16,8 @@
 //! comments between. The check reference is `<file>::<TestXxx>`, the file
 //! relative to the adapter root. The binding set is that file and the other
 //! `_test.go` files of its directory that can change what the test does
-//! (`members`). go.mod and go.sum are not members, as
+//! (`members`), plus rapid's saved examples for that test under
+//! `testdata/rapid`. go.mod and go.sum are not members, as
 //! `Cargo.lock` is not for Rust.
 //!
 //! # Running
