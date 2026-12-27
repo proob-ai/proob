@@ -201,6 +201,24 @@ fn locally_amended_property_reads_re_approve_statement_amended() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_result_that_names_another_commit_is_ignored() {
+    let k = with_pr();
+    let of = |sha: &str| -> String {
+        let named = |l: &str| {
+            let mut record: Value = serde_json::from_str(l).expect("a record");
+            record["head_sha"] = sha.into();
+            format!("{record}\n")
+        };
+        k.results(json!({ "result": "counterexample", "witness": "f(0)" })).lines().map(named).collect()
+    };
+    let own = run(&mut k.check(Some(&of(&k.c4))));
+    assert!(own.stdout.contains("counterexample") && !own.stderr.contains("ignored"), "{}{}", own.stdout, own.stderr);
+    let other = run(&mut k.check(Some(&of(&k.c3))));
+    assert!(!other.stdout.contains("counterexample"), "{}", other.stdout);
+    assert_eq!(other.stderr.matches("names another commit and was ignored").count(), 2, "{}", other.stderr);
+}
+
+#[test]
 fn check_blocks_only_an_affected_broken_property_and_base_config_governs() {
     let k = with_pr();
     let out = run(k.check(Some(&k.results(json!({ "result": "counterexample", "witness": "f(0)" })))).arg("--json"));

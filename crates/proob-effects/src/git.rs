@@ -96,12 +96,12 @@ impl Git {
         .map_err(GitError::Spawn)
     }
 
-    /// Any git command, run in this directory with `env` added; stdout on
-    /// success. For shadow mode, which clones, applies patches, and builds a
+    /// Any git command, run in this directory with `env` added and `input` as
+    /// its stdin; stdout on success. For shadow mode, which clones, applies patches, and builds a
     /// commit with plumbing; the caller plans every argument. Not part of
     /// `Repo`: fixtures never write.
-    pub fn exec(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
-        let out = self.run_env(args, env, None)?;
+    pub fn exec(&self, args: &[&str], env: &[(&str, &str)], input: Option<File>) -> Result<Vec<u8>, GitError> {
+        let out = self.run_env(args, env, input)?;
         if out.success() { Ok(out.stdout) } else { Err(failed(args, &out)) }
     }
 

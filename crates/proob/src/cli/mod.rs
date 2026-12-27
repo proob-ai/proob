@@ -245,6 +245,7 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
                 )));
             }
             let ws = Workspace::open(common.repo.as_deref())?;
+            say_tree(&ws)?;
             run_trace::run(&ws, &ws.load_config()?.candidate(), &file, journals, common.json)
         }
         Command::Run { journals: Some(_), .. } => {
@@ -338,17 +339,28 @@ fn ttl_secs(c: &Config) -> u64 {
     u64::from(c.freshness_days) * SECS_PER_DAY
 }
 
-fn print_report(report: &Report, json: bool, summary: bool) -> Exit {
+/// `tree` is what the workspace holds when that is no commit of the user's.
+fn print_report(report: &Report, json: bool, summary: bool, tree: Option<&str>) -> Exit {
     let exit = if report.blocks() { Exit::Block } else { Exit::Pass };
     if json {
-        let body = json::report_json(report, render::summary_line(report), exit.code());
+        let body = json::report_json(report, with_tree(render::summary_line(report), tree), exit.code());
         println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
     } else if summary {
-        println!("{}", render::summary_line(report));
+        println!("{}", with_tree(render::summary_line(report), tree));
     } else {
+        if let Some(t) = tree {
+            println!("This shadow holds {t}: no status here is for a commit of yours.\n");
+        }
         print!("{}", render::markdown(report));
     }
     exit
+}
+
+fn with_tree(line: String, tree: Option<&str>) -> String {
+    match tree {
+        Some(t) => format!("{line} · {t}"),
+        None => line,
+    }
 }
 
 /// The status report of a workspace, as the hook and `status` compute it,
@@ -392,7 +404,11 @@ pub fn summary_for(ws: &Workspace, common: &Common) -> Result<String, CliError> 
     let loaded = Loaded { properties: ws.load_properties()?, config: ws.load_config()?, ws: ws.clone() };
     let report = status_report(&loaded, common, None)?;
     // A shadow's line stays as it is: its proposals are never committed anywhere.
-    Ok(if shadow::is_shadow(&ws.root) { render::summary_line(&report) } else { render::hook_line(&report) })
+    Ok(if shadow::is_shadow(&ws.root) {
+        with_tree(render::summary_line(&report), shadow::uncommitted_tree(&ws.root)?.as_deref())
+    } else {
+        render::hook_line(&report)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -499,18 +515,24 @@ fn cmd_hash(common: &Common, id: &str) -> Result<Exit, CliError> {
 fn cmd_status(common: &Common, base: Option<&str>, summary: bool) -> Result<Exit, CliError> {
     let loaded = load(common)?;
     let report = status_report(&loaded, common, base)?;
-    print_report(&report, common.json, summary);
+    print_report(&report, common.json, summary, shadow::uncommitted_tree(&loaded.ws.root)?.as_deref());
     Ok(Exit::Pass)
 }
 
-/// `results.jsonl` by property id; a malformed line names its number.
-fn load_results(path: &std::path::Path) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError> {
+/// `results.jsonl` by property id; a malformed line names its number. A result
+/// that names another commit than `head` is left out, as the Action does: a
+/// shadow's result on uncommitted changes names a commit only the shadow has.
+fn load_results(path: &std::path::Path, head: &str) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError> {
     let label = path.display().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| CliError::failed(format!("cannot read {label}: {e}")))?;
     let mut by_id = BTreeMap::new();
     for (line, parsed) in parse_results(&text) {
         let record = parsed.map_err(|e| CliError::invalid(&label, format!("line {line}: {e}")))?;
         let id = ulid::decode(&record.id).map_err(|e| CliError::invalid(&label, format!("line {line}: id: {e}")))?;
+        if record.head_sha.as_deref().is_some_and(|sha| sha != head) {
+            eprintln!("proob: {label}: line {line}: the result for {} names another commit and was ignored", record.id);
+            continue;
+        }
         by_id.insert(id, record);
     }
     Ok(by_id)
@@ -537,9 +559,10 @@ fn cmd_check(
     pr: Option<u64>,
 ) -> Result<Exit, CliError> {
     let loaded = load(common)?;
-    let results = results.map(load_results).transpose()?;
+    let at = Git::open(&loaded.ws.root).head("HEAD").map_err(CliError::failed)?;
+    let results = results.map(|path| load_results(path, &proob_facts::hex::encode_oid(&at))).transpose()?;
     let report = check_report(common, &loaded, base, head, results.as_ref(), pr)?;
-    Ok(print_report(&report, common.json, false))
+    Ok(print_report(&report, common.json, false, shadow::uncommitted_tree(&loaded.ws.root)?.as_deref()))
 }
 
 /// The `check` report: the base ref's config governs, the head's adapters
@@ -876,6 +899,14 @@ fn bootstrap(loaded: &Loaded, inputs: &Inputs<'_>, base: &str, head: &str) -> Re
     Ok(pipeline::bootstrap(inputs, base, head))
 }
 
+/// Says so when a run is on a shadow of uncommitted changes.
+fn say_tree(ws: &Workspace) -> Result<(), CliError> {
+    if let Some(tree) = shadow::uncommitted_tree(&ws.root)? {
+        eprintln!("shadow: this runs on {tree}; the result is for no commit of yours");
+    }
+    Ok(())
+}
+
 /// `id` is `None` for `--all`, which `kinds` narrows.
 fn cmd_run(
     common: &Common,
@@ -888,6 +919,7 @@ fn cmd_run(
     ws.require_proob_dir()?;
     // In a shadow every run is recorded: `proob shadow report` reads them.
     let opts = run::Options { record: opts.record || shadow::is_shadow(&ws.root), ..opts };
+    say_tree(&ws)?;
     let config = || Ok::<_, CliError>(ws.load_config()?.candidate());
     match (id, what) {
         (Some(id), _) => run::run(&ws, &config()?, what, id, opts),

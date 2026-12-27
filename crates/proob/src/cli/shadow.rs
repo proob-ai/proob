@@ -5,6 +5,8 @@
 //! proob command can run there with `--shadow` (or from inside `work/`, where
 //! the marker says so), and whatever proob or an agent adds there is kept as
 //! `overlay.patch`, which `open` carries over to the user's next commit.
+//! `open --uncommitted` starts from the user's uncommitted changes instead,
+//! committed in the shadow only (`snapshot`).
 //!
 //! `open` looks for a project at the repository root only. Where the projects
 //! of a monorepo are is for the caller to say (`--project`, which the try
@@ -20,6 +22,7 @@ pub mod git;
 pub mod overlay;
 pub mod place;
 pub mod report;
+pub mod snapshot;
 
 use crate::cli::backend::other_server;
 use crate::cli::error::CliError;
@@ -27,7 +30,7 @@ use crate::cli::workspace::{ConfigSource, Workspace};
 use crate::cli::{Common, Exit, init, shell_word};
 use clap::Subcommand;
 use git::{Step, line};
-use place::{MARKER, Place};
+use place::{BASE_IN_WORK, Base, MARKER, Place, UNCOMMITTED};
 use proob_adapters::kani::tools::Resolution;
 use proob_adapters::python::{provision, tools::OWN_ENV, tools::own_python};
 use proob_effects::git::{Git, Repo};
@@ -43,6 +46,12 @@ pub enum ShadowCmd {
         /// A project below the repository root to check, as rust:<dir>, python:<dir> or go:<dir> (repeatable).
         #[arg(long, value_name = "LANGUAGE:DIR")]
         project: Vec<String>,
+        /// Check what you are editing: your last commit plus its uncommitted changes and untracked files.
+        ///
+        /// Files git ignores, and changes inside submodules and nested repositories, are not included.
+        /// The shadow holds the files as they are now: run this again after an edit.
+        #[arg(long)]
+        uncommitted: bool,
     },
     /// What the shadow tried, and the steps to make it real.
     Report,
@@ -66,7 +75,7 @@ pub enum ShadowCmd {
 
 pub fn run(common: &Common, cmd: ShadowCmd) -> Result<Exit, CliError> {
     match cmd {
-        ShadowCmd::Open { project } => open(common, &project),
+        ShadowCmd::Open { project, uncommitted } => open(common, &project, uncommitted),
         ShadowCmd::Report => report_cmd(common),
         ShadowCmd::Adopt { ids, branch } => adopt::run(common, &ids, branch.as_deref()),
         ShadowCmd::Clean { all } => clean(common, all),
@@ -87,6 +96,15 @@ pub fn redirect(common: &Common) -> Result<Common, CliError> {
 /// A directory is a shadow's `work/` when the marker is at its root.
 pub fn is_shadow(root: &Path) -> bool {
     root.join(MARKER).is_file()
+}
+
+/// What the workspace at `root` holds, when it is a shadow of uncommitted changes.
+pub fn uncommitted_tree(root: &Path) -> Result<Option<String>, CliError> {
+    if !is_shadow(root) {
+        return Ok(None);
+    }
+    let base = Base::of(root)?.filter(|b| b.snapshot.is_some());
+    Ok(base.map(|b| format!("{UNCOMMITTED} (your last commit is {})", short(&b.head))))
 }
 
 // ---------------------------------------------------------------------------
@@ -133,17 +151,39 @@ enum Opened {
     Current,
 }
 
-fn open(common: &Common, specs: &[String]) -> Result<Exit, CliError> {
+fn open(common: &Common, specs: &[String], uncommitted: bool) -> Result<Exit, CliError> {
     let place = place::locate(common.repo.as_deref())?;
     let user = user_repo(&place, common)?;
-    let opened = refresh(&place, &user, specs)?;
+    let opened = refresh(&place, &user, specs, uncommitted)?;
     add_projects(&place.work(), &user, specs)?;
     require_adapter(&place.work())?;
     provide_python(&place.work())?;
     let n = property_count(&place.work());
-    println!("{}", opened_line(&place, &user, opened, n));
-    if user.dirty {
-        println!("shadow: uncommitted changes in your repository are not included; commit them to try them");
+    let base = place.base()?;
+    println!("{}", opened_line(&place, &base, opened, n));
+    match &base.snapshot {
+        Some(commit) => {
+            let n = snapshot::changed(&place.work(), &base.head, commit)?;
+            println!(
+                "shadow: it holds {UNCOMMITTED} ({n} file{}, untracked ones included) as they are now; run this again after an edit; \
+                 files git ignores and changes inside submodules or nested repositories are not included",
+                if n == 1 { "" } else { "s" }
+            );
+        }
+        None if uncommitted => println!("shadow: no uncommitted changes to include; it holds your last commit"),
+        None if user.dirty => println!(
+            "shadow: uncommitted changes in your repository are not included; to try them, commit them or run proob shadow open --uncommitted"
+        ),
+        None => {}
+    }
+    if uncommitted {
+        let unwatched = snapshot::unwatched(&place.repo)?;
+        if let Some(first) = unwatched.first() {
+            println!(
+                "shadow: edits to files marked skip-worktree or assume-unchanged are not included ({}, first {first})",
+                unwatched.len()
+            );
+        }
     }
     Ok(Exit::Pass)
 }
@@ -241,28 +281,35 @@ fn property_count(work: &Path) -> usize {
     Workspace::open(Some(work)).and_then(|ws| ws.property_paths()).map_or(0, |p| p.len())
 }
 
-fn opened_line(place: &Place, user: &UserRepo, opened: Opened, n: usize) -> String {
+fn opened_line(place: &Place, base: &Base, opened: Opened, n: usize) -> String {
     let props = format!("{n} propert{}", if n == 1 { "y" } else { "ies" });
     let what = match (opened, n) {
         (Opened::Created, 0) => "nothing tried yet".to_string(),
         (Opened::Current, _) => format!("up to date, {props}"),
         (Opened::Created | Opened::Refreshed, _) => format!("{props} carried over"),
     };
-    format!("shadow: ready at {} (your last commit {}, {what})", place::shown(&place.work()), short(&user.head))
+    let extra = if base.snapshot.is_some() { " + uncommitted changes" } else { "" };
+    format!("shadow: ready at {} (your last commit {}{extra}, {what})", place::shown(&place.work()), short(&base.head))
 }
 
 /// Captures the overlay of an existing shadow; re-clones when the user's
-/// `HEAD` moved (or there is no shadow), carrying the overlay over.
-fn refresh(place: &Place, user: &UserRepo, specs: &[String]) -> Result<Opened, CliError> {
+/// `HEAD` or the uncommitted changes to include moved (or there is no shadow),
+/// carrying the overlay over.
+fn refresh(place: &Place, user: &UserRepo, specs: &[String], uncommitted: bool) -> Result<Opened, CliError> {
     let existing = if place.exists() { Some(place.base()?) } else { None };
     if let Some(base) = &existing {
-        overlay::capture(place, base)?;
-        if *base == user.head {
+        overlay::capture(place, base.commit())?;
+        if base.head == user.head && base.snapshot == wanted(place, user, &place.work(), uncommitted)? {
             return Ok(Opened::Current);
         }
     }
-    build(place, user, specs)?;
+    build(place, user, specs, existing.as_ref(), uncommitted)?;
     Ok(if existing.is_some() { Opened::Refreshed } else { Opened::Created })
+}
+
+/// The commit of the uncommitted changes, made in `clone`, when they are asked for and there are any.
+fn wanted(place: &Place, user: &UserRepo, clone: &Path, uncommitted: bool) -> Result<Option<String>, CliError> {
+    if uncommitted { snapshot::take(place, clone, &user.head) } else { Ok(None) }
 }
 
 /// The clone, its remote made unpushable, and its default branch named.
@@ -281,29 +328,51 @@ pub fn clone_plan(repo: &Path, fresh: &Path, user: &UserRepo) -> Vec<Step> {
         .collect()
 }
 
-/// A new `work/` at the user's `HEAD`, swapped in only once it is complete:
-/// on any failure the old one is left exactly as it was.
-fn build(place: &Place, user: &UserRepo, specs: &[String]) -> Result<(), CliError> {
+/// A new `work/` at the user's `HEAD` (plus the uncommitted changes when asked
+/// for), swapped in only once it is complete: on any failure the old one is
+/// left exactly as it was.
+fn build(
+    place: &Place,
+    user: &UserRepo,
+    specs: &[String],
+    old: Option<&Base>,
+    uncommitted: bool,
+) -> Result<(), CliError> {
     let fresh = place.dir.join("work.new");
     remove_dir(&fresh)?;
     std::fs::create_dir_all(&place.dir)
         .map_err(|e| CliError::Shadow(format!("cannot create {}: {e}", place.dir.display())))?;
-    let made = git::run_all(&clone_plan(&place.repo, &fresh, user)).and_then(|()| prepare(place, &fresh, user, specs));
-    if let Err(e) = made {
+    let made = (|| {
+        git::run_all(&clone_plan(&place.repo, &fresh, user))?;
+        let base = Base { head: user.head.clone(), snapshot: wanted(place, user, &fresh, uncommitted)? };
+        if let Some(commit) = &base.snapshot {
+            git::run_all(&[Step::new(&fresh, &["checkout", "--quiet", "--detach", commit])])?;
+        }
+        prepare(place, &fresh, user, specs, old, &base)?;
+        place::write(&fresh.join(BASE_IN_WORK), base.text().as_bytes())?;
+        Ok(base)
+    })();
+    let base = made.inspect_err(|_| {
         let _ = remove_dir(&fresh);
-        return Err(e);
-    }
+    })?;
     swap(place, &fresh)?;
-    place::write(&place.base_file(), format!("{}\n", user.head).as_bytes())?;
-    overlay::capture(place, &user.head).map(drop)
+    place::write(&place.base_file(), base.text().as_bytes())?;
+    overlay::capture(place, base.commit()).map(drop)
 }
 
-fn prepare(place: &Place, fresh: &Path, user: &UserRepo, specs: &[String]) -> Result<(), CliError> {
+fn prepare(
+    place: &Place,
+    fresh: &Path,
+    user: &UserRepo,
+    specs: &[String],
+    old: Option<&Base>,
+    new: &Base,
+) -> Result<(), CliError> {
     let exclude = fresh.join(".git/info/exclude");
     let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
     place::write(&exclude, format!("{existing}{EXCLUDE}").as_bytes())?;
     place::write(&fresh.join(MARKER), place::marker_text(&place.repo).as_bytes())?;
-    carry_over(place, fresh)?;
+    carry_over(place, fresh, old, new)?;
     let named = projects(fresh, specs)?;
     init::run(&Workspace::open(Some(fresh))?, &user.default_branch, init_options(fresh), &named).map(drop)
 }
@@ -319,25 +388,39 @@ fn init_options(fresh: &Path) -> init::Options {
     init::Options { kani: kani.then_some(init::KaniSetup { max_mutants: Some(KANI_MAX_MUTANTS) }), tla: false }
 }
 
-/// The overlay applied to the new clone, and the local results kept.
-fn carry_over(place: &Place, fresh: &Path) -> Result<(), CliError> {
+/// The overlay applied to the new clone, and the local results kept from one
+/// commit to the next. A result on uncommitted changes never moves to another
+/// tree, and none moves to one: it would read as a result for that tree.
+fn carry_over(place: &Place, fresh: &Path, old: Option<&Base>, new: &Base) -> Result<(), CliError> {
+    let was_uncommitted = old.is_some_and(|b| b.snapshot.is_some());
     let patch = place.overlay();
     if std::fs::metadata(&patch).is_ok_and(|m| m.len() > 0) {
         let (check, apply) = overlay::apply_plan(fresh, &patch);
-        git::run(&check).map_err(|e| conflict(&check, &e))?;
+        git::run(&check).map_err(|e| conflict(&check, &e, was_uncommitted, new.snapshot.is_some()))?;
         git::run_all(&[apply])?;
     }
     let results = Path::new(RESULTS_DIR).join(RESULTS_FILE);
+    if was_uncommitted || new.snapshot.is_some() {
+        if place.work().join(&results).is_file() {
+            eprintln!("shadow: the files it holds changed, so earlier results do not count; run the checks again");
+        }
+        return Ok(());
+    }
     match std::fs::read(place.work().join(&results)) {
         Ok(bytes) => place::write(&fresh.join(&results), &bytes),
         Err(_) => Ok(()),
     }
 }
 
-fn conflict(step: &Step, e: &proob_effects::error::GitError) -> CliError {
+fn conflict(step: &Step, e: &proob_effects::error::GitError, was_uncommitted: bool, uncommitted: bool) -> CliError {
+    let (what, undo) = match (was_uncommitted, uncommitted) {
+        (_, true) => ("your uncommitted changes or latest commit change", "undo that change"),
+        (true, false) => ("without your uncommitted changes, your latest commit differs in", "commit them"),
+        (false, false) => ("your latest commit changes", "undo that change"),
+    };
     match git::stderr_of(e).map(overlay::conflicts) {
         Some(files) if !files.is_empty() => CliError::Shadow(format!(
-            "your latest commit changes {}, which the shadow also changed; the shadow is kept as it was; undo that change or run proob shadow clean to start over",
+            "{what} {}, which the shadow also changed; the shadow is kept as it was; {undo} or run proob shadow clean to start over",
             files.join(", ")
         )),
         _ => git::failed(step, e),
@@ -354,12 +437,19 @@ fn swap(place: &Place, fresh: &Path) -> Result<(), CliError> {
     if work.exists() {
         rename(&work, &old)?;
     }
-    rename(fresh, &work)?;
+    if let Err(e) = rename(fresh, &work) {
+        let _ = std::fs::rename(&old, &work);
+        return Err(e);
+    }
     // proob's Python environment is at the same path again, so it still runs; `open` fills it again when stale.
     if old.join(OWN_ENV).is_dir() && std::fs::create_dir_all(work.join("proob/.cache")).is_ok() {
         let _ = std::fs::rename(old.join(OWN_ENV), work.join(OWN_ENV));
     }
-    remove_dir(&old)
+    // The new copy is in place: what is left of the old one does not undo that.
+    if let Err(e) = remove_dir(&old) {
+        eprintln!("{e}");
+    }
+    Ok(())
 }
 
 fn remove_dir(dir: &Path) -> Result<(), CliError> {
@@ -386,7 +476,7 @@ pub fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
 }
 
-pub fn next(place: &Place, user: &UserRepo) -> report::Next {
+pub fn next(place: &Place, user: &UserRepo, base: &Base) -> report::Next {
     report::Next {
         branch: default_adopt_branch(crate::cli::workspace::clock()),
         default_branch: user.default_branch.clone(),
@@ -394,6 +484,7 @@ pub fn next(place: &Place, user: &UserRepo) -> report::Next {
         other_server: Workspace::open(Some(&place.repo)).and_then(|ws| other_server(&ws)).ok().flatten(),
         gh: on_path("gh"),
         adopted: place.adopted(),
+        uncommitted: base.snapshot.is_some(),
     }
 }
 
@@ -401,12 +492,12 @@ fn report_cmd(common: &Common) -> Result<Exit, CliError> {
     let place = place::locate(common.repo.as_deref())?;
     place.require()?;
     let base = place.base()?;
-    overlay::capture(&place, &base)?;
+    overlay::capture(&place, base.commit())?;
     let user = user_repo(&place, common)?;
     let rows = report::rows(&place.work())?;
-    let next = next(&place, &user);
+    let next = next(&place, &user, &base);
     let text = report::text(&rows, &next);
-    let json = serde_json::to_string_pretty(&report::json(&rows, &next, &place.repo, &place.work(), &base))
+    let json = serde_json::to_string_pretty(&report::json(&rows, &next, &place.repo, &place.work(), &base.head))
         .map_err(CliError::failed)?;
     place::write(&place.report_md(), text.as_bytes())?;
     place::write(&place.report_json(), format!("{json}\n").as_bytes())?;
@@ -432,7 +523,8 @@ pub fn hook_line(dir: &Path) -> Option<String> {
         None => "nothing in this repository was changed".to_string(),
         Some(b) => format!("adopt made branch {b}; nothing else in this repository was changed"),
     };
-    Some(format!("proob (shadow): {tried} · /proob:try to see them · {tail}"))
+    let tree = if place.base().ok()?.snapshot.is_some() { format!("{UNCOMMITTED} · ") } else { String::new() };
+    Some(format!("proob (shadow): {tree}{tried} · /proob:try to see them · {tail}"))
 }
 
 fn clean(common: &Common, all: bool) -> Result<Exit, CliError> {

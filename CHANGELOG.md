@@ -16,6 +16,14 @@ version as a comment.
   fit and what the design allowed there. It reads JSON lines, and every check
   names a known-bad recording it must reject. The result is local, not evidence.
   See `examples/queue-trace`.
+- `proob shadow open --uncommitted` puts what you are editing in the private
+  copy: your last commit plus your uncommitted changes and your untracked files.
+  Files git ignores, and changes inside submodules or nested repositories, are
+  not included. The report, `status` and each run then say `HEAD + uncommitted
+  changes`, and `report.json` has a new field, `checked_tree`. Such a result
+  never counts for a commit: results do not carry over to or from it, and
+  `proob shadow adopt` refuses until you commit. Without the flag the private
+  copy still holds your last commit only.
 
 ### Changed
 
@@ -25,6 +33,8 @@ version as a comment.
   adapter's `jobs` setting, refused before, sets another number. The counts are
   those of a sequential run: a mutant that runs out of time or memory beside
   others runs again alone.
+- `proob check --results` ignores a result that names a commit other than the
+  one checked, and says so, as the Action already did.
 - **The gate blocks a pull request that changes an approved plan and its code
   together.** Before, such a property read `Re-approve`, which only warns, so
   code that did not fit the plan could come with a plan bent to fit it. The plan

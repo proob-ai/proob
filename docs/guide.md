@@ -400,7 +400,8 @@ proob run check <id>        # run one property's bound check locally
 proob run check --all       # run every property's check; exit 0 only when each one passed
 proob run check <file>.trace.toml --journals <dir>   # do recorded runs follow a TLA+ spec?
 proob run score <id>        # measure whether that check can fail
-proob shadow open           # make or refresh the private copy /proob:try uses
+proob shadow open           # make or refresh the private copy /proob:try uses, at your last commit
+proob shadow open --uncommitted   # the same with your uncommitted changes and untracked files; no result there counts for a commit
 proob shadow report         # what was tried, what failed, how to make it real
 proob shadow adopt          # put the shadow's work on a new branch of your repository
 proob --shadow <command>    # run any command above against the private copy
