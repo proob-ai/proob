@@ -6,15 +6,16 @@ use crate::kani::{KaniAdapter, check_ref};
 use crate::rust::discover::{crates, hash_of, subtree};
 use crate::rust::manifest::{CrateKind, read_manifest};
 use crate::rust::scan::Kani;
-use crate::{AdapterError, Binding, Location, Uncovered, slashed};
+use crate::{AdapterError, Binding, Discovery, Location, Uncovered, slashed};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
-pub fn bindings(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn scan_into(adapter: &KaniAdapter, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
     let root = adapter.root_in(repo);
     let shared = shared_files(adapter, repo)?;
-    let mut bindings = Vec::new();
-    for (pkg, krate) in crates(&root, adapter.root(), repo)?.iter().filter(|(_, k)| k.kind != CrateKind::Test) {
+    for (pkg, krate) in
+        crates(&root, adapter.root(), repo, &mut found.problems)?.iter().filter(|(_, k)| k.kind != CrateKind::Test)
+    {
         for h in krate.harnesses.iter().filter(|h| h.marker == Kani::Proof) {
             let mut files: Vec<PathBuf> =
                 subtree(krate, h.file, |f| f.in_kani_tree).into_iter().map(|i| krate.files[i].rel.clone()).collect();
@@ -22,7 +23,7 @@ pub fn bindings(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, Adap
             files.extend(shared.iter().cloned());
             files.sort();
             files.dedup();
-            bindings.push(Binding {
+            found.bindings.push(Binding {
                 id: h.id,
                 kind: Kind::Proof,
                 check_ref: check_ref(&pkg.name, &h.path),
@@ -32,14 +33,14 @@ pub fn bindings(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Binding>, Adap
             });
         }
     }
-    bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
-    Ok(bindings)
+    found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
+    Ok(())
 }
 
 /// Harness tokens this adapter sees and binds nothing to, with why.
 pub fn uncovered(adapter: &KaniAdapter, repo: &Path) -> Result<Vec<Uncovered>, AdapterError> {
     let mut found = Vec::new();
-    for (_, krate) in crates(&adapter.root_in(repo), adapter.root(), repo)? {
+    for (_, krate) in crates(&adapter.root_in(repo), adapter.root(), repo, &mut Vec::new())? {
         for h in &krate.harnesses {
             let reason = match (h.marker, krate.kind) {
                 (Kani::Contract, _) => "a Kani contract harness; Kani contracts are not supported yet",

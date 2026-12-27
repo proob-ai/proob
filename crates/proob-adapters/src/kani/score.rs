@@ -151,7 +151,7 @@ pub fn harness_code(adapter: &KaniAdapter, repo: &Path, files: &[Checked]) -> Re
     let root = adapter.root_in(repo);
     let under_root = |rel: &Path| rel.strip_prefix(adapter.root()).unwrap_or(rel).to_path_buf();
     let mut code = HarnessCode::default();
-    for (_, krate) in crates(&root, adapter.root(), repo)? {
+    for (_, krate) in crates(&root, adapter.root(), repo, &mut Vec::new())? {
         code.files.extend(krate.files.iter().filter(|f| f.in_kani_tree).map(|f| under_root(&f.rel)));
     }
     for file in files {

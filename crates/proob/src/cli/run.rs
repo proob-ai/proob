@@ -11,16 +11,16 @@
 //! --results`. Exit 0 for a positive or neutral outcome, 1 for a
 //! counterexample, 2 when the run errored.
 use crate::cli::Exit;
-use crate::cli::adapters::{Discovered, discover};
+use crate::cli::adapters::{Discovered, adapter_error, read};
 use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
-use crate::cli::hash::{Hashes, find, hashes};
-use crate::cli::validate::proof_item;
+use crate::cli::hash::{Hashes, find, hashes, wanted};
+use crate::cli::validate::{problems_of, proof_item};
 use crate::cli::vocab;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::{
-    Availability, Binding, Budget, Cases, CheckOutcome, Count, ProofMeasure, ScoreOutcome, Seed, availability,
-    language_name,
+    AdapterError, Availability, Binding, Budget, Cases, CheckOutcome, Count, ProofMeasure, ScoreOutcome, Seed,
+    availability, language_name,
 };
 use proob_core::types::Kind;
 use proob_effects::git::{Git, Repo};
@@ -30,6 +30,7 @@ use proob_facts::evidence::{Algo, EvidenceKind, OutcomeRecord, Replay, not_teste
 use proob_facts::hex;
 use proob_facts::paths::RESULTS_DIR;
 use proob_facts::results::{RESULTS_FILE, RunResultRecord};
+use proob_facts::ulid;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -73,19 +74,42 @@ pub struct Outcome {
     pub unchecked: Vec<String>,
 }
 
-pub fn run(
-    ws: &Workspace,
-    config: &Config,
-    properties: &[LoadedProperty],
-    what: What,
-    id: &str,
-    opts: Options<'_>,
-) -> Result<Exit, CliError> {
-    let property = find(properties, id)?;
-    let discovered = discover(ws, config)?.ok_or_else(|| no_adapter(config, property))?;
+pub fn run(ws: &Workspace, config: &Config, what: What, id: &str, opts: Options<'_>) -> Result<Exit, CliError> {
+    let (properties, discovered) = readable(ws, config, id)?;
+    let property = find(&properties, id)?;
+    let discovered = discovered.ok_or_else(|| no_adapter(config, property))?;
     let out = perform(ws, config, &discovered, property, what, opts)?;
     print(&out, opts.json)?;
     Ok(exit_of(&out.record.outcome))
+}
+
+/// The properties and checks that can be read, for a run of `id` alone. A
+/// problem elsewhere is only a warning: it cannot change what this one check
+/// does. It is an error when it might be about `id`: its text is in the same
+/// file (a label proob cannot read there may be a second check of it), or the
+/// problem hides which labels there are.
+fn readable(ws: &Workspace, config: &Config, id: &str) -> Result<(Vec<LoadedProperty>, Option<Discovered>), CliError> {
+    let id = ulid::encode(wanted(id)?);
+    let (properties, mut problems) = ws.read_properties()?;
+    let (discovered, unread) = read(ws, config)?.map_or((None, Vec::new()), |(d, unread)| (Some(d), unread));
+    let hides = |e: &AdapterError| !matches!(e, AdapterError::Token { .. } | AdapterError::Duplicate { .. });
+    if let Some((_, e)) = unread.iter().find(|(_, e)| hides(e)) {
+        return Err(adapter_error(e.clone()));
+    }
+    problems.extend(problems_of(&unread));
+    if let Some(p) = problems.iter().find(|p| may_name(&ws.root.join(&p.file), &id)) {
+        return Err(CliError::Usage(format!(
+            "{p}; {} may hold another label or rule file of {id}, so its check did not run; run `proob validate`",
+            p.file
+        )));
+    }
+    problems.iter().for_each(|p| eprintln!("warning: {p}"));
+    Ok((properties, discovered))
+}
+
+/// Whether the file holds the id, in either case as a label may, or cannot be read.
+fn may_name(file: &Path, id: &str) -> bool {
+    std::fs::read(file).map_or(true, |bytes| String::from_utf8_lossy(&bytes).to_ascii_uppercase().contains(id))
 }
 
 /// One run of `what` for `property` through the adapter that bound it, as
@@ -106,8 +130,7 @@ pub fn perform(
     let (outcome, replay, tool_versions, kind, jobs, unchecked) = match what {
         What::Check => {
             let seed = Seed(opts.seed.unwrap_or_else(seed_from_clock));
-            let check =
-                adapter.check(&ws.root, binding, opts.cases, seed).map_err(crate::cli::adapters::adapter_error)?;
+            let check = adapter.check(&ws.root, binding, opts.cases, seed).map_err(adapter_error)?;
             passed = match check.outcome {
                 CheckOutcome::NoCounterexample { ran, .. } => Some(passed_text(ran, opts.cases)),
                 _ => None,
@@ -119,7 +142,7 @@ pub fn perform(
             Err(reason) => (OutcomeRecord::Errored { reason }, None, Vec::new(), EvidenceKind::Score, None, Vec::new()),
             Ok(()) => {
                 let scope: Vec<PathBuf> = h.scope_files.iter().map(PathBuf::from).collect();
-                let score = adapter.score(&ws.root, binding, &scope).map_err(crate::cli::adapters::adapter_error)?;
+                let score = adapter.score(&ws.root, binding, &scope).map_err(adapter_error)?;
                 let jobs = score.jobs.map(|j| j.line());
                 (score_record(score.outcome), None, score.tool_versions, EvidenceKind::Score, jobs, Vec::new())
             }

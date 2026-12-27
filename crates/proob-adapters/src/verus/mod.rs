@@ -88,7 +88,8 @@ pub mod tools;
 
 use crate::argv::Checked;
 use crate::{
-    Adapter, AdapterError, Binding, Cases, Check, Language, Readiness, RegistryError, Score, Seed, Uncovered, slashed,
+    Adapter, AdapterError, Binding, Cases, Check, Discovery, Language, Readiness, RegistryError, Score, Seed,
+    Uncovered, slashed,
 };
 use proob_facts::config::Adapter as AdapterConfig;
 use std::ffi::OsString;
@@ -229,8 +230,8 @@ impl Adapter for VerusAdapter {
         }
     }
 
-    fn bindings(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
-        discover::bindings(self, repo)
+    fn scan(&self, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
+        discover::scan_into(self, repo, found)
     }
 
     fn check(&self, repo: &Path, binding: &Binding, _cases: Cases, _seed: Seed) -> Result<Check, AdapterError> {

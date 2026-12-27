@@ -5,7 +5,7 @@
 use crate::rust::manifest::{CrateKind, CrateRoot, Package, crate_roots, is_verus_verified, packages};
 use crate::rust::scan::{Bound, Kani, ModDecl, scan};
 use crate::rust::{RustAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, Uncovered, read_source, slashed};
+use crate::{AdapterError, Binding, Discovery, Location, Uncovered, read_source, slashed};
 use proob_core::binding_hash::binding_hash;
 use proob_core::scope_hash::PathDigest;
 use proob_core::types::Kind;
@@ -46,25 +46,24 @@ pub(crate) struct Crate {
     pub(crate) harnesses: Vec<Harness>,
 }
 
-pub fn bindings(adapter: &RustAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn scan_into(adapter: &RustAdapter, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
     let root = adapter.root_in(repo);
     let config_files: Vec<PathBuf> = ROOT_CONFIG_FILES
         .iter()
         .filter(|f| root.join(f).is_file())
         .map(|f| adapter.repo_relative(Path::new(f)))
         .collect();
-    let mut bindings: Vec<Binding> = Vec::new();
-    for (_, krate) in crates(&adapter.root_in(repo), adapter.root(), repo)? {
-        bindings.extend(bindings_of(repo, &krate, &config_files)?);
+    for (_, krate) in crates(&adapter.root_in(repo), adapter.root(), repo, &mut found.problems)? {
+        found.bindings.extend(bindings_of(repo, &krate, &config_files)?);
     }
-    bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
-    Ok(bindings)
+    found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
+    Ok(())
 }
 
 /// Tokens above Kani harnesses: no Rust test can bind them, and the reason
 /// says what would.
 pub fn uncovered(adapter: &RustAdapter, repo: &Path) -> Result<Vec<Uncovered>, AdapterError> {
-    Ok(crates(&adapter.root_in(repo), adapter.root(), repo)?
+    Ok(crates(&adapter.root_in(repo), adapter.root(), repo, &mut Vec::new())?
         .into_iter()
         .flat_map(|(_, k)| k.harnesses.into_iter().map(move |h| (k.files[h.file].rel.clone(), h)))
         .map(|(path, h)| Uncovered {
@@ -79,15 +78,21 @@ pub fn uncovered(adapter: &RustAdapter, repo: &Path) -> Result<Vec<Uncovered>, A
 }
 
 /// Every crate under the adapter root (absolute `root`, repo-relative
-/// `root_rel`) the Rust and Kani adapters scan, walked, with its package.
-pub(crate) fn crates(root: &Path, root_rel: &Path, repo: &Path) -> Result<Vec<(Package, Crate)>, AdapterError> {
+/// `root_rel`) the Rust and Kani adapters scan, walked, with its package. A
+/// token that binds nothing goes to `problems`.
+pub(crate) fn crates(
+    root: &Path,
+    root_rel: &Path,
+    repo: &Path,
+    problems: &mut Vec<AdapterError>,
+) -> Result<Vec<(Package, Crate)>, AdapterError> {
     let mut out = Vec::new();
     for pkg in packages(root, root_rel)? {
         // A Verus-verified crate's lib and bin roots hold proofs, not tests:
         // the Verus adapter reads them. Its integration tests stay here.
         let verified = is_verus_verified(&pkg.manifest);
         for crate_root in crate_roots(&pkg)?.into_iter().filter(|r| !verified || r.kind == CrateKind::Test) {
-            out.push((pkg.clone(), walk(repo, &crate_root)?));
+            out.push((pkg.clone(), walk(repo, &crate_root, problems)?));
         }
     }
     Ok(out)
@@ -98,7 +103,7 @@ fn repo_relative(repo: &Path, abs: &Path) -> PathBuf {
 }
 
 /// Breadth-first over `mod` declarations from the crate root.
-fn walk(repo: &Path, root: &CrateRoot) -> Result<Crate, AdapterError> {
+fn walk(repo: &Path, root: &CrateRoot, problems: &mut Vec<AdapterError>) -> Result<Crate, AdapterError> {
     let is_test_crate = root.kind == CrateKind::Test;
     let mut krate = Crate {
         kind: root.kind,
@@ -138,10 +143,8 @@ fn walk(repo: &Path, root: &CrateRoot) -> Result<Crate, AdapterError> {
                     krate.harnesses.push(Harness { file: index, line: token.line, id: *id, marker: *harness, path });
                 }
                 Bound::Problem(problem) => {
-                    return Err(AdapterError::Token {
-                        at: Location { path: rel, line: token.line },
-                        problem: problem.clone(),
-                    });
+                    let at = Location { path: rel.clone(), line: token.line };
+                    problems.push(AdapterError::Token { at, problem: problem.clone() });
                 }
             }
         }
