@@ -430,6 +430,72 @@ fn open_uncommitted_leaves_out_a_nested_repository() {
     assert!(w.work().join("beside.txt").is_file() && !w.work().join("vendor").exists());
 }
 
+/// Paths the last commit tracks and git no longer does, with something else on disk there.
+#[test]
+fn open_uncommitted_leaves_out_what_replaced_a_tracked_path() {
+    let w = World::new();
+    w.repo.write("secret.env", "TOKEN=old\n");
+    w.repo.write("lib/a.txt", "a\n");
+    w.repo.write("dir/b.txt", "b\n");
+    w.repo.write("local.toml", "a = 1\n");
+    w.repo.commit("tracked", NOW - DAY);
+    w.repo.git(&["rm", "-q", "--cached", "secret.env"]);
+    w.repo.write(".gitignore", "secret.env\n");
+    w.repo.write("secret.env", "TOKEN=new\n");
+    w.repo.git(&["rm", "-q", "-r", "--cached", "lib"]);
+    w.repo.git(&["init", "-q", "lib"]);
+    std::fs::remove_dir_all(w.repo.root().join("dir")).expect("rm");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("lib", w.repo.root().join("dir")).expect("symlink");
+    w.repo.git(&["update-index", "--skip-worktree", "local.toml"]);
+    w.repo.write("local.toml", "a = 2\n");
+    let before = w.footprint();
+    let out = w.ok(&["shadow", "open", "--uncommitted"]);
+    assert_untouched(&w, &before, "open --uncommitted over replaced paths");
+    let work = w.work();
+    assert!(!work.join("secret.env").exists(), "an ignored file stays out, also one the last commit tracks");
+    assert!(!work.join("lib").exists(), "a repository in place of a directory stays out");
+    #[cfg(unix)]
+    assert_eq!(std::fs::read_link(work.join("dir")).expect("link"), Path::new("lib"));
+    assert!(
+        out.stdout.contains("skip-worktree or assume-unchanged are not included (1, first local.toml)"),
+        "{}",
+        out.stdout
+    );
+}
+
+/// The old copy cannot be deleted: the new one is in place and says what it is.
+#[cfg(unix)]
+#[test]
+fn the_shadow_names_its_tree_when_the_old_copy_stays_and_under_another_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    w.ok(&["shadow", "open"]);
+    let work = w.work();
+    let stuck = work.join("proob/.cache/stuck");
+    std::fs::create_dir_all(&stuck).expect("mkdir");
+    std::fs::write(stuck.join("f"), "").expect("write");
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    w.repo.write("notes.txt", "wip\n");
+    let out = w.ok(&["shadow", "open", "--uncommitted"]);
+    let old = work.parent().expect("d").join("work.old/proob/.cache/stuck");
+    if old.exists() {
+        assert!(out.stderr.contains("shadow: cannot remove "), "{}", out.stderr);
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    assert!(work.join("notes.txt").is_file());
+    let elsewhere = tempfile::tempdir().expect("home");
+    let mut status = w.repo.proob();
+    status.current_dir(&work).env("PROOB_SHADOW_HOME", elsewhere.path()).arg("status").arg("--repo").arg(&work);
+    let status = run(&mut status);
+    assert!(
+        status.stdout.starts_with("This shadow holds HEAD + uncommitted changes"),
+        "{}{}",
+        status.stdout,
+        status.stderr
+    );
+}
+
 #[test]
 fn open_uncommitted_keeps_the_shadows_own_changes_and_the_old_shadow_on_a_conflict() {
     let w = World::new();

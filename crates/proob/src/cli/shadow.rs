@@ -30,7 +30,7 @@ use crate::cli::workspace::{ConfigSource, Workspace};
 use crate::cli::{Common, Exit, init, shell_word};
 use clap::Subcommand;
 use git::{Step, line};
-use place::{Base, MARKER, Place, UNCOMMITTED};
+use place::{BASE_IN_WORK, Base, MARKER, Place, UNCOMMITTED};
 use proob_adapters::kani::tools::Resolution;
 use proob_adapters::python::{provision, tools::OWN_ENV, tools::own_python};
 use proob_effects::git::{Git, Repo};
@@ -103,8 +103,8 @@ pub fn uncommitted_tree(root: &Path) -> Result<Option<String>, CliError> {
     if !is_shadow(root) {
         return Ok(None);
     }
-    let base = place::locate(Some(root))?.base()?;
-    Ok(base.snapshot.map(|_| format!("{UNCOMMITTED} (your last commit is {})", short(&base.head))))
+    let base = Base::of(root)?.filter(|b| b.snapshot.is_some());
+    Ok(base.map(|b| format!("{UNCOMMITTED} (your last commit is {})", short(&b.head))))
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +175,15 @@ fn open(common: &Common, specs: &[String], uncommitted: bool) -> Result<Exit, Cl
             "shadow: uncommitted changes in your repository are not included; to try them, commit them or run proob shadow open --uncommitted"
         ),
         None => {}
+    }
+    if uncommitted {
+        let unwatched = snapshot::unwatched(&place.repo)?;
+        if let Some(first) = unwatched.first() {
+            println!(
+                "shadow: edits to files marked skip-worktree or assume-unchanged are not included ({}, first {first})",
+                unwatched.len()
+            );
+        }
     }
     Ok(Exit::Pass)
 }
@@ -340,6 +349,7 @@ fn build(
             git::run_all(&[Step::new(&fresh, &["checkout", "--quiet", "--detach", commit])])?;
         }
         prepare(place, &fresh, user, specs, old, &base)?;
+        place::write(&fresh.join(BASE_IN_WORK), base.text().as_bytes())?;
         Ok(base)
     })();
     let base = made.inspect_err(|_| {
@@ -427,12 +437,19 @@ fn swap(place: &Place, fresh: &Path) -> Result<(), CliError> {
     if work.exists() {
         rename(&work, &old)?;
     }
-    rename(fresh, &work)?;
+    if let Err(e) = rename(fresh, &work) {
+        let _ = std::fs::rename(&old, &work);
+        return Err(e);
+    }
     // proob's Python environment is at the same path again, so it still runs; `open` fills it again when stale.
     if old.join(OWN_ENV).is_dir() && std::fs::create_dir_all(work.join("proob/.cache")).is_ok() {
         let _ = std::fs::rename(old.join(OWN_ENV), work.join(OWN_ENV));
     }
-    remove_dir(&old)
+    // The new copy is in place: what is left of the old one does not undo that.
+    if let Err(e) = remove_dir(&old) {
+        eprintln!("{e}");
+    }
+    Ok(())
 }
 
 fn remove_dir(dir: &Path) -> Result<(), CliError> {

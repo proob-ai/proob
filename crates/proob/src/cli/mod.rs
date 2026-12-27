@@ -245,6 +245,7 @@ fn dispatch(common: &Common, command: Command) -> Result<Exit, CliError> {
                 )));
             }
             let ws = Workspace::open(common.repo.as_deref())?;
+            say_tree(&ws)?;
             run_trace::run(&ws, &ws.load_config()?.candidate(), &file, journals, common.json)
         }
         Command::Run { journals: Some(_), .. } => {
@@ -898,6 +899,14 @@ fn bootstrap(loaded: &Loaded, inputs: &Inputs<'_>, base: &str, head: &str) -> Re
     Ok(pipeline::bootstrap(inputs, base, head))
 }
 
+/// Says so when a run is on a shadow of uncommitted changes.
+fn say_tree(ws: &Workspace) -> Result<(), CliError> {
+    if let Some(tree) = shadow::uncommitted_tree(&ws.root)? {
+        eprintln!("shadow: this runs on {tree}; the result is for no commit of yours");
+    }
+    Ok(())
+}
+
 /// `id` is `None` for `--all`, which `kinds` narrows.
 fn cmd_run(
     common: &Common,
@@ -910,9 +919,7 @@ fn cmd_run(
     ws.require_proob_dir()?;
     // In a shadow every run is recorded: `proob shadow report` reads them.
     let opts = run::Options { record: opts.record || shadow::is_shadow(&ws.root), ..opts };
-    if let Some(tree) = shadow::uncommitted_tree(&ws.root)? {
-        eprintln!("shadow: this runs on {tree}; the result is for no commit of yours");
-    }
+    say_tree(&ws)?;
     let config = || Ok::<_, CliError>(ws.load_config()?.candidate());
     match (id, what) {
         (Some(id), _) => run::run(&ws, &config()?, what, id, opts),

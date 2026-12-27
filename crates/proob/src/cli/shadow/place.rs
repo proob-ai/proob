@@ -58,7 +58,11 @@ impl Place {
 
     /// What `work/` was made from.
     pub fn base(&self) -> Result<Base, CliError> {
-        read(&self.base_file()).map(|t| Base::parse(&t))
+        match Base::of(&self.work())? {
+            Some(base) => Ok(base),
+            // A shadow made before `work/` kept its own.
+            None => read(&self.base_file()).map(|t| Base::parse(&t)),
+        }
     }
 
     /// The branch adopt made, when it has.
@@ -67,10 +71,14 @@ impl Place {
     }
 }
 
+/// Where `work/` keeps its `Base`.
+pub const BASE_IN_WORK: &str = ".git/proob-base";
+
 /// What the report, `status` and each run call a tree that is no commit of the user's.
 pub const UNCOMMITTED: &str = "HEAD + uncommitted changes";
 
-/// What a shadow's `work/` was made from, kept in its `base` file, one per line.
+/// What a shadow's `work/` was made from. `work/` keeps it in its own `.git`,
+/// so the files and what they are called always move together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Base {
     /// The user's commit.
@@ -80,6 +88,12 @@ pub struct Base {
 }
 
 impl Base {
+    /// What the shadow at `work` says it was made from, wherever the shadow home is.
+    pub fn of(work: &Path) -> Result<Option<Base>, CliError> {
+        let file = work.join(BASE_IN_WORK);
+        if file.exists() { read(&file).map(|t| Some(Base::parse(&t))) } else { Ok(None) }
+    }
+
     fn parse(text: &str) -> Base {
         let mut lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
         Base { head: lines.next().unwrap_or_default(), snapshot: lines.next() }
