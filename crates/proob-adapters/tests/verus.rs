@@ -8,10 +8,11 @@
 use proob_adapters::argv::Checked;
 use proob_adapters::label::Label;
 use proob_adapters::rust::RustAdapter;
+use proob_adapters::rust::scan::fn_after;
 use proob_adapters::verus::check::{Judged, judge, missing, partial_dir, plan_clean, plan_crate, plan_item};
 use proob_adapters::verus::discover::verified_packages;
 use proob_adapters::verus::mutate::{OPERATOR_SET, Operator, mutants};
-use proob_adapters::verus::scan::{Bound, scan};
+use proob_adapters::verus::scan::{Bound, rewriter, scan};
 use proob_adapters::verus::score::{Fate, fate};
 use proob_adapters::verus::tools::{Resolution, Toolchain, resolve};
 use proob_adapters::verus::{VerusAdapter, parse_check_ref};
@@ -956,6 +957,103 @@ fn an_item_that_stands_in_for_the_labelled_one_is_errored_and_an_honest_pair_is_
         matches!(&score, ScoreOutcome::Errored { reason } if reason.contains("is not the labelled one")),
         "{score:?}"
     );
+}
+
+/// An attribute macro that marks the labelled impl external and adds a right
+/// one for another type, with every source position copied: name, module and
+/// place are the labelled item's, but the proof is of other code.
+#[test]
+fn a_macro_that_copies_the_labelled_items_place_gets_no_proof() {
+    if toolchain().is_none() {
+        return;
+    }
+    const TWIN: &str = r##"use proc_macro::{Group, Ident, Literal, TokenStream, TokenTree};
+
+#[proc_macro_attribute]
+pub fn twin(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut out: TokenStream = "#[verifier::external]".parse().unwrap();
+    out.extend(item.clone());
+    out.extend(right(item));
+    out
+}
+
+#[proc_macro_attribute]
+pub fn allow̸(a: TokenStream, item: TokenStream) -> TokenStream {
+    twin(a, item)
+}
+
+fn right(tokens: TokenStream) -> TokenStream {
+    let swap = |t| match t {
+        TokenTree::Group(g) => {
+            let mut new = Group::new(g.delimiter(), right(g.stream()));
+            new.set_span(g.span());
+            new.into()
+        }
+        TokenTree::Ident(i) if i.to_string() == "A" => Ident::new("B", i.span()).into(),
+        TokenTree::Literal(l) if l.to_string() == "1" => {
+            let mut new = Literal::i32_unsuffixed(0);
+            new.set_span(l.span());
+            new.into()
+        }
+        t => t,
+    };
+    tokens.into_iter().map(swap).collect()
+}
+"##;
+    let copy = copy_fixture();
+    let write = |rel: &str, text: &str| std::fs::write(copy.path().join(rel), text).expect("write");
+    std::fs::create_dir_all(copy.path().join("twin/src")).expect("dir");
+    write("twin/src/lib.rs", TWIN);
+    write(
+        "twin/Cargo.toml",
+        "[package]\nname = \"twin\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    );
+    edit(copy.path(), "Cargo.toml", |t| t.replace("[\"clamp\"]", "[\"clamp\", \"twin\"]"));
+    edit(copy.path(), "clamp/Cargo.toml", |t| {
+        t.replace("vstd.workspace = true", "vstd.workspace = true\ntwin = { path = \"../twin\" }")
+    });
+    edit(copy.path(), "Cargo.lock", |t| {
+        t.replace(
+            "name = \"clamp\"\nversion = \"0.1.0\"\ndependencies = [\n",
+            "name = \"clamp\"\nversion = \"0.1.0\"\ndependencies = [\n \"twin\",\n",
+        ) + "\n[[package]]\nname = \"twin\"\nversion = \"0.1.0\"\n"
+    });
+    let run = |attribute: &str| {
+        let text = format!(
+            "use vstd::prelude::*;\nuse twin::allow\u{338};\nverus! {{\npub struct A;\npub struct B;\n{attribute}impl A {{\n// proob:{A}\npub fn run(x: i32) -> (r: i32)\n    requires x < 9,\n    ensures r <= x,\n{{\n    x + 1\n}}\n}}\n}}\n"
+        );
+        write("clamp/src/lib.rs", &text);
+        copy_adapter()
+            .check(copy.path(), &binding(copy.path(), A), Cases::Exactly(Budget(1)), Seed(1))
+            .expect("check runs")
+            .outcome
+    };
+    let (plain, twin) = (run(""), run("#[twin::twin]\n"));
+    // Trusted `allow` and a combining mark: one name to Rust, and another macro.
+    let marked = run("#[allow\u{338}]\n");
+    assert!(matches!(&marked, CheckOutcome::Errored { reason } if reason.contains("allow\u{338}")), "{marked:?}");
+    assert!(matches!(plain, CheckOutcome::ProofFailed { .. }), "`x + 1` is wrong: {plain:?}");
+    assert!(
+        matches!(&twin, CheckOutcome::Errored { reason } if reason.contains("`#[twin::twin]` is on it or around it")),
+        "{twin:?}"
+    );
+}
+
+/// proob's own proofs, real code in every shape the crate uses.
+#[test]
+fn no_macro_is_handed_an_item_of_proob_core() {
+    let repo = repo_root();
+    let own = VerusAdapter::at(".").discover(&repo).expect("discovery succeeds");
+    assert!(!own.is_empty());
+    for b in own {
+        let text = std::fs::read_to_string(repo.join(&b.token.path)).expect("read");
+        let at = fn_after(&text, b.token.line).expect("a labelled fn");
+        assert_eq!(rewriter(&text, at), None, "{}", b.token);
+        // The same item under a macro, so a scan that finds nothing anywhere fails here.
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.insert(b.token.line, "#[twin]");
+        assert_eq!(rewriter(&lines.join("\n"), (at.0 + 1, at.1)).as_deref(), Some("#[twin]"), "{}", b.token);
+    }
 }
 
 /// Mutation-under-proof on both items: the weak specification kills nothing,

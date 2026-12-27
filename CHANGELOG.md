@@ -106,6 +106,14 @@ version as a comment.
   every variable. Before, a false property could pass in each. An invariant
   under a constraint passes as before. **A TLA+ property that passed until now
   can be errored**; the edit that fixes it needs a new approval.
+- A Verus check no longer passes when an attribute macro replaces the labelled
+  function. A macro on the function, or on an `impl` or `mod` around it, could
+  hide it from Verus and add a correct one with the same name at the same source
+  position, and proob took that proof for the labelled one. The check is now
+  errored and names the macro, for any macro that is not Rust's or Verus's own.
+  **A proof under another macro, such as `#[tracing::instrument]`, is errored
+  too**, also in a `cfg_attr` whose condition is off: take the function out of
+  the macro, and put instrumentation on a wrapper that calls it.
 
 ## v0.2.6 (2026-12-25)
 
