@@ -4,6 +4,7 @@
 //! score). Real runs need `java` on `PATH` and `PROOB_TLA2TOOLS` naming a
 //! `tla2tools.jar`; without them they say so and return, and fail instead
 //! under `PROOB_REQUIRE_TLC=1`.
+use proob_adapters::mutation::Limits;
 use proob_adapters::tla::TlaAdapter;
 use proob_adapters::tla::check::{outcome, plan, stopped};
 use proob_adapters::tla::tools::{JAR_ENV, Resolution, Tools, resolve};
@@ -175,8 +176,9 @@ fn config_refuses_what_the_tla_adapter_does_not_take() {
     let refused = |runner: &str, tool: &str, options: &str| config(runner, tool, options).err().expect("refused");
     assert!(matches!(refused("apalache", "spec-mutants", ""), RegistryError::UnsupportedRunner { .. }));
     assert!(matches!(refused("tlc", "mutmut", ""), RegistryError::UnsupportedMutationTool { .. }));
+    config("tlc", "spec-mutants", "jobs = 2").expect("accepted");
     assert!(matches!(
-        refused("tlc", "spec-mutants", "jobs = 2"),
+        refused("tlc", "spec-mutants", "jobs = 0"),
         RegistryError::UnsupportedOption { option: "jobs", .. }
     ));
     assert!(matches!(
@@ -485,6 +487,62 @@ fn the_score_of_the_holding_invariant_kills_a_spec_mutant() {
         "{:?}",
         errored.outcome
     );
+}
+
+/// Every mutant here ends by itself, so no fate hangs on the machine's speed. The scored `java` logs its
+/// command line, one line a run, before it becomes the real one.
+#[cfg(unix)]
+#[test]
+fn mutants_side_by_side_give_the_sequential_score_each_with_one_worker_and_a_fixed_seed() {
+    use std::os::unix::fs::PermissionsExt;
+    if !tlc_here() {
+        return;
+    }
+    let Resolution::Ready(tools) = resolve(&[]) else { unreachable!("tlc_here resolved it") };
+    let repo = tempfile::tempdir().expect("tempdir");
+    let spec = "---- MODULE Steps ----\nEXTENDS Naturals\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+         Up ==\n  /\\ x < 3\n  /\\ x' = x + 1\n  /\\ y' = y\n\
+         Never ==\n  /\\ x >= 9\n  /\\ x > 8\n  /\\ x' = 0\n  /\\ y' = y\n\
+         Next == Up \\/ Never\nSpec == Init /\\ [][Next]_<<x, y>>\n\
+         \\* proob:01K8V5NQ4A0F3R7Y2M9D6P1XTG\nInRange == x \\in 0..3\n====\n";
+    write(repo.path(), "Steps.tla", spec);
+    write(repo.path(), "Steps.cfg", "SPECIFICATION Spec\nINVARIANT InRange\nCHECK_DEADLOCK FALSE\n");
+    let bound = TlaAdapter::at(".").discover(repo.path()).expect("discovery succeeds").remove(0);
+    let score = |jobs: u32| {
+        let bin = tempfile::tempdir().expect("tempdir");
+        let (java, log) = (bin.path().join("java"), bin.path().join("log"));
+        let real = tools.java.display();
+        write(bin.path(), "java", &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{real}' \"$@\"\n", log.display()));
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&inherited));
+        let score = TlaAdapter::at(".")
+            .with_tool_env(vec![("PATH".into(), std::env::join_paths(dirs).expect("PATH"))])
+            .with_limits(Limits { max_mutants: 30, jobs: Some(jobs) })
+            .score(repo.path(), &bound, &[])
+            .expect("runs");
+        let logged = std::fs::read_to_string(&log).expect("the logging java ran");
+        let runs: Vec<String> = logged.lines().filter(|l| l.contains("tlc2.TLC")).map(str::to_string).collect();
+        (score, runs)
+    };
+    let ((one, one_runs), (three, three_runs)) = (score(1), score(3));
+    let ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } = one.outcome else {
+        panic!("{:?}", one.outcome)
+    };
+    assert!(killed > 0 && survived > 0 && unviable > 0, "every fate but a timeout: {:?}", one.outcome);
+    assert_eq!((timeout, unsampled), (0, 0));
+    assert_eq!((&one.outcome, &one.tool_versions), (&three.outcome, &three.tool_versions));
+    let runs = (killed + survived + unviable) as usize + 1;
+    assert_eq!((one_runs.len(), three_runs.len()), (runs, runs), "the baseline and each mutant, once");
+    for run in one_runs.iter().chain(&three_runs) {
+        assert!(run.contains(" -workers 1 -fp 0 -seed 0 "), "{run}");
+    }
+    let labs = |runs: &[String]| {
+        let tmp = |r: &String| r.split(' ').find(|a| a.starts_with("-Djava.io.tmpdir=")).map(str::to_string);
+        runs.iter().filter_map(tmp).collect::<std::collections::BTreeSet<_>>().len()
+    };
+    assert_eq!(labs(&one_runs), 1);
+    assert!(labs(&three_runs) > 2, "mutants ran in labs of their own: {three_runs:?}");
 }
 
 // ---------------------------------------------------------------------------

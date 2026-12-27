@@ -265,6 +265,11 @@ impl Command {
     pub fn run(&self) -> Result<Output, SpawnError> {
         proob_spawn::run(&self.program, &self.args, self.cwd.as_deref(), &self.env, self.timeout)
     }
+
+    /// `run` under `limit` bytes of memory, with the peak read (`proob_spawn::run_limited`).
+    pub fn run_limited(&self, limit: Option<u64>) -> Result<(Output, Option<u64>), SpawnError> {
+        proob_spawn::run_limited(&self.program, &self.args, self.cwd.as_deref(), &self.env, self.timeout, limit)
+    }
 }
 
 #[cfg(test)]

@@ -36,7 +36,8 @@
 //!
 //! # Scoring
 //!
-//! `score` mutates the spec, not the code (`mutate`, `score`).
+//! `score` mutates the spec, not the code (`mutate`, `score`), and runs
+//! several mutants at once, each in a TLC process like `check`'s.
 //!
 //! # Recorded runs
 //!
@@ -52,6 +53,7 @@ pub mod tools;
 pub mod trace;
 
 use crate::argv::Checked;
+use crate::mutation::{Limits, limits};
 use crate::{
     Adapter, AdapterError, Binding, Cases, Check, Discovery, Language, Readiness, RegistryError, Score, Seed, slashed,
 };
@@ -61,8 +63,6 @@ use std::path::{Path, PathBuf};
 
 pub const RUNNER: &str = "tlc";
 pub const MUTATION_TOOL: &str = "spec-mutants";
-/// Mutants run per score unless config says otherwise.
-pub const DEFAULT_MAX_MUTANTS: u32 = 30;
 
 #[derive(Debug, Clone)]
 pub struct TlaAdapter {
@@ -71,12 +71,12 @@ pub struct TlaAdapter {
     /// Variables set on every tool process; `PATH` and `PROOB_TLA2TOOLS`
     /// here also steer where the tools are looked for. Empty in production.
     tool_env: Vec<(OsString, OsString)>,
-    max_mutants: u32,
+    limits: Limits,
 }
 
 impl TlaAdapter {
     pub fn at(root: impl Into<PathBuf>) -> TlaAdapter {
-        TlaAdapter { root: root.into(), tool_env: Vec::new(), max_mutants: DEFAULT_MAX_MUTANTS }
+        TlaAdapter { root: root.into(), tool_env: Vec::new(), limits: Limits::DEFAULT }
     }
 
     /// A tool environment override, for sandboxes and tests.
@@ -84,9 +84,12 @@ impl TlaAdapter {
         TlaAdapter { tool_env, ..self }
     }
 
+    pub fn with_limits(self, limits: Limits) -> TlaAdapter {
+        TlaAdapter { limits, ..self }
+    }
+
     /// From a config entry whose root already passed the path grammar.
     pub fn configured(a: &AdapterConfig, root: Checked) -> Result<TlaAdapter, RegistryError> {
-        let refuse = |option, message| RegistryError::UnsupportedOption { language: Language::Tla, option, message };
         if a.runner != RUNNER {
             return Err(RegistryError::UnsupportedRunner {
                 language: Language::Tla,
@@ -101,25 +104,16 @@ impl TlaAdapter {
                 expected: MUTATION_TOOL,
             });
         }
-        if a.max_mutants == Some(0) {
-            return Err(refuse("max_mutants", "must be at least 1: a score that runs no mutant measures nothing"));
-        }
-        if a.jobs.is_some() {
-            return Err(refuse("jobs", "is not taken: TLC runs one mutant at a time, with one worker"));
-        }
-        Ok(TlaAdapter {
-            root: PathBuf::from(root.as_str()),
-            tool_env: Vec::new(),
-            max_mutants: a.max_mutants.unwrap_or(DEFAULT_MAX_MUTANTS),
-        })
+        let limits = limits(a, Language::Tla)?;
+        Ok(TlaAdapter { root: PathBuf::from(root.as_str()), tool_env: Vec::new(), limits })
     }
 
     pub fn tool_env(&self) -> &[(OsString, OsString)] {
         &self.tool_env
     }
 
-    pub fn max_mutants(&self) -> u32 {
-        self.max_mutants
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// The root, repo-relative; empty for the repository root.

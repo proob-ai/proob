@@ -102,7 +102,21 @@ pub fn run(
     env: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Result<Output, SpawnError> {
-    run_within(command(program, args, cwd, env), program, timeout, memory_budget())
+    run_within(command(program, args, cwd, env), program, timeout, memory_budget()).map(|(out, _)| out)
+}
+
+/// `run` under `limit` bytes instead of the whole budget (`None` watches
+/// nothing), for a caller that shares the budget out among runs side by side;
+/// with the output, the most memory a poll read, `None` when none read any.
+pub fn run_limited(
+    program: &Path,
+    args: &[OsString],
+    cwd: Option<&Path>,
+    env: &[(OsString, OsString)],
+    timeout: Duration,
+    limit: Option<u64>,
+) -> Result<(Output, Option<u64>), SpawnError> {
+    run_within(command(program, args, cwd, env), program, timeout, limit)
 }
 
 /// `run` with `input` as the child's stdin instead of `/dev/null`. A file, so
@@ -117,29 +131,31 @@ pub fn run_with_input(
 ) -> Result<Output, SpawnError> {
     let mut command = command(program, args, cwd, env);
     command.stdin(input);
-    run_within(command, program, timeout, memory_budget())
+    run_within(command, program, timeout, memory_budget()).map(|(out, _)| out)
 }
 
-/// `run` with the budget in bytes given; `None` watches nothing.
+/// `run_limited` on a built command.
 fn run_within(
     mut command: Command,
     program: &Path,
     timeout: Duration,
     limit: Option<u64>,
-) -> Result<Output, SpawnError> {
+) -> Result<(Output, Option<u64>), SpawnError> {
+    #[cfg(unix)]
+    group::park_if_stopping();
     let mut child =
         command.spawn().map_err(|e| SpawnError::Start { program: program.to_path_buf(), message: e.to_string() })?;
     #[cfg(unix)]
     let _live = group::Live::track(child.id());
+    #[cfg(unix)]
+    group::stop_if_stopping(child.id());
     let stdout = drain_stdout(child.stdout.take());
     let stderr = drain_stderr(child.stderr.take());
     let stopped = match watch(&mut child, timeout, limit) {
-        Ok(Ended::Exited(status)) => {
-            return Ok(Output {
-                code: status.code(),
-                stdout: joined(program, stdout)?,
-                stderr: joined(program, stderr)?,
-            });
+        Ok(Ended::Exited { status, peak_bytes }) => {
+            let out =
+                Output { code: status.code(), stdout: joined(program, stdout)?, stderr: joined(program, stderr)? };
+            return Ok((out, peak_bytes));
         }
         Ok(Ended::TimedOut) => SpawnError::TimedOut { program: program.to_path_buf(), after: timeout },
         Ok(Ended::OutOfMemory { limit_bytes, peak_bytes }) => {
@@ -157,7 +173,7 @@ fn run_within(
 
 /// How a watched child stopped running.
 enum Ended {
-    Exited(ExitStatus),
+    Exited { status: ExitStatus, peak_bytes: Option<u64> },
     TimedOut,
     OutOfMemory { limit_bytes: u64, peak_bytes: u64 },
 }
@@ -166,16 +182,20 @@ enum Ended {
 /// group's memory passes `limit`.
 fn watch(child: &mut Child, timeout: Duration, limit: Option<u64>) -> std::io::Result<Ended> {
     let deadline = Instant::now() + timeout;
+    let mut peak = None;
     loop {
         if let Some(status) = child.wait_timeout(POLL.min(deadline.saturating_duration_since(Instant::now())))? {
-            return Ok(Ended::Exited(status));
+            return Ok(Ended::Exited { status, peak_bytes: peak });
         }
         if Instant::now() >= deadline {
             return Ok(Ended::TimedOut);
         }
-        let over = limit.and_then(|l| group_rss(child.id()).filter(|rss| *rss > l).map(|rss| (l, rss)));
-        if let Some((limit_bytes, peak_bytes)) = over {
-            return Ok(Ended::OutOfMemory { limit_bytes, peak_bytes });
+        if let Some(limit_bytes) = limit {
+            let rss = group_rss(child.id());
+            if let Some(peak_bytes) = rss.filter(|rss| *rss > limit_bytes) {
+                return Ok(Ended::OutOfMemory { limit_bytes, peak_bytes });
+            }
+            peak = peak.max(rss);
         }
     }
 }
@@ -297,19 +317,37 @@ mod group {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::sync::Once;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
     /// A child beyond this many, or one spawned in the instant before it is
     /// tracked, is killed at its timeout while proob lives, but outlives an
     /// interrupted proob: it is outside the terminal's foreground group.
-    /// proob runs one child at a time today.
+    /// Only a score with more parallel jobs than this gets there.
     const SLOTS: usize = 64;
     static LIVE: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
     static HANDLERS: Once = Once::new();
+    /// Set once a signal is ending proob: the handler holds one thread, and the others must start nothing more.
+    static STOPPING: AtomicBool = AtomicBool::new(false);
 
     pub fn lead(command: &mut Command) {
         command.process_group(0);
         HANDLERS.call_once(install);
+    }
+
+    /// Never returns once a signal is ending proob, so no run starts and no
+    /// result is made of the runs the signal stopped.
+    pub fn park_if_stopping() {
+        while STOPPING.load(Ordering::SeqCst) {
+            std::thread::park();
+        }
+    }
+
+    /// For a group tracked too late for the handler to have seen it.
+    pub fn stop_if_stopping(pid: u32) {
+        if let (true, Ok(pgid)) = (STOPPING.load(Ordering::SeqCst), i32::try_from(pid)) {
+            send(pgid, libc::SIGKILL);
+            park_if_stopping();
+        }
     }
 
     /// Stops the group `pid` leads: SIGTERM, then SIGKILL once the leader has
@@ -390,6 +428,7 @@ mod group {
     }
 
     extern "C" fn on_signal(signal: libc::c_int) {
+        STOPPING.store(true, Ordering::SeqCst);
         live().for_each(|pgid| send(pgid, libc::SIGTERM));
         until_exited(live);
         live().for_each(|pgid| send(pgid, libc::SIGKILL));
@@ -447,7 +486,7 @@ mod tests {
     #[test]
     fn a_child_under_the_budget_runs_to_the_end() {
         // Long enough for the watch to read the group at least once.
-        let out = run_within(
+        let (out, peak) = run_within(
             command(Path::new("sleep"), &[OsString::from("1")], None, &[]),
             Path::new("sleep"),
             Duration::from_secs(10),
@@ -455,5 +494,6 @@ mod tests {
         )
         .expect("sleep runs");
         assert!(out.success());
+        assert!(peak.is_some_and(|b| b > 0 && b < GB), "{peak:?}");
     }
 }
