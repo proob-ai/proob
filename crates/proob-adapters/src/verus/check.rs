@@ -30,6 +30,7 @@ use crate::argv::{Checked, Command};
 use crate::label::Label;
 use crate::rust::scan::fn_after;
 use crate::target::{BUILD_DIR_VAR, build_in, target_base};
+use crate::verus::scan::rewriter;
 use crate::verus::tools::{Resolution, Toolchain, resolve};
 use crate::verus::{CheckRef, VerusAdapter, parse_check_ref};
 use crate::{AdapterError, Binding, Check, CheckOutcome, ProofMeasure, ToolVersions, WITNESS_CAP, cap, exit_text};
@@ -249,6 +250,12 @@ pub fn missing(
     let read = || {
         let vir = std::fs::read_to_string(log.join(VIR_LOG)).map_err(|e| format!("{VIR_LOG}: {e}"))?;
         let at = fn_after(&label.text()?, label.shown.line).ok_or("no `fn` on a line of its own there")?;
+        if let Some(name) = rewriter(&label.text()?, at) {
+            let off = if name.contains("cfg_attr") { " (it counts even when its condition is off)" } else { "" };
+            return Err(format!(
+                "`{name}` is on it or around it{off}, and a macro can put other code at the same place; take the item out of it, and put instrumentation on a wrapper that calls the item"
+            ));
+        }
         Ok::<_, String>((functions(&vir), at, label.is_file(root, tool_env)?))
     };
     let (found, at, is_file) = match read() {

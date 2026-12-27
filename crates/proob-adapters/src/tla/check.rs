@@ -2,12 +2,12 @@
 //! with a cfg that checks only the bound name, classified by
 //! `proob_facts::parsers::tlc`. The classifier decides, never the exit
 //! code: a run is `NoViolation` only when TLC printed its completion line, no
-//! error, and exited 0.
+//! error, no warning that it can have missed one, and exited 0.
 use crate::argv::Command;
 use crate::tla::tools::{Resolution, Tools, resolve};
 use crate::tla::{CheckRef, TlaAdapter, cfg, discover::cfg_of, parse_check_ref};
 use crate::{AdapterError, Binding, Check, CheckOutcome, ToolVersions, WITNESS_CAP, cap, exit_text};
-use proob_facts::parsers::tlc::{Class, classify, trace, version};
+use proob_facts::parsers::tlc::{Blind, Class, classify, trace, version};
 use proob_spawn::{Output, SpawnError};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -110,6 +110,10 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
         Class::NoStates => errored(format!(
             "TLC explored 0 reachable states (0 distinct states found), so `{name}` held vacuously: `Init` or a CONSTRAINT admits no state; fix the spec or the cfg's constants"
         )),
+        Class::MayMiss(why) => errored(format!(
+            "TLC found no violation of `{name}`, but warned that it can miss one here, so this proves nothing: {}",
+            remedy(why)
+        )),
         Class::InvariantViolated { .. }
         | Class::PropertyViolated { .. }
         | Class::ConjunctViolated { .. }
@@ -146,6 +150,19 @@ pub fn outcome(class: Class, code: Option<i32>, name: &str) -> CheckOutcome {
             errored("TLC was killed by a signal before it finished".to_string())
         }
         Class::Unrecognised { detail } => errored(format!("unrecognised TLC output: {detail}")),
+    }
+}
+
+/// What hides the violation, and what to change.
+fn remedy(why: Blind) -> &'static str {
+    match why {
+        Blind::Constraint => {
+            "the cfg has a CONSTRAINT or ACTION_CONSTRAINT, which can cut off the steps a liveness property needs; remove it, and bound the model in the action's own condition or with smaller constants"
+        }
+        Blind::Symmetry => "the cfg has SYMMETRY, which TLC cannot combine with a liveness property; remove it",
+        Blind::Subscript => {
+            "the subscript of the spec's `[][Next]_vars` does not list every variable, or TLC cannot tell, so the spec may allow steps TLC never tried; write it as a tuple of all variables"
+        }
     }
 }
 

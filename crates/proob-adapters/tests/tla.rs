@@ -383,6 +383,55 @@ fn an_init_that_admits_no_state_is_errored_not_a_pass() {
     assert!(reason(&out.outcome).contains("0 reachable states"), "{:?}", out.outcome);
 }
 
+/// Each spec breaks its property, yet TLC completes without error and only
+/// warns: a constraint cuts the step fairness needs, symmetry folds the two
+/// states `turn` moves between, and a subscript without `y` lets `y` change.
+#[test]
+fn a_run_in_which_tlc_can_miss_a_violation_is_errored_and_safety_under_a_constraint_still_passes() {
+    if !tlc_here() {
+        return;
+    }
+    const COUNTER: &str = "VARIABLES x, done\nvars == <<x, done>>\nInit == x = 0 /\\ done = FALSE\n\
+        Next == x' = (x + 1) % 5 /\\ UNCHANGED done\nSpec == Init /\\ [][Next]_vars /\\ WF_vars(Next)\n\
+        Low == x < 3\nLowNext == x' < 3\n";
+    const TURNS: &str = "CONSTANTS a, b\nVARIABLE turn\nPerms == Permutations({a, b})\nInit == turn \\in {a, b}\n\
+        Next == turn' \\in {a, b} \\ {turn}\nSpec == Init /\\ [][Next]_turn /\\ WF_turn(Next)\n";
+    const LOOSE: &str =
+        "VARIABLES x, y\nInit == x = 0 /\\ y = 0\nNext == x' = 1 - x /\\ y' = y\nSpec == Init /\\ [][Next]_x\n";
+    let check = |spec: &str, property: &str, cfg: &str| {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let text = format!(
+            "---- MODULE M ----\nEXTENDS Naturals, TLC\n{spec}\\* proob:{MUTUAL_EXCLUSION}\nBound == {property}\n====\n"
+        );
+        write(repo.path(), "M.tla", &text);
+        write(repo.path(), "M.cfg", &format!("SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n{cfg}\n"));
+        let adapter = TlaAdapter::at(".");
+        let bound = adapter.discover(repo.path()).expect("discovery succeeds").remove(0);
+        adapter.check(repo.path(), &bound, Cases::Exactly(Budget::DEFAULT), Seed(0)).expect("runs").outcome
+    };
+    let turns = "CONSTANTS a = a b = b\nPROPERTY Bound";
+    for (spec, property, cfg) in [(COUNTER, "<>done", "PROPERTY Bound"), (TURNS, "<>[](turn = a)", turns)] {
+        let out = check(spec, property, cfg);
+        assert!(matches!(out, CheckOutcome::Violation { .. }), "the property is false: {out:?}");
+    }
+    for (spec, property, cfg, why) in [
+        (COUNTER, "<>done", "CONSTRAINT Low\nPROPERTY Bound", "has a CONSTRAINT"),
+        (COUNTER, "<>done", "ACTION_CONSTRAINT LowNext\nPROPERTY Bound", "or ACTION_CONSTRAINT"),
+        (TURNS, "<>[](turn = a)", &format!("SYMMETRY Perms\n{turns}"), "has SYMMETRY"),
+        (LOOSE, "y = 0", "INVARIANT Bound", "does not list every variable"),
+    ] {
+        let out = check(spec, property, cfg);
+        assert!(reason(&out).contains("proves nothing") && reason(&out).contains(why), "{cfg}: {out:?}");
+    }
+    for (property, cfg) in [
+        ("x < 5", "CONSTRAINT Low\nINVARIANT Bound"),
+        ("[][x' < 5]_vars", "CONSTRAINT Low\nPROPERTY Bound"),
+        ("[][x' < 5]_vars", "ACTION_CONSTRAINT LowNext\nPROPERTY Bound"),
+    ] {
+        assert_eq!(check(COUNTER, property, cfg), CheckOutcome::NoViolation, "{cfg}");
+    }
+}
+
 /// `[][A]_v` under `PROPERTY`: TLC names the property, or the line of one conjunct.
 #[test]
 fn a_broken_action_property_is_a_violation_and_kills_its_mutants() {

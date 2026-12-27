@@ -260,8 +260,9 @@ TypeOK == holder \in Clients \cup {"none"}
 
 Forbidden in a bound spec: an invariant the statement does not say, or a weaker one; a constant
 below the case the statement is about; a `CONSTRAINT` or `ACTION_CONSTRAINT` that prunes the
-states the statement is about (one that only bounds an unbounded counter is fine, with a comment
-and a line in "Model-checked for"); `CHECK_DEADLOCK FALSE` without a comment saying why the code
+states the statement is about (one that only bounds an unbounded counter is fine for an
+invariant, with a comment and a line in "Model-checked for"; for a liveness property any constraint,
+and `SYMMETRY`, is errored, so bound the counter in the action's own condition); `CHECK_DEADLOCK FALSE` without a comment saying why the code
 may stop there; an action that cites no code.
 
 Check reference: `<module path> <Name>`, e.g. `proob/specs/LockService.tla MutualExclusion`;

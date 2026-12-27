@@ -132,7 +132,6 @@ pub(crate) fn blanked(text: &str, strings: bool) -> String {
         let (from, before) = (i, out.len());
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        let prev_ident = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
         if c == '/' && next == Some('/') {
             out.push_str("//");
             i = blank_until(&chars, i + 2, &mut out, |cs, j| cs[j] == '\n', 0);
@@ -140,13 +139,26 @@ pub(crate) fn blanked(text: &str, strings: bool) -> String {
             i = blank_block_comment(&chars, i, &mut out);
         } else if c == '"' {
             i = blank_string(&chars, i, &mut out);
-        } else if (c == 'r' || c == 'b' || c == 'c') && !prev_ident && raw_or_byte_string_at(&chars, i) {
+            i = copy_name(&chars, i, &mut out); // its suffix
+        } else if (c == 'r' || c == 'b' || c == 'c') && raw_or_byte_string_at(&chars, i) {
             i = blank_prefixed_string(&chars, i, &mut out);
-        } else if c == 'b' && !prev_ident && next == Some('\'') {
+            i = copy_name(&chars, i, &mut out);
+        } else if c == 'b' && next == Some('\'') {
             out.push(' ');
             i = blank_char_literal(&chars, i + 1, &mut out);
-        } else if c == '\'' && !prev_ident && char_literal_at(&chars, i) {
+            i = copy_name(&chars, i, &mut out);
+        } else if c == '\'' && char_literal_at(&chars, i) {
             i = blank_char_literal(&chars, i, &mut out);
+            i = copy_name(&chars, i, &mut out);
+        } else if c == '\'' || in_name(c) {
+            // A name or a lifetime, whole: an `r` that ends one starts no raw string.
+            out.push(c);
+            let first = if c == '\'' { i + 1 } else { i };
+            i = copy_name(&chars, i + 1, &mut out);
+            if chars[first..i] == ['r'] && chars.get(i) == Some(&'#') && chars.get(i + 1).is_some_and(|c| in_name(*c)) {
+                out.push('#');
+                i = copy_name(&chars, i + 1, &mut out);
+            }
         } else {
             out.push(c);
             i += 1;
@@ -157,6 +169,24 @@ pub(crate) fn blanked(text: &str, strings: bool) -> String {
         }
     }
     out
+}
+
+/// Whether Rust can read `c` as part of a name. Any character it might allow
+/// counts, so a name is never cut short: a combining mark is one.
+pub(crate) fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || !(c.is_ascii() || is_space(c))
+}
+
+/// White space as Rust has it: the two direction marks too.
+pub(crate) fn is_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200E}' | '\u{200F}')
+}
+
+/// Copies the rest of a name from `from`; returns the index after it.
+fn copy_name(chars: &[char], from: usize, out: &mut String) -> usize {
+    let name = chars[from.min(chars.len())..].iter().take_while(|c| in_name(**c));
+    out.extend(name.clone());
+    from + name.count()
 }
 
 /// Writes spaces (keeping newlines) from `from` until `stop` says so, then

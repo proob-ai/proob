@@ -57,6 +57,7 @@ pub fn fate_of(class: &Class, code: Option<i32>, name: &str) -> Fate {
         // A mutant that leaves no reachable state is checked against nothing: no verdict.
         Class::NoError
         | Class::NoStates
+        | Class::MayMiss(_)
         | Class::InvariantViolated { .. }
         | Class::PropertyViolated { .. }
         | Class::ConjunctViolated { .. }
