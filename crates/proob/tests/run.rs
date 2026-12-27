@@ -99,7 +99,9 @@ fn validate_counts_the_labelled_checks_without_a_recorded_run() {
         out.stdout
     };
     let json = || run(r.proob().args(["validate", "--json"])).stdout;
+    let ok = |s: &str| s.lines().next().unwrap_or_default().to_string();
     let (first, before) = (validate(), json());
+    assert_eq!(ok(&first), "proob validate: ok (4 property files; 3 checks without a current recorded run)");
     assert!(
         first.contains(
             "\nlabelled, but no recorded run here of the check as it is now: 3. A label alone checks nothing"
@@ -112,6 +114,7 @@ fn validate_counts_the_labelled_checks_without_a_recorded_run() {
     let out = run(r.proob().args(["run", "check", "--all", "--record"]));
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
     assert!(!validate().contains("no recorded run here"), "{}", validate());
+    assert_eq!(ok(&validate()), "proob validate: ok (4 property files)");
     assert_eq!(json(), before, "--json does not change with the runs");
 
     let test = r.repo.read("tests/props.rs");
@@ -119,6 +122,8 @@ fn validate_counts_the_labelled_checks_without_a_recorded_run() {
     let after = validate();
     // A and B are in this file, D is in another.
     assert!(after.contains("as it is now: 2."), "a run of an older test does not count: {after}");
+    // Read alone, as `validate | head -1` does, the first line says it too.
+    assert_eq!(ok(&after), "proob validate: ok (4 property files; 2 checks without a current recorded run)");
 }
 
 #[test]
@@ -127,7 +132,7 @@ fn validate_rejects_a_versioned_token_and_a_token_without_a_property() {
     let out = run(r.proob().arg("validate"));
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     let (ok, named) = out.stdout.split_once('\n').expect("two parts");
-    assert_eq!(ok, "proob validate: ok (4 property files)");
+    assert_eq!(ok, "proob validate: ok (4 property files; 3 checks without a current recorded run)");
     assert!(named.starts_with("without a check: 1. Write the label"), "{named}");
     assert!(named.contains(" run check <id> --record`:\n"), "{named}");
     assert!(named.contains(&format!(":\n  proob:{C}  Counting evens never exceeds the length\n")), "{named}");

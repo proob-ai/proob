@@ -50,11 +50,23 @@ version as a comment.
 - `proob validate` says how many labelled checks have no recorded run on this
   machine as they are now, and prints the command that runs and records them.
   Before, it said only "ok" once every property had a label, although a label
-  alone checks nothing. This is a hint: the exit code and `--json` stay as they
+  alone checks nothing. The first line has the number too: `proob validate: ok
+  (6 property files; 5 checks without a current recorded run)`. Without such
+  checks it is as before. This is a hint: the exit code and `--json` stay as they
   were.
 - `/proob:declare` names `/proob:falsify` as the next step, and
   `/proob:falsify` says that it also takes properties nobody has approved yet.
   It always did. A check approves nothing: a proposal stays `Proposed`.
+- `/proob:declare` and `/proob:falsify` take one rule all the way to a recorded
+  check before the next one, and write the pull request last. With little time
+  or money they do fewer rules, not fewer steps. If you ask only for proposals,
+  you still get only proposals. A counterexample ends the work on its rule, not
+  the run: it is reported, and the agent goes on. `/proob:falsify` now uses a
+  test you already have when it fits the rule: it reads the test against the
+  statement, labels it, and lets proob run it. Before its report,
+  `/proob:declare` runs again the checks whose recorded run is out of date, or
+  says how many there are. What only some runs need (Kani, TLA+, Rust and Go
+  details, the pull request) moved to files read only then.
 
 ### Fixed
 

@@ -425,7 +425,7 @@ fn the_shadow_flag_runs_each_command_in_the_shadow() {
     let words: Vec<&str> =
         status["properties"].as_array().expect("rows").iter().map(|r| r["word"].as_str().expect("word")).collect();
     assert_eq!(words.len(), 2, "{status}");
-    assert!(w.ok(&["--shadow", "validate"]).stdout.starts_with("proob validate: ok (2 property files)"));
+    assert!(w.ok(&["--shadow", "validate"]).stdout.starts_with("proob validate: ok (2 property files; "));
     let hash = w.ok(&["--shadow", "hash", FAILING, "--json"]).json();
     assert_eq!(hash["scope_files"], serde_json::json!(["interval/bucket.py"]));
     assert!(hash["binding_files"].as_array().expect("files").contains(&Value::from("tests/test_props.py")));

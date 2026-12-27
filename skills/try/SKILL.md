@@ -100,7 +100,7 @@ directory (and `verify` in step 4). Read the files rather than invoking the skil
    If `gh` cannot read past pull requests, skip the rejected-statements check without comment.
    Run `"$proob" validate` in `$work` until it prints `proob validate: ok`. With a Kani adapter
    and a passed probe, declare marks Rust proposals `kind = "proof"`.
-3. **falsify**: one property-based test per proposal, in the team's own test layout under
+3. **falsify**: one property-based test per proposal, one the team already has or a new one, in the team's own test layout under
    `$work`, each with its `proob:<ULID>` token. Run each with
    `"$proob" --shadow run check <id> --json`. A counterexample is a finding. Keep it, and never
    weaken the test or edit the property to make it pass. Skip its step 6 (pull request).
@@ -110,11 +110,11 @@ directory (and `verify` in step 4). Read the files rather than invoking the skil
    Python tool or a dependency is missing, run the command its reason gives in `$work`, or
    install the missing dependency with that environment's pip, and say so in the report;
    never install into the user's Python or their `.venv`.
-   A `kind = "proof"` proposal gets one Kani harness instead, under falsify's harness rules; a
+   A `kind = "proof"` proposal gets one Kani harness instead, under falsify's harness rules (its `kani.md`); a
    Kani failure is a finding like a counterexample. When Kani cannot take a proposal for one of
    falsify's fallback reasons, follow its fallback (the one property edit it allows) and keep the
    reason line for the report. A `kind = "model"` proposal (only with a tla adapter) gets one
-   TLA+ spec under falsify's step 3M; a violation is a finding like a counterexample. Run every property's check before any score.
+   TLA+ spec under falsify's step 3M (its `tla.md`); a violation is a finding like a counterexample. Run every property's check before any score.
 
 ## 3. Show the checks, before any score
 
