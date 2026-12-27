@@ -1,8 +1,9 @@
 //! Discovery: every `.go` file under the adapter root is scanned for tokens,
 //! leaving out the files and directories Go itself ignores, and
 //! `node_modules/`. The binding set is the labelled file and the `_test.go`
-//! files beside it that can change what the test does (`members`). A build
-//! constraint is not read: a file it leaves out here is built elsewhere.
+//! files beside it that can change what the test does (`members`), and rapid's
+//! saved examples for that test under `testdata/rapid`. A build constraint is
+//! not read: a file it leaves out here is built elsewhere.
 use crate::go::members::{GoFile, members};
 use crate::go::scan::scan;
 use crate::go::{GoAdapter, check_ref};
@@ -43,8 +44,10 @@ pub fn scan_into(adapter: &GoAdapter, repo: &Path, found: &mut Discovery) -> Res
             if !directories.contains_key(dir) {
                 directories.insert(dir.to_path_buf(), Directory::read(&root.join(dir))?);
             }
-            let files: Vec<PathBuf> =
+            let mut files: Vec<PathBuf> =
                 directories[dir].members(rel).iter().map(|name| adapter.repo_relative(&dir.join(name))).collect();
+            rapid_failures(&root, dir, &bound.function, adapter, &mut files)?;
+            files.sort();
             let binding_hash = hash_of(repo, &files)?;
             found.bindings.push(Binding {
                 id: bound.id,
@@ -58,6 +61,69 @@ pub fn scan_into(adapter: &GoAdapter, repo: &Path, found: &mut Discovery) -> Res
     }
     found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
     Ok(())
+}
+
+/// rapid replays every file saved for this test before generated inputs. Those
+/// files therefore change the check just as surely as its Go source does.
+fn rapid_failures(
+    root: &Path,
+    dir: &Path,
+    test: &str,
+    adapter: &GoAdapter,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), AdapterError> {
+    let testdata = root.join(dir).join("testdata");
+    if safe_directory(&testdata)?.is_none() {
+        return Ok(());
+    }
+    let saved = testdata.join("rapid");
+    if safe_directory(&saved)?.is_none() {
+        return Ok(());
+    }
+    for directory in entries(&saved)? {
+        let Some(name) = directory.file_name().and_then(|n| n.to_str()) else { continue };
+        if name != test && !name.starts_with(&format!("{test}_")) {
+            continue;
+        }
+        if safe_directory(&directory)?.is_none() {
+            continue;
+        }
+        let prefix = format!("{name}-");
+        for path in entries(&directory)? {
+            let is_failure = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".fail"));
+            if !is_failure {
+                continue;
+            }
+            let metadata = safe_metadata(&path)?;
+            if metadata.is_some_and(|m| m.is_file()) {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                out.push(adapter.repo_relative(rel));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rapid follows links while globbing saved failures. Proob cannot safely bind
+/// whatever a link reaches, so stop before following it instead of preserving
+/// evidence that omits an input Rapid can consume.
+fn safe_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, AdapterError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(AdapterError::Io {
+            path: path.to_path_buf(),
+            message: "Rapid can read this saved failure through a symbolic link, but proob cannot bind files outside the Go project; replace the link with a regular file or directory inside the project".into(),
+        }),
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(AdapterError::Io { path: path.to_path_buf(), message: error.to_string() }),
+    }
+}
+
+fn safe_directory(path: &Path) -> Result<Option<std::fs::Metadata>, AdapterError> {
+    Ok(safe_metadata(path)?.filter(std::fs::Metadata::is_dir))
 }
 
 /// Go ignores a name that starts with `.` or `_`: an editor's lock link, a parked file.
