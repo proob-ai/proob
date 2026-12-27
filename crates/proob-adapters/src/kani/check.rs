@@ -54,7 +54,7 @@ impl Built {
     /// The crate the binding's label is in.
     pub fn holding(adapter: &KaniAdapter, repo: &Path, binding: &Binding) -> Result<Built, AdapterError> {
         let at = &binding.token;
-        let (_, krate) = crates(&adapter.root_in(repo), adapter.root(), repo)?
+        let (_, krate) = crates(&adapter.root_in(repo), adapter.root(), repo, &mut Vec::new())?
             .into_iter()
             .find(|(_, k)| k.harnesses.iter().any(|h| h.line == at.line && k.files[h.file].rel == at.path))
             .ok_or_else(|| AdapterError::Binding {

@@ -7,7 +7,7 @@
 use crate::python::scan::{Bound, Token, scan};
 use crate::python::{PythonAdapter, check_ref};
 use crate::rust::discover::hash_of;
-use crate::{AdapterError, Binding, Location, TokenProblem, read_source, slashed};
+use crate::{AdapterError, Binding, Discovery, Location, TokenProblem, read_source, slashed};
 use proob_core::types::Kind;
 use std::path::{Path, PathBuf};
 
@@ -29,24 +29,27 @@ pub fn skip_dir(path: &Path) -> bool {
     name.starts_with('.') || SKIPPED_DIRS.contains(&name) || path.join(VENV_MARKER).is_file()
 }
 
-pub fn bindings(adapter: &PythonAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn scan_into(adapter: &PythonAdapter, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
     let root = adapter.root_in(repo);
-    let mut bindings: Vec<Binding> = Vec::new();
     for rel in python_files(&root)? {
         let test_file = rel.file_name().and_then(|n| n.to_str()).is_some_and(is_test_file);
-        for token in tokens(&root.join(&rel))? {
+        let tokens = tokens(&root.join(&rel)).unwrap_or_else(|e| {
+            found.problems.push(e);
+            Vec::new()
+        });
+        for token in tokens {
             let at = Location { path: adapter.repo_relative(&rel), line: token.line };
             match token.bound {
-                Bound::Problem(problem) => return Err(AdapterError::Token { at, problem }),
+                Bound::Problem(problem) => found.problems.push(AdapterError::Token { at, problem }),
                 Bound::Test { .. } if !test_file => {
-                    return Err(AdapterError::Token { at, problem: TokenProblem::NotATestFile });
+                    found.problems.push(AdapterError::Token { at, problem: TokenProblem::NotATestFile });
                 }
-                Bound::Test { id, function } => bindings.push(binding(adapter, repo, &rel, id, &function, at)?),
+                Bound::Test { id, function } => found.bindings.push(binding(adapter, repo, &rel, id, &function, at)?),
             }
         }
     }
-    bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
-    Ok(bindings)
+    found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
+    Ok(())
 }
 
 fn binding(

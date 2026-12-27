@@ -3,9 +3,10 @@
 //! when `proob/config.toml` lists none this proob has.
 //!
 //! Discovery is a fact about the working tree, so it runs before GitHub is
-//! consulted and its errors (a malformed token, two tests bound to one
-//! property) stop a command with the file and line; `validate` reports the
-//! same errors as problems.
+//! consulted and its problems (a malformed token, two tests bound to one
+//! property) stop a command with the file and line. Only two commands go on
+//! past one, through `read`: `validate`, which reports them all, and `run` of
+//! one named property, which warns of those that cannot be about it.
 use crate::cli::backend::{self, Bindings};
 use crate::cli::error::CliError;
 use crate::cli::workspace::Workspace;
@@ -15,7 +16,7 @@ use proob_core::types::PropertyId;
 use proob_effects::facts::GovernedSet;
 use proob_effects::gather::BindingSet;
 use proob_effects::git::Git;
-use proob_facts::config::Config;
+use proob_facts::config::{Config, Language};
 use proob_facts::ulid;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -57,34 +58,48 @@ impl Discovered {
 /// lists no adapter this proob has, so every property renders
 /// `Not checked (no adapter)`.
 pub fn discover(ws: &Workspace, config: &Config) -> Result<Option<Discovered>, CliError> {
+    let Some((discovered, problems)) = read(ws, config)? else { return Ok(None) };
+    problems.into_iter().next().map_or(Ok(Some(discovered)), |(_, e)| Err(adapter_error(e)))
+}
+
+/// A problem of discovery, with the language of the adapter that met it.
+pub type Unread = (Language, AdapterError);
+
+/// `discover`, with every problem beside what could be read. Of two checks
+/// for one property only the first is in `by_id`.
+pub fn read(ws: &Workspace, config: &Config) -> Result<Option<(Discovered, Vec<Unread>)>, CliError> {
     let adapters = registry(config)?;
     if adapters.is_empty() {
         return Ok(None);
     }
     let mut by_id: BTreeMap<PropertyId, (usize, Binding)> = BTreeMap::new();
+    let mut problems: Vec<Unread> = Vec::new();
     for (i, adapter) in adapters.iter().enumerate() {
-        for b in adapter.discover(&ws.root).map_err(adapter_error)? {
-            if let Some((_, first)) = by_id.get(&b.id) {
-                return Err(CliError::invalid(
-                    b.token.to_string(),
-                    format!(
-                        "binding token `proob:{}` is already bound at {}; a property binds one check",
-                        ulid::encode(b.id),
-                        first.token
-                    ),
-                ));
+        let found = adapter.read(&ws.root);
+        problems.extend(found.problems.into_iter().map(|e| (adapter.language(), e)));
+        for b in found.bindings {
+            match by_id.get(&b.id) {
+                None => drop(by_id.insert(b.id, (i, b))),
+                // Two of one adapter are among its own problems.
+                Some((by, _)) if *by == i => {}
+                Some((_, first)) => {
+                    let (first, second) = (first.token.clone(), b.token);
+                    problems
+                        .push((adapter.language(), AdapterError::Duplicate { id: ulid::encode(b.id), first, second }));
+                }
             }
-            by_id.insert(b.id, (i, b));
         }
     }
     let mut uncovered: BTreeMap<PropertyId, Uncovered> = BTreeMap::new();
     for adapter in &adapters {
-        for u in adapter.uncovered(&ws.root).map_err(adapter_error)?.into_iter().filter(|u| !by_id.contains_key(&u.id))
-        {
-            uncovered.entry(u.id).or_insert(u);
+        match adapter.uncovered(&ws.root) {
+            Ok(tokens) => tokens.into_iter().filter(|u| !by_id.contains_key(&u.id)).for_each(|u| {
+                uncovered.entry(u.id).or_insert(u);
+            }),
+            Err(e) => problems.push((adapter.language(), e)),
         }
     }
-    Ok(Some(Discovered { adapters, by_id, uncovered }))
+    Ok(Some((Discovered { adapters, by_id, uncovered }, problems)))
 }
 
 /// The binding sets for the pipeline: the fixture's when a test supplies

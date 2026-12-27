@@ -2,6 +2,7 @@
 //! in its working tree, read once and parsed through the facts crate so every
 //! error names the file and the field.
 use crate::cli::error::CliError;
+use crate::cli::validate::{Problem, also_the_id};
 use proob_core::types::{PropertyId, Secs};
 use proob_facts::config::{Config, parse_config};
 use proob_facts::paths::{CONFIG, PROOB_DIR, PROPERTIES_DIR};
@@ -107,6 +108,25 @@ impl Workspace {
     /// is an error naming it.
     pub fn load_properties(&self) -> Result<Vec<LoadedProperty>, CliError> {
         self.property_paths()?.into_iter().map(|path| self.load_property(&path)).collect()
+    }
+
+    /// `load_properties`, with the files that do not parse, or repeat an id,
+    /// beside the ones that do, as `validate` words them.
+    pub fn read_properties(&self) -> Result<(Vec<LoadedProperty>, Vec<Problem>), CliError> {
+        let (mut properties, mut problems) = (Vec::<LoadedProperty>::new(), Vec::new());
+        for path in self.property_paths()? {
+            match self.load_property(&path) {
+                Ok(p) => {
+                    if let Some(first) = properties.iter().find(|q| q.id == p.id) {
+                        problems.push(Problem::at(&path, None, also_the_id(&p.file.id, &first.path)));
+                    }
+                    properties.push(p);
+                }
+                Err(CliError::Invalid { message, .. }) => problems.push(Problem::at(&path, None, message)),
+                Err(e) => problems.push(Problem::at(&path, None, e.to_string())),
+            }
+        }
+        Ok((properties, problems))
     }
 
     /// Root-relative paths of the property files, sorted.

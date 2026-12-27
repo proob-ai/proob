@@ -70,6 +70,18 @@ version as a comment.
   says how many there are. What only some runs need (Kani, TLA+, Rust and Go
   details, the pull request) moved to files read only then.
 
+- `proob run check <id>` and `proob run score <id>` go on when another label or
+  rule file cannot be read, such as a TLA+ spec you have not finished. They
+  print each problem as a warning, with its file and line. They still stop when
+  the problem may be about that property, for example when the file with the
+  problem contains its id. They now also stop when two rule files have that id;
+  before, the first one was used. `run check --all`, `check`, `status`, `hash`
+  and the Action stop at any such problem, as before.
+- `proob validate` lists every label it cannot read. Before, it stopped at the
+  first one in each language, and did not report a property bound in two
+  languages at all. A rule file that is not UTF-8 is now one problem in the
+  list; before, it ended the command.
+
 ### Fixed
 
 - `/proob:sense` saves its picture again. It ran in Claude Code's read-only

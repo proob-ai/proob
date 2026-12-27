@@ -8,7 +8,7 @@ use crate::go::scan::scan;
 use crate::go::{GoAdapter, check_ref};
 use crate::python::discover::entries;
 use crate::rust::discover::hash_of;
-use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
+use crate::{AdapterError, Binding, Discovery, Location, TokenProblem, read_source};
 use proob_core::types::Kind;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,11 +20,10 @@ fn skip_dir(path: &Path) -> bool {
     name.starts_with(['.', '_']) || ["vendor", "testdata", "node_modules"].contains(&name) || path.is_symlink()
 }
 
-pub fn bindings(adapter: &GoAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn scan_into(adapter: &GoAdapter, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
     let root = adapter.root_in(repo);
     let mut files = Vec::new();
     walk(&root, &mut files)?;
-    let mut bindings = Vec::new();
     let mut directories: BTreeMap<PathBuf, Directory> = BTreeMap::new();
     for file in files {
         let text = read_source(&file)?;
@@ -33,7 +32,13 @@ pub fn bindings(adapter: &GoAdapter, repo: &Path) -> Result<Vec<Binding>, Adapte
             let at = Location { path: adapter.repo_relative(rel), line: token.line };
             let in_test_file = is_test_file(&file);
             let bound = token.bound.and_then(|b| if in_test_file { Ok(b) } else { Err(TokenProblem::NotAGoTestFile) });
-            let bound = bound.map_err(|problem| AdapterError::Token { at: at.clone(), problem })?;
+            let bound = match bound {
+                Ok(bound) => bound,
+                Err(problem) => {
+                    found.problems.push(AdapterError::Token { at, problem });
+                    continue;
+                }
+            };
             let dir = rel.parent().unwrap_or(Path::new(""));
             if !directories.contains_key(dir) {
                 directories.insert(dir.to_path_buf(), Directory::read(&root.join(dir))?);
@@ -41,7 +46,7 @@ pub fn bindings(adapter: &GoAdapter, repo: &Path) -> Result<Vec<Binding>, Adapte
             let files: Vec<PathBuf> =
                 directories[dir].members(rel).iter().map(|name| adapter.repo_relative(&dir.join(name))).collect();
             let binding_hash = hash_of(repo, &files)?;
-            bindings.push(Binding {
+            found.bindings.push(Binding {
                 id: bound.id,
                 kind: Kind::Test,
                 check_ref: check_ref(rel, &bound.function),
@@ -51,8 +56,8 @@ pub fn bindings(adapter: &GoAdapter, repo: &Path) -> Result<Vec<Binding>, Adapte
             });
         }
     }
-    bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
-    Ok(bindings)
+    found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
+    Ok(())
 }
 
 /// Go ignores a name that starts with `.` or `_`: an editor's lock link, a parked file.

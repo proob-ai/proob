@@ -5,11 +5,11 @@
 //! tokens in the sources they own; a cheap grep covers every other tracked
 //! file, so a token in a language without an adapter is still checked
 //! against the `proob:<ULID>` grammar.
-use crate::cli::adapters::registry;
+use crate::cli::adapters::{Unread, read};
 use crate::cli::error::CliError;
 use crate::cli::shadow::report::{Outcome, rows};
 use crate::cli::workspace::{Workspace, parse_config_text};
-use proob_adapters::{AdapterError, Availability, availability};
+use proob_adapters::{AdapterError, Availability, Binding, availability};
 use proob_core::types::{Kind, Secs};
 use proob_effects::git::Repo;
 use proob_facts::config::{Config, Language};
@@ -30,7 +30,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn at(file: &str, line: Option<usize>, message: impl Into<String>) -> Problem {
+    pub fn at(file: &str, line: Option<usize>, message: impl Into<String>) -> Problem {
         Problem { file: file.to_string(), line, message: message.into() }
     }
 }
@@ -130,7 +130,13 @@ fn check_properties(
 ) -> Result<BTreeMap<u128, Declared>, CliError> {
     let mut seen: BTreeMap<u128, Declared> = BTreeMap::new();
     for path in ws.property_paths()? {
-        let text = ws.read_text(&path)?;
+        let text = match ws.read_text(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                problems.push(Problem::at(&path, None, e.to_string()));
+                continue;
+            }
+        };
         scan_secrets(&path, &text, problems);
         let file = match parse_property(&text) {
             Ok(file) => file,
@@ -144,10 +150,15 @@ fn check_properties(
             && let Some(other) =
                 seen.insert(id, Declared { path: path.clone(), title: file.title.clone(), kind: file.kind })
         {
-            problems.push(Problem::at(&path, None, format!("id {} is also the id of {}", file.id, other.path)));
+            problems.push(Problem::at(&path, None, also_the_id(&file.id, &other.path)));
         }
     }
     Ok(seen)
+}
+
+/// Two property files with one id.
+pub fn also_the_id(id: &str, first: &str) -> String {
+    format!("id {id} is also the id of {first}")
 }
 
 fn check_cache_untracked(tracked: &[String], problems: &mut Vec<Problem>) {
@@ -175,8 +186,8 @@ fn check_bindings(
     bound: &mut BTreeSet<u128>,
     problems: &mut Vec<Problem>,
 ) -> Vec<(&'static str, String)> {
-    let adapters = match registry(config) {
-        Ok(adapters) => adapters,
+    let found = match read(ws, config) {
+        Ok(found) => found,
         Err(e) => {
             problems.push(Problem::at(
                 CONFIG,
@@ -186,64 +197,12 @@ fn check_bindings(
             return Vec::new();
         }
     };
-    for adapter in &adapters {
-        match adapter.discover(&ws.root) {
-            Ok(bindings) => {
-                bound.extend(bindings.iter().map(|b| b.id));
-                for b in &bindings {
-                    match ids.get(&b.id) {
-                        None => {
-                            let path = b.token.path.to_string_lossy().into_owned();
-                            problems.push(Problem::at(
-                                &path,
-                                Some(b.token.line),
-                                format!(
-                                    "binding token `proob:{}` names no property under proob/properties/",
-                                    ulid::encode(b.id)
-                                ),
-                            ));
-                        }
-                        Some(d) if b.kind == Kind::Proof && d.kind.map(convert::kind) != Some(Kind::Proof) => {
-                            problems.push(Problem::at(
-                                &d.path,
-                                None,
-                                format!(
-                                    "bound to {} at {}, so its primary evidence is a proof: add `kind = \"proof\"`",
-                                    proof_item(adapter.language()),
-                                    b.token
-                                ),
-                            ));
-                        }
-                        Some(d) if b.kind == Kind::Model && d.kind.map(convert::kind) != Some(Kind::Model) => {
-                            problems.push(Problem::at(
-                                &d.path,
-                                None,
-                                format!(
-                                    "bound to a TLA+ definition at {}, so its primary evidence is a model check: set `kind = \"model\"`",
-                                    b.token
-                                ),
-                            ));
-                        }
-                        Some(_) => {}
-                    }
-                }
-            }
-            Err(AdapterError::Token { at, problem }) => {
-                problems.push(Problem::at(&at.path.to_string_lossy(), Some(at.line), problem.to_string()));
-            }
-            Err(AdapterError::Duplicate { id, first, second }) => {
-                problems.push(Problem::at(
-                    &second.path.to_string_lossy(),
-                    Some(second.line),
-                    format!("binding token `proob:{id}` is already bound at {first}; a property binds one check"),
-                ));
-            }
-            Err(other) => problems.push(Problem::at(
-                CONFIG,
-                None,
-                format!("adapter {}: {other}", proob_adapters::language_name(adapter.language())),
-            )),
-        }
+    if let Some((discovered, unread)) = found {
+        problems.extend(problems_of(&unread));
+        bound.extend(discovered.by_id.keys());
+        let mut bindings: Vec<_> = discovered.by_id.keys().filter_map(|id| discovered.binding(*id)).collect();
+        bindings.sort_by_key(|(_, b)| (&b.token.path, b.token.line));
+        problems.extend(bindings.into_iter().filter_map(|(adapter, b)| misbound(adapter.language(), b, ids)));
     }
     config
         .adapters
@@ -259,6 +218,57 @@ fn check_bindings(
             }
         })
         .collect()
+}
+
+/// Discovery's problems as `validate` words them, each once: the Rust and
+/// Kani adapters read the same files.
+pub fn problems_of(unread: &[Unread]) -> Vec<Problem> {
+    let mut problems: Vec<Problem> = Vec::new();
+    for (language, e) in unread {
+        let problem = match e {
+            AdapterError::Token { at, problem } => {
+                Problem::at(&at.path.to_string_lossy(), Some(at.line), problem.to_string())
+            }
+            AdapterError::Duplicate { id, first, second } => Problem::at(
+                &second.path.to_string_lossy(),
+                Some(second.line),
+                format!("binding token `proob:{id}` is already bound at {first}; a property binds one check"),
+            ),
+            other => {
+                Problem::at(CONFIG, None, format!("adapter {}: {other}", proob_adapters::language_name(*language)))
+            }
+        };
+        if !problems.contains(&problem) {
+            problems.push(problem);
+        }
+    }
+    problems
+}
+
+/// What is wrong with a binding that could be read: no property has its id,
+/// or the property names another kind.
+fn misbound(language: Language, b: &Binding, ids: &BTreeMap<u128, Declared>) -> Option<Problem> {
+    let Some(d) = ids.get(&b.id) else {
+        return Some(Problem::at(
+            &b.token.path.to_string_lossy(),
+            Some(b.token.line),
+            format!("binding token `proob:{}` names no property under proob/properties/", ulid::encode(b.id)),
+        ));
+    };
+    let declared = d.kind.map(convert::kind);
+    let message = match b.kind {
+        Kind::Proof if declared != Some(Kind::Proof) => format!(
+            "bound to {} at {}, so its primary evidence is a proof: add `kind = \"proof\"`",
+            proof_item(language),
+            b.token
+        ),
+        Kind::Model if declared != Some(Kind::Model) => format!(
+            "bound to a TLA+ definition at {}, so its primary evidence is a model check: set `kind = \"model\"`",
+            b.token
+        ),
+        _ => return None,
+    };
+    Some(Problem::at(&d.path, None, message))
 }
 
 /// What a proof is bound to, by the language of the adapter that bound it.

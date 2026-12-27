@@ -10,7 +10,7 @@ use crate::rust::manifest::{
 use crate::rust::scan as rust_scan;
 use crate::verus::scan::{Bound, scan};
 use crate::verus::{VerusAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, Uncovered, read_source, slashed};
+use crate::{AdapterError, Binding, Discovery, Location, Uncovered, read_source, slashed};
 use proob_core::types::Kind;
 use proob_facts::ulid;
 use std::collections::BTreeSet;
@@ -36,11 +36,10 @@ pub fn verified_packages(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Pack
         .collect())
 }
 
-pub fn bindings(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn scan_into(adapter: &VerusAdapter, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
     let root = adapter.root_in(repo);
     let root_manifest = read_manifest(&root.join("Cargo.toml"))?;
     let toolchain = toolchain_file(adapter, repo);
-    let mut bindings = Vec::new();
     for pkg in verified_packages(adapter, repo)? {
         let sources = verified_sources(repo, &pkg)?;
         let files = binding_files(adapter, repo, &root_manifest, &pkg, &sources, toolchain.as_deref())?;
@@ -52,7 +51,7 @@ pub fn bindings(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, Ada
                     Bound::Item { id, item } => {
                         let module_path: Vec<String> =
                             file.module_path.iter().chain(item.module_path.iter()).cloned().collect();
-                        bindings.push(Binding {
+                        found.bindings.push(Binding {
                             id,
                             kind: Kind::Proof,
                             check_ref: check_ref(&pkg.name, &module_path, &item.name),
@@ -61,13 +60,13 @@ pub fn bindings(adapter: &VerusAdapter, repo: &Path) -> Result<Vec<Binding>, Ada
                             token: at,
                         });
                     }
-                    Bound::Problem(problem) => return Err(AdapterError::Token { at, problem }),
+                    Bound::Problem(problem) => found.problems.push(AdapterError::Token { at, problem }),
                 }
             }
         }
     }
-    bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
-    Ok(bindings)
+    found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
+    Ok(())
 }
 
 /// Tokens in crates under the root that are not verified: nothing here can

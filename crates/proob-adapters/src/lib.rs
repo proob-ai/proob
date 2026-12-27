@@ -543,16 +543,49 @@ pub struct Uncovered {
     pub reason: String,
 }
 
+/// What discovery found in a tree: the checks it could read, and what it could not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Discovery {
+    /// Sorted by place, unless a problem ended the scan.
+    pub bindings: Vec<Binding>,
+    /// In the order found. Any but `Token` and `Duplicate` hides what else is there.
+    pub problems: Vec<AdapterError>,
+}
+
+impl Discovery {
+    /// The checks, or the first problem: what every caller wants that must not miss one.
+    pub fn complete(self) -> Result<Vec<Binding>, AdapterError> {
+        self.problems.into_iter().next().map_or(Ok(self.bindings), Err)
+    }
+}
+
 pub trait Adapter {
     fn language(&self) -> Language;
-    /// Every check under the adapter's root that carries a token, with its
-    /// binding set, sorted by place; two for one property are both here.
-    fn bindings(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError>;
+    /// Adds every check under the adapter's root that carries a token to
+    /// `found`, with its binding set, sorted by place, and every token that
+    /// binds nothing as a problem; an error ends the scan.
+    fn scan(&self, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError>;
+    /// What `scan` finds; the error that ended it is the last problem. Two checks for one property are both here.
+    fn scanned(&self, repo: &Path) -> Discovery {
+        let mut found = Discovery::default();
+        if let Err(e) = self.scan(repo, &mut found) {
+            found.problems.push(e);
+        }
+        found
+    }
+    /// `scanned`, with a second check for one property as a problem.
+    fn read(&self, repo: &Path) -> Discovery {
+        let mut found = self.scanned(repo);
+        found.problems.extend(duplicates(&found.bindings));
+        found
+    }
+    /// Every check; the first problem is an error. Two for one property are both here.
+    fn bindings(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+        self.scanned(repo).complete()
+    }
     /// `bindings`, refusing a second check for one property.
     fn discover(&self, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
-        let bindings = self.bindings(repo)?;
-        check_distinct(&bindings)?;
-        Ok(bindings)
+        self.read(repo).complete()
     }
     /// The kind's primary check for one binding, under the adapter's seed and count.
     fn check(&self, repo: &Path, binding: &Binding, cases: Cases, seed: Seed) -> Result<Check, AdapterError>;
@@ -566,18 +599,18 @@ pub trait Adapter {
     fn readiness(&self, repo: &Path) -> Readiness;
 }
 
-fn check_distinct(bindings: &[Binding]) -> Result<(), AdapterError> {
+fn duplicates(bindings: &[Binding]) -> Vec<AdapterError> {
     let mut seen: BTreeMap<u128, &Location> = BTreeMap::new();
-    for b in bindings {
-        if let Some(first) = seen.insert(b.id, &b.token) {
-            return Err(AdapterError::Duplicate {
+    bindings
+        .iter()
+        .filter_map(|b| {
+            seen.insert(b.id, &b.token).map(|first| AdapterError::Duplicate {
                 id: ulid::encode(b.id),
                 first: first.clone(),
                 second: b.token.clone(),
-            });
-        }
-    }
-    Ok(())
+            })
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

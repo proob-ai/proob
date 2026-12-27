@@ -32,10 +32,14 @@ pub struct Algos {
     pub scope: &'static str,
 }
 
+/// The id a user typed.
+pub fn wanted(id: &str) -> Result<u128, CliError> {
+    proob_facts::ulid::decode(id).map_err(|e| CliError::Usage(format!("{id} is not a property id: {e}")))
+}
+
 /// The property whose ULID text is `id`, case-insensitively.
 pub fn find<'a>(properties: &'a [LoadedProperty], id: &str) -> Result<&'a LoadedProperty, CliError> {
-    let wanted =
-        proob_facts::ulid::decode(id).map_err(|e| CliError::Usage(format!("{id} is not a property id: {e}")))?;
+    let wanted = wanted(id)?;
     properties
         .iter()
         .find(|p| p.id == wanted)

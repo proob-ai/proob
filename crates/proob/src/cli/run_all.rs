@@ -96,7 +96,8 @@ pub fn run(
     kinds: &[KindArg],
     opts: Options<'_>,
 ) -> Result<Exit, CliError> {
-    // One label proob cannot read hides which checks exist, so nothing runs.
+    // One label proob cannot read hides which checks exist, so nothing runs: a
+    // rule could be missing from "all". Only `run` of one named rule goes on (`run::readable`).
     let discovered = discover(ws, config).map_err(|e| CliError::failed(format!("no check ran: {e}")))?;
     let chosen: Vec<&LoadedProperty> = properties.iter().filter(|p| is_chosen(p, discovered.as_ref(), kinds)).collect();
     if chosen.is_empty() {

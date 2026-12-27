@@ -884,13 +884,17 @@ fn cmd_run(
     kinds: &[run_all::KindArg],
     opts: run::Options<'_>,
 ) -> Result<Exit, CliError> {
-    let loaded = load(common)?;
+    let ws = Workspace::open(common.repo.as_deref())?;
+    ws.require_proob_dir()?;
     // In a shadow every run is recorded: `proob shadow report` reads them.
-    let opts = run::Options { record: opts.record || shadow::is_shadow(&loaded.ws.root), ..opts };
-    let config = loaded.config.candidate();
+    let opts = run::Options { record: opts.record || shadow::is_shadow(&ws.root), ..opts };
+    let config = || Ok::<_, CliError>(ws.load_config()?.candidate());
     match (id, what) {
-        (Some(id), _) => run::run(&loaded.ws, &config, &loaded.properties, what, id, opts),
-        (None, run::What::Check) => run_all::run(&loaded.ws, &config, &loaded.properties, kinds, opts),
+        (Some(id), _) => run::run(&ws, &config()?, what, id, opts),
+        (None, run::What::Check) => {
+            let properties = ws.load_properties()?;
+            run_all::run(&ws, &config()?, &properties, kinds, opts)
+        }
         (None, run::What::Score) => Err(CliError::Usage(
             "`run score` takes one property's id: a score runs the check once per mutant, which takes too long for all of them"
                 .into(),

@@ -5,23 +5,28 @@ use crate::python::discover::files_with;
 use crate::rust::discover::hash_of;
 use crate::tla::scan::{Bound, imports, masked, tokens};
 use crate::tla::{TlaAdapter, check_ref};
-use crate::{AdapterError, Binding, Location, TokenProblem, read_source};
+use crate::{AdapterError, Binding, Discovery, Location, TokenProblem, read_source};
 use proob_core::types::Kind;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub fn bindings(adapter: &TlaAdapter, repo: &Path) -> Result<Vec<Binding>, AdapterError> {
+pub fn scan_into(adapter: &TlaAdapter, repo: &Path, found: &mut Discovery) -> Result<(), AdapterError> {
     let root = adapter.root_in(repo);
-    let mut bindings = Vec::new();
     for rel in files_with(&root, "tla")? {
         for token in tokens(&read_source(&root.join(&rel))?) {
             let at = Location { path: adapter.repo_relative(&rel), line: token.line };
             match token.bound {
-                Bound::Problem(problem) => return Err(AdapterError::Token { at, problem }),
+                Bound::Problem(problem) => found.problems.push(AdapterError::Token { at, problem }),
                 Bound::Definition { id, name } => {
-                    let files =
-                        binding_set(&root, &rel, &at)?.iter().map(|f| adapter.repo_relative(f)).collect::<Vec<_>>();
-                    bindings.push(Binding {
+                    let set = match binding_set(&root, &rel, &at) {
+                        Ok(set) => set,
+                        Err(e) => {
+                            found.problems.push(e);
+                            continue;
+                        }
+                    };
+                    let files = set.iter().map(|f| adapter.repo_relative(f)).collect::<Vec<_>>();
+                    found.bindings.push(Binding {
                         id,
                         kind: Kind::Model,
                         check_ref: check_ref(&rel, &name),
@@ -33,8 +38,8 @@ pub fn bindings(adapter: &TlaAdapter, repo: &Path) -> Result<Vec<Binding>, Adapt
             }
         }
     }
-    bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
-    Ok(bindings)
+    found.bindings.sort_by(|a, b| (&a.token.path, a.token.line).cmp(&(&b.token.path, b.token.line)));
+    Ok(())
 }
 
 /// The module's `.cfg`, root-relative.
