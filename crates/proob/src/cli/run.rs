@@ -107,9 +107,13 @@ fn readable(ws: &Workspace, config: &Config, id: &str) -> Result<(Vec<LoadedProp
     Ok((properties, discovered))
 }
 
-/// Whether the file holds the id, in either case as a label may, or cannot be read.
+/// Whether the file holds the id, in either case as a label may, or cannot be
+/// read. Without its NUL bytes, UTF-16 text shows the id too.
 fn may_name(file: &Path, id: &str) -> bool {
-    std::fs::read(file).map_or(true, |bytes| String::from_utf8_lossy(&bytes).to_ascii_uppercase().contains(id))
+    std::fs::read(file).map_or(true, |mut bytes| {
+        bytes.retain(|b| *b != 0);
+        String::from_utf8_lossy(&bytes).to_ascii_uppercase().contains(id)
+    })
 }
 
 /// One run of `what` for `property` through the adapter that bound it, as

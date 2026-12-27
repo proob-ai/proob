@@ -130,7 +130,13 @@ fn check_properties(
 ) -> Result<BTreeMap<u128, Declared>, CliError> {
     let mut seen: BTreeMap<u128, Declared> = BTreeMap::new();
     for path in ws.property_paths()? {
-        let text = ws.read_text(&path)?;
+        let text = match ws.read_text(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                problems.push(Problem::at(&path, None, e.to_string()));
+                continue;
+            }
+        };
         scan_secrets(&path, &text, problems);
         let file = match parse_property(&text) {
             Ok(file) => file,

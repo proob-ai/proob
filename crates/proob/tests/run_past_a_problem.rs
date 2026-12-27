@@ -158,6 +158,13 @@ fn a_problem_with_the_property_itself_refuses_it() {
     repo.write("proob/properties/again.toml", &repo.read(&property_path(A)));
     refused(&repo, A, "proob/properties/again.toml");
 
+    // The same in UTF-16, as Windows PowerShell saves it: not readable, and still about it.
+    let repo = mixed();
+    let utf16: Vec<u8> = repo.read(&property_path(A)).encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(repo.root().join("proob/properties/again.toml"), [&[0xff, 0xfe], &utf16[..]].concat())
+        .expect("write");
+    refused(&repo, A, "proob/properties/again.toml");
+
     // Bound in two languages: `validate` lists that too.
     let repo = mixed();
     edit(&repo, "Mutex.tla", TA, A);
@@ -181,6 +188,16 @@ fn a_tree_an_adapter_cannot_scan_refuses_every_property() {
     let out = proob_in(&repo, &["run", "check", A]);
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
     assert!(out.stderr.starts_with("proob: adapter: ") && out.stderr.contains("Cargo.toml"), "{}", out.stderr);
+}
+
+#[test]
+fn a_rule_file_that_is_not_utf8_hides_no_other_problem() {
+    let repo = mixed();
+    edit(&repo, "Mutex.tla", TA, "NOTAULID");
+    std::fs::write(repo.root().join(property_path(TB)), b"title = \"caf\xe9\"\n").expect("write");
+    let file = property_path(TB);
+    let unread = format!("{file}: cannot read {file}: stream did not contain valid UTF-8");
+    passes_with(&repo, A, &[unread, format!("Mutex.tla:30: {BAD_LABEL}")]);
 }
 
 #[test]

@@ -79,7 +79,8 @@ version as a comment.
   and the Action stop at any such problem, as before.
 - `proob validate` lists every label it cannot read. Before, it stopped at the
   first one in each language, and did not report a property bound in two
-  languages at all.
+  languages at all. A rule file that is not UTF-8 is now one problem in the
+  list; before, it ended the command.
 
 ### Fixed
 
