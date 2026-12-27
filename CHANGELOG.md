@@ -126,6 +126,10 @@ version as a comment.
   **A proof under another macro, such as `#[tracing::instrument]`, is errored
   too**, also in a `cfg_attr` whose condition is off: take the function out of
   the macro, and put instrumentation on a wrapper that calls it.
+- `proob shadow open` no longer says the Python environment is set up when it
+  left out something the project declares. It now names each extra and
+  dependency group in `pyproject.toml` that it did not install, with the command
+  that installs it. Before, the next check failed with `ModuleNotFoundError`.
 
 ## v0.2.6 (2026-12-25)
 

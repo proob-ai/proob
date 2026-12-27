@@ -24,12 +24,12 @@ pub mod report;
 use crate::cli::backend::other_server;
 use crate::cli::error::CliError;
 use crate::cli::workspace::{ConfigSource, Workspace};
-use crate::cli::{Common, Exit, init};
+use crate::cli::{Common, Exit, init, shell_word};
 use clap::Subcommand;
 use git::{Step, line};
 use place::{MARKER, Place};
 use proob_adapters::kani::tools::Resolution;
-use proob_adapters::python::{provision, tools::OWN_ENV};
+use proob_adapters::python::{provision, tools::OWN_ENV, tools::own_python};
 use proob_effects::git::{Git, Repo};
 use proob_facts::config::Language;
 use proob_facts::paths::{CONFIG, EVIDENCE_WORKFLOW, GATE_WORKFLOW, RESULTS_DIR};
@@ -169,13 +169,41 @@ fn provide_python(work: &Path) -> Result<(), CliError> {
     eprintln!(
         "shadow: setting up proob's Python environment ({OWN_ENV}): the pinned tools and the project's requirements"
     );
-    match provision::provide(work, &roots) {
-        Ok(()) => eprintln!("shadow: the Python environment is set up"),
+    let provided = provision::provide(work, &roots);
+    let left_out: Vec<String> = roots.iter().flat_map(|root| not_installed(work, root)).collect();
+    match provided {
+        Ok(()) if left_out.is_empty() => eprintln!("shadow: the Python environment is set up"),
+        Ok(()) => eprintln!("shadow: the Python environment has the pinned tools and the project's requirements"),
         Err(e) => {
             eprintln!("shadow: the Python environment could not be set up ({e}); a check names the command to run")
         }
     }
+    left_out.iter().for_each(|l| eprintln!("shadow: {l}"));
     Ok(())
+}
+
+/// One line for each extra and dependency group of the project at `root`,
+/// with the command that installs it from any directory; none without an
+/// environment to install it into.
+fn not_installed(work: &Path, root: &Path) -> Vec<String> {
+    let Some(python) = own_python(work) else { return Vec::new() };
+    let pip = format!("{} -m pip install", shell_word(&python.display().to_string()));
+    let pyproject = root.join("pyproject.toml").display().to_string();
+    let line = |what: &str, name: &str, command: String| {
+        format!("not installed: the {what} `{name}` of {pyproject}; if your tests need it, run: {command}")
+    };
+    let extra = |n: &String| line("extra", n, format!("{pip} -e {}", shell_word(&format!("{}[{n}]", root.display()))));
+    // A new venv's own pip can be older than 25.1, the first with `--group`.
+    let group = |n: &String| {
+        let command = format!("{pip} 'pip>=25.1' && {pip} --group {}", shell_word(&format!("{pyproject}:{n}")));
+        line("dependency group", n, command)
+    };
+    match provision::left_out(root) {
+        Ok(o) => o.extras.iter().map(extra).chain(o.groups.iter().map(group)).collect(),
+        Err(e) => vec![format!(
+            "could not read the extras and dependency groups of {pyproject} ({e}); any it declares are not installed"
+        )],
+    }
 }
 
 fn python_roots(work: &Path) -> Result<Vec<PathBuf>, CliError> {

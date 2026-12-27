@@ -152,6 +152,37 @@ fn install_project(repo: &Path, root: &Path) -> Result<(), String> {
         .map_err(|e| format!("the project at {} did not install: {e}", root.display()))
 }
 
+/// The extras and the dependency groups a project declares, by name.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Optional {
+    pub extras: Vec<String>,
+    pub groups: Vec<String>,
+}
+
+/// What `root`'s `pyproject.toml` declares and `provide` leaves out: which of
+/// them the tests need is not for proob to guess.
+pub fn left_out(root: &Path) -> Result<Optional, String> {
+    let text = match std::fs::read_to_string(root.join("pyproject.toml")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Optional::default()),
+        read => read.map_err(|e| e.to_string())?,
+    };
+    let table = text.parse::<toml::Table>().map_err(|e| e.message().to_string())?;
+    Ok(Optional {
+        extras: names(table.get("project").and_then(|p| p.get("optional-dependencies")))?,
+        groups: names(table.get("dependency-groups"))?,
+    })
+}
+
+/// The keys of `table`, each a name pip accepts: they end up in a command to run.
+fn names(table: Option<&toml::Value>) -> Result<Vec<String>, String> {
+    let valid = |n: &String| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    match table {
+        None => Ok(Vec::new()),
+        Some(toml::Value::Table(t)) if t.keys().all(valid) => Ok(t.keys().cloned().collect()),
+        Some(_) => Err("a name in them is not one pip accepts, or they are not a table".into()),
+    }
+}
+
 fn run(command: &Command) -> Result<(), String> {
     let out = command.run().map_err(|e| e.to_string())?;
     let stderr = String::from_utf8_lossy(&out.stderr);
