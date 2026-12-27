@@ -126,25 +126,38 @@ fn a_helper_file_changes_the_hash_and_the_code_under_test_does_not() {
 #[test]
 fn rapids_saved_examples_are_part_of_the_check() {
     let test = test_file(PASSES, "");
-    let dir = module(&[
-        ("x_test.go", &test),
-        ("testdata/rapid/TestX/TestX-1.fail", "saved input one\n"),
-        ("testdata/rapid/TestX_sub/TestX_sub-2.fail", "saved subtest input\n"),
-        ("testdata/rapid/TestX/not-a-failure", "ignored\n"),
-        ("testdata/rapid/TestY/TestY-2.fail", "another test\n"),
-    ]);
+    let dir = module(&[("x_test.go", &test)]);
     let before = bound(dir.path(), A);
+    assert_eq!(before.files, [PathBuf::from("x_test.go")], "old checks without saved examples stay unchanged");
+
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    };
+    write("testdata/rapid/TestX/TestX-2.fail", "saved input two\n");
+    write("testdata/rapid/TestX/TestX-1.fail", "saved input one\n");
+    write("testdata/rapid/TestX_sub/TestX_sub-2.fail", "saved subtest input\n");
+    write("testdata/rapid/TestX/not-a-failure", "ignored\n");
+    write("testdata/rapid/TestXylophone/TestXylophone-1.fail", "similarly named but unrelated\n");
+    write("testdata/rapid/TestY/TestY-2.fail", "another test\n");
+    let added = bound(dir.path(), A);
     assert_eq!(
-        before.files,
+        added.files,
         [
             PathBuf::from("testdata/rapid/TestX/TestX-1.fail"),
+            PathBuf::from("testdata/rapid/TestX/TestX-2.fail"),
             PathBuf::from("testdata/rapid/TestX_sub/TestX_sub-2.fail"),
             PathBuf::from("x_test.go"),
         ]
     );
+    assert_ne!(added.binding_hash, before.binding_hash, "adding a replay invalidates the old record");
 
     std::fs::write(dir.path().join("testdata/rapid/TestX/TestX-1.fail"), "saved input two\n").expect("write");
-    assert_ne!(bound(dir.path(), A).binding_hash, before.binding_hash);
+    assert_ne!(bound(dir.path(), A).binding_hash, added.binding_hash, "editing a replay invalidates the record");
+
+    std::fs::remove_file(dir.path().join("testdata/rapid/TestX/TestX-1.fail")).expect("remove");
+    assert_ne!(bound(dir.path(), A).binding_hash, added.binding_hash, "deleting a replay invalidates the record");
 }
 
 #[test]
