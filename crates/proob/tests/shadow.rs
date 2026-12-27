@@ -192,6 +192,62 @@ fn open_makes_a_shadow_and_changes_nothing_in_the_repository() {
     assert_eq!(git(&["remote", "get-url", "--push", "origin"]), "no-push");
 }
 
+/// A Python on the sandbox's PATH whose venv is a copy of itself and whose pip
+/// does nothing: `open` sets the environment up without the network.
+#[cfg(unix)]
+fn open_with_a_stub_python(pyproject: Option<&str>) -> Run {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    if let Some(text) = pyproject {
+        w.repo.write("pyproject.toml", text);
+        w.repo.commit("pyproject", NOW - DAY);
+    }
+    let stub = w.repo.gh_config.path().join("bin/python3.12");
+    let script =
+        "#!/bin/sh\n[ \"$2\" != venv ] || { /bin/mkdir -p \"$3/bin\" && /bin/cp \"$0\" \"$3/bin/python3\"; }\n";
+    std::fs::write(&stub, script).expect("write");
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    w.ok(&["shadow", "open"])
+}
+
+#[cfg(unix)]
+#[test]
+fn open_names_the_extras_and_groups_it_did_not_install() {
+    let out = open_with_a_stub_python(Some(
+        "[project]\nname = \"svc\"\nversion = \"1\"\n[project.optional-dependencies]\ntest = [\"toolz\"]\n[dependency-groups]\ndev = [\"six\"]\n",
+    ));
+    assert!(!out.stderr.contains("the Python environment is set up"), "{}", out.stderr);
+    let command = |name: &str| {
+        let line = out.stderr.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name}: {}", out.stderr));
+        line.split_once("run: ").expect("a command").1.to_string()
+    };
+    let (extra, group) = (command("the extra `test`"), command("the dependency group `dev`"));
+    assert!(
+        extra.contains("proob/.cache/python/bin/python3 -m pip install -e ") && extra.contains("[test]"),
+        "{extra}"
+    );
+    assert!(group.contains("-m pip install --group ") && group.contains("/pyproject.toml:dev"), "{group}");
+}
+
+#[cfg(unix)]
+#[test]
+fn open_says_the_environment_is_set_up_when_nothing_was_left_out() {
+    let out = open_with_a_stub_python(None);
+    assert!(out.stderr.ends_with("shadow: the Python environment is set up\n"), "{}", out.stderr);
+    assert!(!out.stderr.contains("not installed"), "{}", out.stderr);
+}
+
+/// Neither file stops `open`; a name pip would refuse is never put in a command.
+#[cfg(unix)]
+#[test]
+fn open_says_when_it_could_not_read_what_a_pyproject_declares() {
+    for text in ["[tool.x\n", "[dependency-groups]\n\"a;b\" = []\n"] {
+        let out = open_with_a_stub_python(Some(text));
+        assert!(out.stderr.contains("could not read the extras and dependency groups"), "{}", out.stderr);
+        assert!(!out.stderr.contains("the Python environment is set up"), "{}", out.stderr);
+    }
+}
+
 #[test]
 fn open_twice_is_idempotent() {
     let w = World::new();
