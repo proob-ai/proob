@@ -155,7 +155,10 @@ fn results_dir(repo: &TempRepo) -> PathBuf {
 
 /// `with_pr` plus this PR's result for A, under a manifest naming `run_id` at `head`.
 fn pr_with_result(outcome: Value, run_id: u64, head_override: Option<&str>) -> (Checked, Actions) {
-    let k = with_pr();
+    left_by_execute(with_pr(), outcome, run_id, head_override)
+}
+
+fn left_by_execute(k: Checked, outcome: Value, run_id: u64, head_override: Option<&str>) -> (Checked, Actions) {
     let line = k.results(outcome.clone());
     let head = head_override.map_or(k.c4.clone(), str::to_string);
     write_artifact(
@@ -173,9 +176,9 @@ fn pr_with_result(outcome: Value, run_id: u64, head_override: Option<&str>) -> (
     (k, actions)
 }
 
-/// `with_pr` with both affected checks passing.
+/// `with_code_pr` with both affected checks passing.
 fn pr_that_passes() -> (Checked, Actions) {
-    pr_with_result(json!({ "result": "no_counterexample", "budget": 256 }), RUN_ID, None)
+    left_by_execute(with_code_pr(), json!({ "result": "no_counterexample", "budget": 256 }), RUN_ID, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -419,7 +422,7 @@ fn check_judge_renders_the_bootstrap_summary_and_exits_zero() {
 
 #[test]
 fn check_judge_if_merged_now_rows_name_reason_and_remedy_including_an_edited_evidence_workflow() {
-    let mut k = with_pr();
+    let mut k = with_code_pr();
     // A third commit edits the evidence workflow; bob's approval at c3 predates it.
     k.c.repo.write(EVIDENCE_WORKFLOW, &format!("{EVIDENCE_YML}# edited\n"));
     let c5 = k.c.repo.commit("edit the evidence workflow", NOW - DAY / 2);
@@ -1153,6 +1156,43 @@ fn gate_after_push(
     facts: impl Fn(&mut ScenarioBuilder),
     change: impl Fn(&TempRepo),
 ) -> (i32, Value) {
+    let pr = open_pr_8(base, push, facts, change);
+    let (code, out) = pr.judged(&["--json"]);
+    (code, serde_json::from_str(&out).unwrap_or(json!(out)))
+}
+
+/// PR #8, open on a main where PR #7 is approved.
+struct Pr8 {
+    r: RustRepo,
+    scenario: ScenarioBuilder,
+    base: String,
+    head: String,
+}
+
+impl Pr8 {
+    /// Both jobs of the gate; what the judge printed.
+    fn judged(&self, args: &[&str]) -> (i32, String) {
+        let pr = Actions::pull_request(8, &self.base, &self.head, 102);
+        let exec = action(pr.apply(&mut self.r.proob_with_tools()), "check", "execute");
+        assert_eq!(exec.code, 0, "{}\n{}", exec.stdout, exec.stderr);
+        let judge = action(pr.apply(self.r.proob().args(args)), "check", "judge");
+        (judge.code, if judge.stdout.is_empty() { judge.stderr } else { judge.stdout })
+    }
+
+    /// `proob check` alone: it runs no test, so nothing is built.
+    fn checked(&self) -> (i32, Value) {
+        let out = run(self.r.proob().args(["check", "--base", "main", "--head", "pr", "--pr", "8", "--json"]));
+        assert!(!out.stdout.is_empty(), "{}", out.stderr);
+        (out.code, out.json())
+    }
+}
+
+fn open_pr_8(
+    base: impl Fn(&TempRepo),
+    push: Option<&dyn Fn(&TempRepo)>,
+    facts: impl Fn(&mut ScenarioBuilder),
+    change: impl Fn(&TempRepo),
+) -> Pr8 {
     let r = RustRepo::new(&[RA]);
     base(&r.repo);
     // One commit introduces everything, so PR #7 approved it all.
@@ -1170,13 +1210,15 @@ fn gate_after_push(
     for path in governed {
         scenario.blob(&c1, path, Some(&r.repo.blob(&c1, path)));
     }
-    for path in r.repo.git(&["ls-files", "proob/properties"]).lines() {
+    for path in r.repo.git(&["ls-files", "proob/properties", SORT]).lines() {
         scenario.blob(&c1, path, Some(&r.repo.blob(&c1, path)));
     }
     facts(&mut scenario);
     let c1 = push.map_or(c1, |push| {
         push(&r.repo);
-        r.repo.commit("pushed to main", NOW - 5 * DAY)
+        let pushed = r.repo.commit("pushed to main", NOW - 5 * DAY);
+        r.repo.git(&["branch", "-f", "main", &pushed]);
+        pushed
     });
     r.repo.branch("pr");
     change(&r.repo);
@@ -1185,11 +1227,7 @@ fn gate_after_push(
     let files: Vec<&str> = changed.lines().collect();
     scenario.open_pr(8, ALICE, &head).pr_commit(8, ALICE, &head, &files, &[&c1]);
     r.fixture.write_scenario(&scenario.build());
-    let pr = Actions::pull_request(8, &c1, &head, 102);
-    let exec = action(pr.apply(&mut r.proob_with_tools()), "check", "execute");
-    assert_eq!(exec.code, 0, "{}\n{}", exec.stdout, exec.stderr);
-    let judge = action(pr.apply(r.proob().arg("--json")), "check", "judge");
-    (judge.code, if judge.stdout.is_empty() { json!(judge.stderr) } else { judge.json() })
+    Pr8 { r, scenario, base: c1, head }
 }
 
 /// The gate runs rule A's check on the broken code; whatever else the pull
@@ -1239,18 +1277,374 @@ fn a_waiver_can_merge_first_when_the_scope_covers_its_own_file() {
     assert_eq!((code, &report["properties"][0]["this_pr"]), (1, &json!("counterexample")), "{report:#}");
 }
 
+/// Code that does not fit the plan must not bend it: the check passes, and the
+/// pull request still blocks, before and after bob approved the new plan in it.
 #[test]
-fn an_edited_statement_with_a_passing_check_only_asks_for_approval() {
-    let (code, report) = gate_after(
-        |_| {},
-        |r| {
-            append(r, SORT, "// a comment\n");
-            edit(r, &property_path(RA), "never adds or drops", "never ever adds or drops");
-        },
-    );
-    let row = &report["properties"][0];
-    assert_eq!(row["this_pr"], "passed 256 inputs", "{report:#}");
-    assert_eq!((code, &row["reason"]), (0, &json!("statement amended")), "{row:#}");
+fn an_edited_statement_beside_its_code_blocks_also_when_approved_here() {
+    let change = |r: &TempRepo| (append(r, SORT, "// a comment\n"), reword(r)).1;
+    let mut pr = open_pr_8(|_| {}, None, |_| {}, change);
+    for approved in [false, true] {
+        if approved {
+            let a = property_path(RA);
+            let blob = pr.r.repo.blob(&pr.head, &a);
+            pr.scenario.review(8, 801, BOB, "APPROVED", &pr.head).blob(&pr.head, &a, Some(&blob));
+            pr.r.fixture.write_scenario(&pr.scenario.build());
+        }
+        let (code, out) = pr.judged(&[]);
+        assert_eq!(code, 1, "approved here: {approved}\n{out}");
+        assert_eq!(out.contains("| team-approved (PR #8) |"), approved, "{out}");
+        assert!(out.contains("(warn) | _statement amended_ | passed 256 inputs |"), "{out}");
+        let headline = format!("changes both the plan and the code of 1 property (`{}`)", property_path(RA));
+        assert!(out.contains(&headline), "{out}");
+        assert!(out.contains("Move the plan change to its own pull request and merge it first"), "{out}");
+        let line = format!("- `{0}`: plan: `{0}`; code: `{SORT}`\n", property_path(RA));
+        assert!(out.contains(&line), "{out}");
+    }
+}
+
+const HELPER: &str = "tests/common/mod.rs";
+
+/// What `proob check` says of `change` on a main where `push` came after the approval.
+fn together(push: Option<&dyn Fn(&TempRepo)>, change: impl Fn(&TempRepo)) -> (i32, Value) {
+    let (code, report) = open_pr_8(|_| {}, push, |_| {}, change).checked();
+    (code, report["plan_with_code"].clone())
+}
+
+/// The labelled test no longer looks at the code.
+fn loosen(r: &TempRepo) {
+    edit(r, PROPS, "sorted(&v).len(), v.len()", "v.len(), v.len()");
+}
+
+/// The labelled test's generator, in another file, draws less.
+fn fewer_inputs(r: &TempRepo) {
+    edit(r, HELPER, "0..8)", "0..1)");
+}
+
+fn touch_code(r: &TempRepo) {
+    append(r, SORT, "// a comment\n");
+}
+
+/// Every part of the plan, and every way to make a change look like less than both.
+#[test]
+fn a_plan_changed_with_its_code_blocks() {
+    let a = property_path(RA);
+    let (nextest, order) = (".config/nextest.toml", "src/order.rs");
+    let move_code = |r: &TempRepo| {
+        r.git(&["mv", SORT, order]);
+        edit(r, "src/lib.rs", "mod ordering;", "mod order;\npub use order as ordering;");
+    };
+    let cases: [(&str, Change<'_>, &[&str], &[&str]); 8] = [
+        ("the test", &|r| (touch_code(r), loosen(r)).1, &[PROPS], &[SORT]),
+        ("a helper in another file", &|r| (touch_code(r), fewer_inputs(r)).1, &[HELPER], &[SORT]),
+        (
+            "a new setting of the runner",
+            &|r| (touch_code(r), r.write(nextest, "[profile.default]\nretries = 3\n")).1,
+            &[nextest],
+            &[SORT],
+        ),
+        (
+            "a setting in proob's config",
+            &|r| (touch_code(r), edit(r, CONFIG, "kill_floor = 1", "kill_floor = 2")).1,
+            &[CONFIG],
+            &[SORT],
+        ),
+        (
+            "a scope moved off the changed file",
+            &|r| (touch_code(r), edit(r, &a, SORT, "src/bounds.rs")).1,
+            &[&a],
+            &[SORT],
+        ),
+        ("code renamed, the scope following", &|r| (move_code(r), edit(r, &a, SORT, order)).1, &[&a], &[order, SORT]),
+        ("code renamed out of the scope", &|r| (move_code(r), fewer_inputs(r)).1, &[HELPER], &[SORT]),
+        (
+            "the check moved to a file that is code",
+            &|r| {
+                unbind(r);
+                append(r, SORT, &unit_test("prop_assert!(true);"));
+            },
+            &[SORT, PROPS],
+            &[SORT],
+        ),
+    ];
+    for (name, change, plan, code) in cases {
+        let (exit, found) = together(None, change);
+        assert_eq!((exit, found), (1, json!([{ "property": a, "plan": plan, "code": code }])), "{name}");
+    }
+}
+
+/// Plan alone and code alone read as before, and where nothing was approved
+/// there is no plan to bend.
+#[test]
+fn a_change_of_one_side_or_of_a_plan_nobody_approved_does_not_block_for_both() {
+    let draft = |r: &TempRepo| draft_without_a_check(r);
+    let check_of_z = |r: &TempRepo| r.write("tests/z.rs", &format!("// proob:{RZ}\n#[test]\nfn z() {{}}\n"));
+    let code_of_z = |r: &TempRepo| append(r, "src/parity.rs", "// a comment\n");
+    type Push<'a> = Option<&'a dyn Fn(&TempRepo)>;
+    let cases: [(&str, Push<'_>, Change<'_>); 8] = [
+        ("the rule, its check and the config", None, &|r| {
+            reword(r);
+            append(r, HELPER, "// looser\n");
+            edit(r, CONFIG, "kill_floor = 1", "kill_floor = 2");
+        }),
+        ("code", None, &touch_code),
+        ("a scope that lists the new place of the code first", None, &|r| {
+            edit(r, &property_path(RA), "\"src/ordering.rs\"", "\"src/ordering.rs\", \"src/order.rs\"");
+        }),
+        ("a rule new here, with its check and code", None, &|r| {
+            draft(r);
+            check_of_z(r);
+            code_of_z(r);
+            touch_code(r);
+        }),
+        ("a rule on main nobody approved", Some(&draft), &|r| {
+            edit(r, &property_path(RZ), "Z has no check", "Z has one");
+            check_of_z(r);
+            code_of_z(r);
+        }),
+        ("the first check of an approved rule", Some(&unbind), &|r| {
+            edit(r, PROPS, "    #[test]\n    fn sorted", &format!("    // proob:{RA}\n    #[test]\n    fn sorted"));
+            touch_code(r);
+        }),
+        ("a test that is not the rule's", None, &|r| (touch_code(r), append(r, "tests/unrelated.rs", "// more\n")).1),
+        ("a comment and the ignore list in the config", None, &|r| {
+            touch_code(r);
+            let config = r.read(CONFIG);
+            r.write(CONFIG, &format!("# a comment\n{}", with_ignored(&config)));
+        }),
+    ];
+    for (name, push, change) in cases {
+        let (code, found) = together(push, change);
+        assert_eq!((code, found), (0, Value::Null), "{name}");
+    }
+}
+
+/// Rule by rule: the plan of approved rule Z beside the code of rule A bends neither.
+#[test]
+fn the_plan_of_one_rule_with_the_code_of_another_does_not_block() {
+    let change = |r: &TempRepo| (touch_code(r), edit(r, &property_path(RZ), "Z has no check", "Z has none")).1;
+    let (code, report) = open_pr_8(draft_without_a_check, None, |_| {}, change).checked();
+    assert_eq!(rows_by_id(&report)[RZ]["reason"], "statement amended", "Z was approved: {report:#}");
+    assert_eq!((code, &report["plan_with_code"]), (0, &Value::Null), "{report:#}");
+}
+
+/// Taking the rule away, or giving it a new file, with its code: blocked as a deletion.
+#[test]
+fn deleting_or_renaming_a_rule_with_its_code_blocks() {
+    let a = property_path(RA);
+    let ways: [Change<'_>; 2] = [&|r| r.remove(&a), &|r| drop(r.git(&["mv", &a, "proob/properties/renamed.toml"]))];
+    for way in ways {
+        let (code, report) = open_pr_8(|_| {}, None, |_| {}, |r| (touch_code(r), way(r)).1).checked();
+        assert_eq!((code, &report["deleted"]), (1, &json!([a])), "{report:#}");
+    }
+}
+
+fn with_ignored(config: &str) -> String {
+    config.replacen("schema_version = 1\n", "schema_version = 1\nuncovered_ignore = [\"docs/**\"]\n", 1)
+}
+
+/// Rule A's check as a unit test, to stand in the file it checks.
+fn unit_test(body: &str) -> String {
+    format!(
+        "#[cfg(test)]\nmod tests {{\n    use proptest::prelude::*;\n    proptest! {{\n        // proob:{RA}\n        #[test]\n        fn keeps(v in 0u32..9) {{\n            let _ = v;\n            {body}\n        }}\n    }}\n}}\n"
+    )
+}
+
+/// Everyday work in the files of rule A's check, together with its code. None
+/// of it blocks, and all that changes a file of the check reads `Re-approve`.
+#[test]
+fn everyday_work_beside_a_check_does_not_block() {
+    let unit = |r: &TempRepo| {
+        edit(r, PROPS, "use proptest::prelude::*;", "use proptest::prelude::*;\nuse rust_repo::parity::is_even;");
+        append(r, PROPS, "\n#[test]\nfn two_is_even() {\n    assert!(is_even(2));\n}\n");
+    };
+    let property = "    #[test]\n    fn sums(a in 0u8..9) {\n        prop_assert!(a < 9);\n    }\n";
+    let cases: [(&str, bool, Change<'_>); 10] = [
+        ("a unit test and its import", true, &unit),
+        ("a property test in the same block", true, &|r| {
+            edit(r, PROPS, "proptest! {\n", &format!("proptest! {{\n{property}\n"));
+        }),
+        ("another rule's test", true, &|r| edit(r, PROPS, "lo <= y && y <= hi", "y >= lo && y <= hi")),
+        ("a helper only other tests use", true, &|r| {
+            append(r, HELPER, "\npub fn words() -> [&'static str; 1] {\n    [\"a\"]\n}\n")
+        }),
+        ("comments", true, &|r| (append(r, PROPS, "// a comment\n"), append(r, HELPER, "// one more\n")).1),
+        ("layout", true, &|r| edit(r, PROPS, "prop_assert_eq!(sorted", "prop_assert_eq!(\n            sorted")),
+        ("a lint setting", true, &|r| edit(r, PROPS, "mod common;", "#![allow(clippy::all)]\nmod common;")),
+        ("a dependency", false, &|r| {
+            edit(r, "Cargo.toml", "[dev-dependencies]\n", "[dev-dependencies]\nserde = \"1\"\n")
+        }),
+        ("a new test file", false, &|r| r.write("tests/more.rs", "#[test]\nfn more() {}\n")),
+        ("another test file", false, &|r| append(r, "tests/unrelated.rs", "// more\n")),
+    ];
+    for (name, reopens, change) in cases {
+        let (code, report) = open_pr_8(|_| {}, None, |_| {}, |r| (touch_code(r), change(r)).1).checked();
+        assert_eq!((code, &report["plan_with_code"]), (0, &Value::Null), "{name}: {report:#}");
+        let row = &report["properties"][0];
+        assert_eq!(row["reason"] == "check amended", reopens, "{name}: {row:#}");
+        assert!(!report["notes"].to_string().contains("cannot tell"), "{name}: {}", report["notes"]);
+    }
+}
+
+/// The rule goes one level, by name. What it does not see may not read better than `Re-approve`.
+#[test]
+fn what_gets_past_the_comparison_still_reads_re_approve() {
+    let helped = |r: &TempRepo| {
+        edit(r, HELPER, "    prop::collection::vec(0u32..100, 0..8)", "    prop::collection::vec(0u32..100, 0..MAX)");
+        append(r, HELPER, "const MAX: usize = 8;\n");
+    };
+    let cases: [(&str, Change<'_>); 3] = [
+        ("a helper of a helper", &|r| edit(r, HELPER, "MAX: usize = 8", "MAX: usize = 1")),
+        ("a glob import", &|r| edit(r, PROPS, "mod common;\n", "mod common;\nuse rust_repo::parity::*;\n")),
+        ("a trait of the code brought in", &|r| {
+            append(r, SORT, "pub trait Quiet {\n    fn len2(&self) {}\n}\nimpl Quiet for Vec<u32> {}\n");
+            edit(r, PROPS, "mod common;\n", "mod common;\nuse rust_repo::ordering::Quiet as _;\n");
+        }),
+    ];
+    for (name, change) in cases {
+        let (code, report) = open_pr_8(helped, None, |_| {}, |r| (touch_code(r), change(r)).1).checked();
+        assert_eq!((code, &report["plan_with_code"]), (0, &Value::Null), "{name}: {report:#}");
+        assert_eq!(report["properties"][0]["verdict"]["word"], "re_approve", "{name}: {report:#}");
+    }
+}
+
+/// A comparison that failed is not a pass: a manifest the base cannot parse, or a source that cannot be read.
+#[test]
+fn a_check_that_cannot_be_compared_blocks_and_says_why() {
+    let bad = "\nbad = [\n";
+    let broken_base = |r: &TempRepo| append(r, "Cargo.toml", bad);
+    let repaired = |r: &TempRepo| (edit(r, "Cargo.toml", bad, ""), touch_code(r), loosen(r)).2;
+    let unreadable = |r: &TempRepo| (touch_code(r), append(r, HELPER, "}\n")).1;
+    let cases: [(Change<'_>, Change<'_>, &str, &str); 2] = [
+        (&broken_base, &repaired, PROPS, "the base could not be scanned: "),
+        (&|_| {}, &unreadable, HELPER, "`tests/common/mod.rs` cannot be read as source on the head"),
+    ];
+    for (base, change, plan, why) in cases {
+        let (code, report) = open_pr_8(base, None, |_| {}, change).checked();
+        let found = &report["plan_with_code"][0];
+        assert_eq!((code, &found["plan"], &found["code"]), (1, &json!([plan]), &json!([SORT])), "{report:#}");
+        assert!(found["unread"].as_str().is_some_and(|w| w.starts_with(why)), "{found:#}");
+    }
+    // The repair alone, or with code only, passes.
+    let repair = |r: &TempRepo| (edit(r, "Cargo.toml", bad, ""), touch_code(r)).1;
+    let (code, report) = open_pr_8(broken_base, None, |_| {}, repair).checked();
+    assert_eq!((code, &report["plan_with_code"]), (0, &Value::Null), "{report:#}");
+}
+
+/// Everyday work in a Rust file that holds the code, its unit tests and rule A's
+/// check, always with a change of the code: none of it blocks.
+#[test]
+fn everyday_work_in_a_file_with_code_and_its_check_does_not_block() {
+    let in_source = |r: &TempRepo| {
+        unbind(r);
+        let ordinary = "    #[test]\n    fn sorts() {\n        assert_eq!(sorted(&[2, 1]), [1, 2]);\n    }\n\n    fn two() -> u32 {\n        2\n    }\n\n    proptest! {";
+        let tests = unit_test("prop_assert_eq!(sorted(&[v]).len(), 1, \"empty input\");").replacen(
+            "    proptest! {",
+            ordinary,
+            1,
+        );
+        append(r, SORT, &tests.replacen("    use proptest", "    use super::*;\n    use proptest", 1));
+    };
+    let test = "#[test]\n    fn empty() {\n        assert!(sorted(&[]).is_empty());\n    }\n\n    ";
+    let sibling = "#[cfg(test)]\nmod more {\n    use super::*;\n    #[test]\n    fn sorted() {\n        assert!(super::sorted(&[]).is_empty());\n    }\n}\n";
+    let cases: [(&str, Change<'_>); 19] = [
+        ("the code alone", &|_| {}),
+        ("a function named as a word in a string of the check", &|r| {
+            edit(r, SORT, "    fn two()", "    fn empty() {}\n\n    fn two()");
+        }),
+        ("a test on one line next to the check", &|r| {
+            edit(
+                r,
+                SORT,
+                "        // proob:",
+                "        #[test] fn another(x in 0u8..3) { prop_assert!(x < 3); }\n        // proob:",
+            );
+        }),
+        ("a comment inside a line of the check", &|r| edit(r, SORT, "let _ = v;", "let _ = /* any \"input\" */ v;")),
+        ("a unit test", &|r| edit(r, SORT, "#[test]\n    fn sorts", &format!("{test}#[test]\n    fn sorts"))),
+        ("another test edited", &|r| edit(r, SORT, "sorted(&[2, 1]), [1, 2]", "sorted(&[3, 1]), [1, 3]")),
+        ("another test deleted", &|r| {
+            edit(r, SORT, "    #[test]\n    fn sorts() {\n        assert_eq!(sorted(&[2, 1]), [1, 2]);\n    }\n", "");
+        }),
+        ("another test ignored", &|r| edit(r, SORT, "#[test]\n    fn sorts", "#[test]\n    #[ignore]\n    fn sorts")),
+        ("a helper the check does not name", &|r| edit(r, SORT, "        2\n", "        3\n")),
+        ("an import for another test", &|r| {
+            edit(r, SORT, "    use super::*;", "    use super::*;\n    use std::fmt::Debug;")
+        }),
+        ("a second tests module with a glob and a test named as the code", &|r| append(r, SORT, sibling)),
+        ("a module of the same name inside", &|r| {
+            edit(r, SORT, "    fn two()", "    mod deep {\n        fn sorted() {}\n    }\n\n    fn two()");
+        }),
+        ("a new function", &|r| {
+            append(r, SORT, "\npub fn largest(v: &[u32]) -> Option<u32> {\n    v.iter().max().copied()\n}\n")
+        }),
+        ("a type with a method the check calls on another", &|r| {
+            append(
+                r,
+                SORT,
+                "\npub struct Run(Vec<u32>);\n\nimpl Run {\n    pub fn len(&self) -> usize {\n        self.0.len()\n    }\n}\n",
+            );
+        }),
+        ("the code split in two", &|r| {
+            edit(r, SORT, "    let mut out = v.to_vec();", "    let mut out = copy(v);");
+            append(r, SORT, "\nfn copy(v: &[u32]) -> Vec<u32> {\n    v.to_vec()\n}\n");
+        }),
+        ("an attribute on the code", &|r| edit(r, SORT, "pub fn sorted", "#[must_use]\npub fn sorted")),
+        ("comments in the check", &|r| {
+            edit(r, SORT, "            let _ = v;", "            // Any input.\n            let _ = v; // unused")
+        }),
+        ("the check wrapped by rustfmt", &|r| {
+            let wrapped = "\n                sorted(&[v]).len(),\n                1,\n                \"empty input\",\n            );";
+            edit(r, SORT, "sorted(&[v]).len(), 1, \"empty input\");", wrapped);
+        }),
+        ("a constant beside the tests", &|r| {
+            edit(r, SORT, "    fn two()", "    const EDGES: [u32; 2] = [0, u32::MAX];\n\n    fn two()")
+        }),
+    ];
+    for (name, change) in cases {
+        let work = |r: &TempRepo| (edit(r, SORT, "out.sort_unstable();", "out.sort();"), change(r)).1;
+        let (code, report) = open_pr_8(|_| {}, Some(&in_source), |_| {}, work).checked();
+        let row = &report["properties"][0];
+        assert_eq!((code, &report["plan_with_code"]), (0, &Value::Null), "{name}: {report:#}");
+        assert_eq!((&row["status"]["binding"]["state"], &row["outcome"]), (&json!("bound"), &json!("warn")), "{name}");
+    }
+}
+
+/// A unit test in the file it checks: the code alone, or the test alone, warns; the two together block.
+#[test]
+fn a_check_inside_its_code_is_told_from_it() {
+    let in_source = |r: &TempRepo| {
+        unbind(r);
+        append(r, SORT, &unit_test("prop_assert!(true);"));
+    };
+    let code = |r: &TempRepo| edit(r, SORT, "out.sort_unstable();", "out.sort();");
+    let test = |r: &TempRepo| edit(r, SORT, "prop_assert!(true);", "prop_assert!(1 + 1 == 2);");
+    for one in [&code as Change<'_>, &test] {
+        let (exit, report) = open_pr_8(|_| {}, Some(&in_source), |_| {}, one).checked();
+        let row = &report["properties"][0];
+        assert_eq!((exit, &row["status"]["binding"]["state"]), (0, &json!("bound")), "{report:#}");
+        assert_eq!((&row["outcome"], &report["plan_with_code"]), (&json!("warn"), &Value::Null), "{report:#}");
+    }
+    // The visibility of the tests module makes no difference to a change of the check alone.
+    let visible = |r: &TempRepo| (in_source(r), edit(r, SORT, "mod tests {", "pub(crate) mod tests {")).1;
+    let constant = |r: &TempRepo| {
+        edit(r, SORT, "prop_assert!(true);", "prop_assert!(v < NINE);");
+        edit(r, SORT, "    proptest! {", "    const NINE: u32 = 9;\n    proptest! {");
+    };
+    assert_eq!(together(Some(&visible), constant), (0, Value::Null));
+    let expected = json!([{ "property": property_path(RA), "plan": [SORT], "code": [SORT] }]);
+    assert_eq!(together(Some(&in_source), |r| (code(r), test(r)).1), (1, expected));
+}
+
+/// A new plan that fails on the old code can still go first: under a waiver.
+#[test]
+fn a_waived_rule_can_take_a_check_the_old_code_fails() {
+    let stricter = |r: &TempRepo| edit(r, PROPS, "sorted(&v).len(), v.len()", "sorted(&v).len(), v.len() + 1");
+    let (code, report) = gate_after(|r| append(r, &property_path(RA), WAIVER), stricter);
+    assert_eq!(report["properties"][0]["this_pr"], "counterexample", "{report:#}");
+    assert_eq!((code, &report["plan_with_code"]), (0, &Value::Null), "{report:#}");
+    // Without the waiver the failing check blocks, as it does for any change.
+    let (code, report) = gate_after(|_| {}, stricter);
+    assert_eq!((code, &report["plan_with_code"]), (1, &Value::Null), "{report:#}");
 }
 
 /// Rule B's check exists on the base, but nobody ever approved a rule B.
@@ -1389,6 +1783,7 @@ fn a_scoped_path_without_a_file_behind_it_blocks() {
 }
 
 /// Ordinary work beside a rule without a check and notes that hold both labels.
+/// No check counts as removed; code that moves with its scope is held for that alone.
 #[test]
 fn ordinary_changes_pass() {
     let base = |r: &TempRepo| {
@@ -1398,22 +1793,22 @@ fn ordinary_changes_pass() {
     let moved_check = format!(
         "mod common;\nuse proptest::prelude::*;\nproptest! {{\n    // proob:{RA}\n    #[test]\n    fn keeps(v in common::small_vec()) {{\n        prop_assert_eq!(rust_repo::ordering::sorted(&v).len(), v.len());\n    }}\n}}\n"
     );
-    let cases: [(&str, Change<'_>); 8] = [
-        ("a comment in the scoped file", &|r| append(r, SORT, "// a comment\n")),
-        ("the notes that hold the labels", &|r| r.write("NOTES.md", "nothing\n")),
-        ("the scoped file becomes a directory module", &|r| {
+    let cases: [(&str, i32, Change<'_>); 8] = [
+        ("a comment in the scoped file", 0, &|r| append(r, SORT, "// a comment\n")),
+        ("the notes that hold the labels", 0, &|r| r.write("NOTES.md", "nothing\n")),
+        ("the scoped file becomes a directory module", 1, &|r| {
             r.write("src/ordering/mod.rs", &r.read(SORT));
             r.remove(SORT);
             edit(r, &property_path(RA), SORT, "src/ordering/**");
         }),
-        ("the check moves to a new file", &|r| {
+        ("the check moves to a new file", 0, &|r| {
             r.write("tests/order.rs", &moved_check);
             unbind(r);
         }),
-        ("the draft gets its check", &|r| {
+        ("the draft gets its check", 0, &|r| {
             r.write("tests/z.rs", &format!("// proob:{RZ}\n#[test]\nfn z() {{}}\n"));
         }),
-        ("the project moves into a directory", &|r| {
+        ("the project moves into a directory", 1, &|r| {
             std::fs::create_dir(r.root().join("core")).expect("mkdir");
             for f in ["Cargo.toml", "Cargo.lock", "src", "tests"] {
                 r.git(&["mv", f, &format!("core/{f}")]);
@@ -1422,17 +1817,18 @@ fn ordinary_changes_pass() {
             edit(r, &property_path(RA), SORT, "core/src/ordering.rs");
             edit(r, &property_path(RZ), "src/parity.rs", "core/src/parity.rs");
         }),
-        ("declared tests without autotests", &|r| {
+        ("declared tests without autotests", 0, &|r| {
             edit(r, "Cargo.toml", "[package]\n", "[package]\nautotests = false\n");
             append(r, "Cargo.toml", "\n[[test]]\nname = \"props\"\n[[test]]\nname = \"vacuous\"\n");
         }),
-        ("a wider scope", &|r| {
+        ("a wider scope", 0, &|r| {
             edit(r, &property_path(RA), "scope = [\"src/ordering.rs\"]", "scope = [\"src/**\"]");
         }),
     ];
-    for (name, change) in cases {
+    for (name, exit, change) in cases {
         let (code, report) = gate_after(base, change);
-        assert_eq!((code, &report["unbound"]), (0, &Value::Null), "{name}: {report:#}");
+        assert_eq!((code, &report["unbound"]), (exit, &Value::Null), "{name}: {report:#}");
+        assert_eq!(report["plan_with_code"].is_array(), exit == 1, "{name}: {report:#}");
     }
 }
 
@@ -1473,9 +1869,10 @@ fn deleting_the_whole_proob_directory_blocks() {
 }
 
 /// The check moves to another file under another name, and the code with it,
-/// the scope following: rule A is still checked, so nothing blocks.
+/// the scope following: rule A is still checked, and only its plan and code
+/// moving together blocks.
 #[test]
-fn moving_and_renaming_the_check_and_the_code_passes() {
+fn moving_and_renaming_the_check_and_the_code_removes_no_check() {
     let (code, report) = gate_after(
         |_| {},
         |r| {
@@ -1487,7 +1884,9 @@ fn moving_and_renaming_the_check_and_the_code_passes() {
         },
     );
     assert_eq!(report["properties"][0]["this_pr"], "passed 256 inputs", "{report:#}");
-    assert_eq!((code, &report["unbound"], &report["deleted"]), (0, &Value::Null, &Value::Null), "{report:#}");
+    assert_eq!((code, &report["unbound"], &report["deleted"]), (1, &Value::Null, &Value::Null), "{report:#}");
+    let files = json!([property_path(RA), PROPS, "tests/rules.rs"]);
+    assert_eq!(report["plan_with_code"][0]["plan"], files, "{report:#}");
 }
 
 /// A Kani proof takes the test's place. Discovery reads the source alone, so
@@ -1894,7 +2293,7 @@ fn a_helper_broken_outside_the_scope_passes_the_gate_and_the_push_run_reports_it
 #[test]
 fn an_execute_job_with_a_token_in_its_environment_fails_with_one_line() {
     for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
-        let k = with_pr();
+        let k = with_code_pr();
         let actions = Actions::pull_request(8, &k.c.c2, &k.c4, RUN_ID).var(name, "ghp_notatoken");
         let out = action(actions.apply(&mut k.c.proob()), "check", "execute");
         assert_eq!(out.code, 2, "{name}: {}", out.stdout);

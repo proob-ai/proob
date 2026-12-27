@@ -228,6 +228,23 @@ pub struct Report {
     /// Check mode: property files whose property had a check on the base and
     /// has none that can run on the head. Any one blocks, beside the policy, as a deletion does.
     pub unbound: Vec<String>,
+    /// Check mode: approved properties whose plan and code the change edits
+    /// together. Any one blocks, beside the policy, as a deletion does.
+    pub plan_with_code: Vec<PlanWithCode>,
+}
+
+/// An approved property whose plan and code one change edits together.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PlanWithCode {
+    /// The property file.
+    pub property: String,
+    /// The changed files its approval covers.
+    pub plan: Vec<String>,
+    /// The changed files its scope matches.
+    pub code: Vec<String>,
+    /// Why the check could not be compared, and so counts as changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 /// How many rows carry each word.
@@ -280,7 +297,10 @@ impl Report {
     }
 
     pub fn blocks(&self) -> bool {
-        self.rows.iter().any(Row::blocks) || !self.deleted.is_empty() || !self.unbound.is_empty()
+        self.rows.iter().any(Row::blocks)
+            || !self.deleted.is_empty()
+            || !self.unbound.is_empty()
+            || !self.plan_with_code.is_empty()
     }
 
     pub fn warns(&self) -> bool {

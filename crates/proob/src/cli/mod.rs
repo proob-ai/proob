@@ -11,6 +11,7 @@ pub mod init;
 pub mod json;
 pub mod new;
 pub mod pipeline;
+mod plan_with_code;
 pub mod render;
 pub mod report;
 pub mod run;
@@ -573,16 +574,17 @@ fn check_report(
         // The head's config names the languages and the ignore list: like the
         // bindings, they are facts about the tree, and the list decides nothing.
         let changed = git.changed_paths(base, head).map_err(CliError::failed)?;
-        let (deleted, unbound, base_notes) = match report.mode {
+        let (deleted, unbound, plan_with_code, base_notes) = match report.mode {
             Mode::Check { .. } => {
                 let fork = git.merge_base(base, head).map_err(CliError::failed)?;
                 let (unbound, notes) = unbound_properties(&git, base, &fork, &changed, loaded, backend)?;
                 let emptied = emptied_scopes(&git, &fork, &changed, &loaded.properties, &report.rows)?;
                 let unbound: BTreeSet<String> = unbound.into_iter().chain(emptied).collect();
                 let deleted = deleted_declarations(&git, base, &fork, &changed, &loaded.properties)?;
-                (deleted, unbound.into_iter().collect(), notes)
+                let together = plan_with_code::find(&git, &fork, &changed, loaded, &report.rows)?;
+                (deleted, unbound.into_iter().collect(), together.0, notes.into_iter().chain(together.1).collect())
             }
-            Mode::Status | Mode::Bootstrap { .. } => (Vec::new(), Vec::new(), Vec::new()),
+            Mode::Status | Mode::Bootstrap { .. } => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
         let uncovered =
             uncovered::for_tree(&loaded.ws.root, changed, &loaded.properties, backend.bindings, &head_config)?;
@@ -594,7 +596,7 @@ fn check_report(
             .chain(base_notes)
             .chain(base_link_notes(&git, base)?)
             .collect();
-        Ok(Report { uncovered: Some(uncovered), deleted, unbound, notes, ..report })
+        Ok(Report { uncovered: Some(uncovered), deleted, unbound, plan_with_code, notes, ..report })
     })?
 }
 
@@ -719,7 +721,7 @@ fn scan_at(git: &Git, rev: &str) -> Result<Option<adapters::Scan>, CliError> {
 
 fn seen(git: &Git, rev: &str, scan: &adapters::Scan, id: PropertyId) -> Result<Seen, CliError> {
     match &scan.bound {
-        Ok(bound) if bound.contains(&id) => return Ok(Seen::Bound),
+        Ok(bound) if bound.contains_key(&id) => return Ok(Seen::Bound),
         Ok(_) if scan.left_out.is_empty() => return Ok(Seen::Absent),
         _ => {}
     }

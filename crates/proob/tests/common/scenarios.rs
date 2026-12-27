@@ -143,6 +143,15 @@ pub struct Checked {
 /// A `pr` branch off main: c3 touches src/lib.rs and adds H; c4 edits H and
 /// relaxes the gate in the head's config. PR #8, reviewed by bob at c3.
 pub fn with_pr() -> Checked {
+    with_pr_config(&CONFIG_TOML.replace("broken_affected = \"block\"", "broken_affected = \"warn\""))
+}
+
+/// `with_pr`, but the config edit is only a comment: no plan changes with the code.
+pub fn with_code_pr() -> Checked {
+    with_pr_config(&format!("{CONFIG_TOML}# edited\n"))
+}
+
+fn with_pr_config(config: &str) -> Checked {
     let mut c = composite();
     c.repo.remove(&property_path(PROP_D));
     c.repo.branch("pr");
@@ -153,9 +162,8 @@ pub fn with_pr() -> Checked {
         &property_path(PROP_H),
         &property_toml(PROP_H, "H is new", &["src/util.rs"], "test").replace("always.", "always, v2."),
     );
-    c.repo
-        .write("proob/config.toml", &CONFIG_TOML.replace("broken_affected = \"block\"", "broken_affected = \"warn\""));
-    let c4 = c.repo.commit("edit H, relax the gate", NOW - DAY);
+    c.repo.write("proob/config.toml", config);
+    let c4 = c.repo.commit("edit H and the config", NOW - DAY);
     let h = property_path(PROP_H);
     c.scenario
         .open_pr(8, ALICE, &c4)

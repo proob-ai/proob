@@ -120,10 +120,16 @@ pub(crate) fn declared_fn(line: &str) -> Option<String> {
 /// comment keeps its `//` so the line pass can tell it from a string's
 /// interior.
 pub fn mask(text: &str) -> String {
+    blanked(text, true)
+}
+
+/// `mask`, or with the strings and characters left as they are.
+pub(crate) fn blanked(text: &str, strings: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
+        let (from, before) = (i, out.len());
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         let prev_ident = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
@@ -144,6 +150,10 @@ pub fn mask(text: &str) -> String {
         } else {
             out.push(c);
             i += 1;
+        }
+        if !strings && !(c == '/' && matches!(next, Some('/' | '*'))) {
+            out.truncate(before);
+            out.extend(&chars[from..i.min(chars.len())]);
         }
     }
     out
@@ -578,6 +588,11 @@ pub fn lone_fn_after(text: &str, token_line: usize) -> Option<usize> {
 
 /// Whether a masked line holds whole attributes, a comment, and nothing else.
 fn only_attributes(line: &str) -> bool {
+    matches!(after_attributes(line), Some("" | "//"))
+}
+
+/// What stands on a masked line behind its attributes; `None` when one goes on below.
+pub(crate) fn after_attributes(line: &str) -> Option<&str> {
     let mut rest = line.trim();
     while let Some(inner) = rest.strip_prefix("#![").or_else(|| rest.strip_prefix("#[")) {
         let mut depth = 1usize;
@@ -589,10 +604,10 @@ fn only_attributes(line: &str) -> bool {
             };
             depth == 0
         });
-        let Some((at, _)) = close else { return false };
+        let (at, _) = close?;
         rest = inner[at + 1..].trim_start();
     }
-    matches!(rest, "" | "//")
+    Some(rest)
 }
 
 /// `from` runs from a `fn` keyword to the end of its line.

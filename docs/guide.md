@@ -121,7 +121,7 @@ Every status uses one of seven words:
 | Holds | approved statement, check, and config; a proof or model verified; check proven able to fail | nothing |
 | Checked | as above, but tested rather than proved, strength not yet measured, or self-signed | for a test, nothing; otherwise wait for the nightly run, or get a second reviewer |
 | Not checked | approved, but no check, no adapter, no recent evidence, a check that tried nothing on this pull request, or GitHub unreachable | bind a check, or wait for the next run; if the check tried nothing, see [A test that tried nothing](#a-test-that-tried-nothing); if GitHub was unreachable, re-run |
-| Re-approve | statement, check, config, or workflow changed since approval, and no check failed on this pull request | review the amendment |
+| Re-approve | statement, check, config, or workflow changed since approval, and no check failed on this pull request | review the amendment; the gate blocks it when the property's code changes in the same pull request |
 | Broken | on this pull request a counterexample, a failed proof, or a check that errored, left no result, passed on other file contents, or is of another kind than the property; an empty scope; or an expired waiver | fix the code or the runner, or amend the statement |
 | Proposed | never approved | review and merge, or reject |
 | Waived until d | approved and failing, with a human waiver and an open issue | track the issue |
@@ -455,7 +455,7 @@ On your default branch, we recommend you:
 
 The gate reads its properties from the change's head, so a change that deletes a property file the base declares has no row for it. `proob check` names each such file under **Deleted properties or config** and blocks (exit 1), with or without GitHub. Changing a property's `id` counts as deleting it, and deleting `proob/config.toml` blocks too.
 
-A change also blocks when a property had a check on the base and has none on the head, whether the `proob:<id>` token, the test file or the adapter went, or when an edited `scope` matched a file before and matches none now. The gate names these under **Removed checks**. To find them it reads the base's files from git and scans them; it runs none of them, and reads nothing but that commit. A check or an `id` that the base branch itself changed since your branch left it is not held against you. Moving or renaming a check, or replacing a test with a proof, passes as long as the token is on the new check. When you move the code a property covers, update its `scope` in the same pull request: a scope that matches nothing any more blocks.
+A change also blocks when a property had a check on the base and has none on the head, whether the `proob:<id>` token, the test file or the adapter went, or when an edited `scope` matched a file before and matches none now. The gate names these under **Removed checks**. To find them it reads the base's files from git and scans them; it runs none of them, and reads nothing but that commit. A check or an `id` that the base branch itself changed since your branch left it is not held against you. Moving or renaming a check, or replacing a test with a proof, passes as long as the token is on the new check. A scope that matches nothing any more blocks; how to move the code a property covers is below.
 
 That scan can miss a check in two cases: the base cannot be scanned at all, say because its `Cargo.toml` does not parse, or a symbolic link in it leads out of the repository, and the scan does not follow it. The gate then searches the base commit for the text `proob:<id>` of each property that has no check on the head. If the text is there:
 
@@ -466,9 +466,29 @@ The text may never have been a check, say when it only stands in a document. The
 
 proob refuses a symbolic link in place of `proob/`, `proob/properties`, `proob/config.toml`, or a property file: git reports a change behind a link under another path, where proob would not see it. A repository that has such a link replaces it with the real files in a pull request. The gate judges that pull request with the built-in defaults if the config was the link, and a note says when it cannot tell whether the change also deletes a property.
 
-No flag overrides either: to retire a property or its check, merge the removal past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change), and let the review of that change be the record.
+A change also blocks when it edits the plan and the code of one approved property together. The plan is what the approval is about: the property file, a setting in `proob/config.toml`, and the check. The code is every file the `scope` matches, before or after the change. This holds whoever wrote the change, and also after somebody approved the new plan in the same pull request, so that code which does not fit the plan cannot come with a plan bent to fit it. The gate names the files under **Plan and code changed together**.
 
-The gate also blocks (exit 1) when a property the change affects is unverified: GitHub could not be read, because there is no remote or token, `origin` is on another server, it was unreachable or rate-limited, or the run spent its `call_budget`. Without those facts no verdict exists, so the gate cannot say the change is safe, and the headline says `cannot pass: N affected properties unverified`. An unverified property the change does not affect only warns. Re-run the job once GitHub answers; if the budget ran out, raise `call_budget` in `proob/config.toml`. Apart from these cases, only a Broken property the change affects blocks.
+A check shares its files with other tests, so proob compares the check itself. The rule is short:
+
+- The check is the labelled test or proof with its attributes, the blocks around it, and each item it names itself: a helper, a generator, a constant or an import, in the same module or at the top of another file the approval covers, such as `tests/common/mod.rs` or `conftest.py`.
+- Comments, layout and visibility (`pub`) do not count. A string does, because it can be a strategy, but a word inside one names nothing, not even in `"{MAX}"` or an f-string. Nor does a variable of the check, such as `result` in `let result = …`.
+- It goes one level. What a helper uses in turn does not count, nor does anything that acts without being named: a glob import, a pytest hook, a statement at the top of a Python file, Go's `init`, or an entry in a Go `import` or `var` group.
+- Settings count when they change how the check runs: pytest's own section, the default profile of `.config/nextest.toml` without its `overrides`, `.cargo/mutants.toml`, and Kani's tables in `Cargo.toml`. A TLA+ specification counts whole, with its `.cfg`.
+- In a Rust file with the code and its unit tests, the check can use items of its own module only, and the rest of the file, less the modules under `#[cfg(test)]` or `#[cfg(kani)]`, is the code. An edit of the check alone is then a change of the plan alone.
+
+Any other edit to a file the approval covers does not block. It reads `Re-approve (check amended)`, which warns, so a reviewer still has to look. An edit to a file the approval does not cover, such as `Cargo.toml` for a Rust test or a helper module of the code, changes neither. For a Verus proof nothing tells the check from its code: it warns, and a note says so. If the check could not be compared, because the base cannot be scanned or a file cannot be read as source, it counts as changed: the gate blocks and says what it could not read.
+
+What to do when the gate blocks:
+
+- Move the plan change to its own pull request, get it approved, merge it, and update the branch with the code.
+- If the new plan fails on the old code, its own pull request reads `Broken`. Then merge four pull requests in this order: a waiver for the property together with its new wording, the new check, the code, and the removal of the waiver.
+- To move or rename code a property covers, first merge a `scope` that lists the old and the new path, then move the code, then drop the old path.
+
+It does not block a property that is new in the pull request or that nobody ever approved, or the first check of an approved property. In `proob/config.toml`, comments and `uncovered_ignore` do not count.
+
+No flag overrides any of these: to retire a property or its check, merge the removal past the gate the way your branch rules allow any other blocked change (an admin merge, or a temporary rule change), and let the review of that change be the record.
+
+The gate also blocks (exit 1) when a property the change affects is unverified: GitHub could not be read, because there is no remote or token, `origin` is on another server, it was unreachable or rate-limited, or the run spent its `call_budget`. Without those facts no verdict exists, so the gate cannot say the change is safe, and the headline says `cannot pass: N affected properties unverified`. An unverified property the change does not affect only warns. Re-run the job once GitHub answers; if the budget ran out, raise `call_budget` in `proob/config.toml`. Apart from the cases above, only a Broken property the change affects blocks.
 
 A check that runs for a pull request and fails blocks it, also when the pull request edits the property, or when the property was already waiting for re-approval. Only two kinds of property may fail and pass: one nobody has ever approved, and one whose approved waiver is in force on the base. A waiver added in the same pull request excuses nothing yet, so merge the waiver first, in a pull request of its own. The same goes for any other edit to a waived property. Merge an approved edit to its wording in a pull request of its own, before a change that re-runs the failing check: approval on the open pull request alone does not put the edited waiver in force.
 

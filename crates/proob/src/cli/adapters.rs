@@ -9,6 +9,7 @@
 use crate::cli::backend::{self, Bindings};
 use crate::cli::error::CliError;
 use crate::cli::workspace::Workspace;
+use proob_adapters::used::{self, Check};
 use proob_adapters::{Adapter, AdapterError, Binding, Uncovered, adapters_for};
 use proob_core::types::PropertyId;
 use proob_effects::facts::GovernedSet;
@@ -16,7 +17,8 @@ use proob_effects::gather::BindingSet;
 use proob_effects::git::Git;
 use proob_facts::config::Config;
 use proob_facts::ulid;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 /// The adapters a config names and this proob has.
 pub fn registry(config: &Config) -> Result<Vec<Box<dyn Adapter>>, CliError> {
@@ -94,30 +96,36 @@ pub fn bindings(ws: &Workspace, config: &Config) -> Result<Option<Bindings>, Cli
     Ok(discover(ws, config)?.map(|d| d.bindings()))
 }
 
+/// The checks of each property in a tree.
+pub type Checks = BTreeMap<PropertyId, Vec<Check>>;
+
 /// What a scan of a commit's tree for checks found.
 pub struct Scan {
     /// The properties with a check, or why the adapters cannot scan the tree.
-    pub bound: Result<BTreeSet<PropertyId>, String>,
+    pub bound: Result<Checks, String>,
     /// The links that lead out of the tree. A check behind one is not seen.
     pub left_out: Vec<String>,
 }
 
-/// Scans the tree of `rev` under `config`; two checks for one property are one
-/// here. The tree is read from git into a temporary directory and only
+/// Every check under `root`; two for one property are both here.
+pub fn checks_in(root: &Path, config: &Config) -> Result<Checks, CliError> {
+    let mut checks = Checks::new();
+    for adapter in registry(config)? {
+        for b in adapter.bindings(root).map_err(adapter_error)? {
+            checks.entry(b.id).or_default().push(used::read(adapter.language(), root, &b));
+        }
+    }
+    Ok(checks)
+}
+
+/// Scans the tree of `rev` under `config`. The tree is read from git into a temporary directory and only
 /// scanned: nothing in it runs, and nothing outside it is read.
 pub fn bound_at(git: &Git, rev: &str, config: &Config) -> Result<Scan, CliError> {
     let dir = tempfile::tempdir().map_err(|e| CliError::failed(format!("cannot create a temporary directory: {e}")))?;
     let left_out = git.export(rev, dir.path()).map_err(CliError::failed)?;
-    let scan = || {
-        let mut ids = BTreeSet::new();
-        for adapter in registry(config)? {
-            ids.extend(adapter.bindings(dir.path()).map_err(adapter_error)?.into_iter().map(|b| b.id));
-        }
-        Ok(ids)
-    };
     // The temporary directory's name says nothing to a reader.
     let place = format!("{}/", dir.path().display());
-    let bound = scan().map_err(|e: CliError| e.to_string().replace(&place, ""));
+    let bound = checks_in(dir.path(), config).map_err(|e| e.to_string().replace(&place, ""));
     Ok(Scan { bound, left_out })
 }
 
