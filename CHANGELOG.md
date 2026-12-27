@@ -100,6 +100,9 @@ version as a comment.
 
 ### Fixed
 
+- `proob run check` now says how to recover when a property's scope matches no
+  tracked file: stage only intended new files, or correct the scope or ignore
+  rule. It warns not to force-add an ignored file solely for proob.
 - `/proob:sense` saves its picture again. It ran in Claude Code's read-only
   Explore agent, which may not create files, so it printed the picture and left
   the saving to you. It now runs in an agent that can write that one file; the
