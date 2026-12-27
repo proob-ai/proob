@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! { "schema_version": 1, "repository": "<abs path>", "work": "<abs path>",
-//!   "base": "<sha>", "headline": "<the first line>",
+//!   "base": "<sha>", "checked_tree": "HEAD" | "HEAD + uncommitted changes", "headline": "<the first line>",
 //!   "verdict": { "word": "Proposed", "why": "no one has approved it: shadow results are local" },
 //!   "counts": { "tried", "fails", "passes", "not_run", "errored" },
 //!   "properties": [ { "id", "title", "statement", "verdict": "Proposed",
@@ -25,6 +25,9 @@
 //!       "line": "<the terminal line>" } ],
 //!   "make_it_real": [ "<step line>", ... ], "adopted_branch": "<branch>" | null }
 //! ```
+//!
+//! `base` is the user's commit. With `checked_tree` "HEAD + uncommitted
+//! changes" (`open --uncommitted`) no result here is one for that commit.
 //!
 //! `properties` lists failures first, then the rest, each part from the most
 //! severe down; the property files' order breaks ties. Severity and rationale
@@ -39,6 +42,7 @@ use crate::cli::adapters::{Discovered, discover};
 use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::hashes;
+use crate::cli::shadow::place::UNCOMMITTED;
 use crate::cli::vocab::plural;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::Language;
@@ -142,6 +146,8 @@ pub struct Next {
     pub other_server: Option<String>,
     pub gh: bool,
     pub adopted: Option<String>,
+    /// The shadow holds the user's uncommitted changes, not a commit of theirs.
+    pub uncommitted: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -318,13 +324,14 @@ pub fn unchecked(c: &Counts) -> usize {
     c.not_run + c.errored
 }
 
-pub fn headline(c: &Counts, adopted: Option<&str>) -> String {
+pub fn headline(c: &Counts, n: &Next) -> String {
     let what = match (c.tried, c.fails + c.passes) {
         (0, _) => "no properties tried yet · /proob:try proposes some".to_string(),
         (_, 0) => format!("nothing was checked · {}", tally(c).join(" · ")),
         _ => tally(c).join(" · "),
     };
-    format!("shadow: {what} · {}", untouched(adopted))
+    let tree = if n.uncommitted { format!("{UNCOMMITTED} · ") } else { String::new() };
+    format!("shadow: {tree}{what} · {}", untouched(n.adopted.as_deref()))
 }
 
 fn result_text(r: &Row) -> String {
@@ -404,6 +411,7 @@ fn word(s: SeverityName) -> &'static str {
 pub fn steps(c: &Counts, n: &Next) -> Vec<String> {
     let plural = |k: usize, one: &str, many: &str| if k == 1 { one.to_string() } else { format!("the {k} {many}") };
     let blockers: Vec<String> = [
+        n.uncommitted.then(|| "commit your changes, run proob shadow open and the checks again".to_string()),
         (c.fails > 0)
             .then(|| format!("fix the code or drop {}", plural(c.fails, "the failing property", "failing properties"))),
         (unchecked(c) > 0).then(|| {
@@ -473,7 +481,7 @@ pub fn text(rows: &[Row], n: &Next) -> String {
     let body: String = rows.iter().map(|r| format!("{}\n", line(r))).collect();
     let steps: String = steps(&c, n).iter().map(|s| format!("  {s}\n")).collect();
     let verdict = if rows.is_empty() { String::new() } else { format!("every property is Proposed ({WHY})\n\n{body}") };
-    format!("{}\n{verdict}\nMake it real:\n{steps}", headline(&c, n.adopted.as_deref()))
+    format!("{}\n{verdict}\nMake it real:\n{steps}", headline(&c, n))
 }
 
 #[derive(Serialize)]
@@ -501,6 +509,7 @@ pub struct ReportJ<'a> {
     repository: String,
     work: String,
     base: &'a str,
+    checked_tree: &'static str,
     headline: String,
     verdict: VerdictJ,
     counts: Counts,
@@ -516,7 +525,8 @@ pub fn json<'a>(rows: &'a [Row], n: &'a Next, repo: &Path, work: &Path, base: &'
         repository: repo.display().to_string(),
         work: work.display().to_string(),
         base,
-        headline: headline(&c, n.adopted.as_deref()),
+        checked_tree: if n.uncommitted { UNCOMMITTED } else { "HEAD" },
+        headline: headline(&c, n),
         verdict: VerdictJ { word: "Proposed", why: WHY },
         counts: c,
         properties: rows
@@ -603,6 +613,7 @@ mod tests {
             other_server: None,
             gh,
             adopted: None,
+            uncommitted: false,
         }
     }
 
@@ -660,11 +671,11 @@ mod tests {
             row(Outcome::NoTest, Strength::NotScored),
         ];
         assert_eq!(
-            headline(&counts(&rows), None),
+            headline(&counts(&rows), &next(None, false)),
             "shadow: 3 properties tried · 1 fails · 1 passes · 1 not run yet · nothing in your repository was changed"
         );
         assert_eq!(
-            headline(&counts(&[]), None),
+            headline(&counts(&[]), &next(None, false)),
             "shadow: no properties tried yet · /proob:try proposes some · nothing in your repository was changed"
         );
     }
@@ -689,7 +700,7 @@ mod tests {
         // A Go-only trial: five Go properties, no adapter, no test.
         let c = Counts { tried: 5, not_run: 5, ..Counts::default() };
         assert_eq!(
-            headline(&c, None),
+            headline(&c, &next(None, false)),
             "shadow: nothing was checked · 5 properties tried · 5 not run yet · nothing in your repository was changed"
         );
         let s = steps(&c, &next(Some("git@github.com:acme/pay.git"), true));
@@ -700,7 +711,7 @@ mod tests {
             ]
         );
         let errored = Counts { tried: 1, errored: 1, ..Counts::default() };
-        assert!(headline(&errored, None).starts_with("shadow: nothing was checked · "));
+        assert!(headline(&errored, &next(None, false)).starts_with("shadow: nothing was checked · "));
         assert_eq!(steps(&errored, &next(None, false)).len(), 1);
     }
 

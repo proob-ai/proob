@@ -270,7 +270,9 @@ fn open_says_uncommitted_changes_are_left_out() {
     assert_untouched(&w, &before, "open with uncommitted changes");
     assert_eq!(
         out.stdout.lines().nth(1),
-        Some("shadow: uncommitted changes in your repository are not included; commit them to try them")
+        Some(
+            "shadow: uncommitted changes in your repository are not included; to try them, commit them or run proob shadow open --uncommitted"
+        )
     );
     assert!(
         !w.work().join("interval/merge.py").is_file()
@@ -317,6 +319,200 @@ fn open_carries_the_overlay_to_a_new_commit_and_keeps_the_old_shadow_on_a_confli
     let base = std::fs::read_to_string(work.parent().expect("d").join("base")).expect("base");
     assert_eq!(base.trim(), second, "the old shadow is untouched");
     assert!(work.join(format!("proob/properties/{FAILING}.toml")).is_file());
+}
+
+// ---------------------------------------------------------------------------
+// open --uncommitted
+// ---------------------------------------------------------------------------
+
+/// Every kind of edit `git status` shows, and one file it does not.
+fn edit_everything(w: &World) {
+    w.repo.write(".gitignore", "secret.env\n");
+    w.repo.write("old.txt", "old\n");
+    w.repo.write("staged.txt", "one\n");
+    w.repo.write("same.txt", "same\n");
+    w.repo.commit("files to edit", NOW - DAY);
+    w.repo.write("interval/merge.py", &(w.repo.read("interval/merge.py") + "# wip\n"));
+    std::fs::remove_file(w.repo.root().join("old.txt")).expect("rm");
+    w.repo.write("staged.txt", "two\n");
+    w.repo.write("added.txt", "added\n");
+    w.repo.git(&["add", "staged.txt", "added.txt"]);
+    w.repo.write("staged.txt", "three\n");
+    // Rewritten with the same bytes: the index is stale and a refresh would write it.
+    w.repo.write("same.txt", "same\n");
+    w.repo.write("interval/new file é.py", "NEW = 1\n");
+    std::fs::write(w.repo.root().join("blob.bin"), [0u8, 159, 146, 150]).expect("binary");
+    w.repo.write("secret.env", "TOKEN=1\n");
+    // A blob the user's object store already has: staging it there would touch its times.
+    w.repo.write("copy.txt", "same\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("blob.bin", w.repo.root().join("link")).expect("symlink");
+}
+
+fn work_git(work: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(work).output().expect("git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn open_uncommitted_holds_what_the_user_is_editing_and_touches_nothing() {
+    let w = World::new();
+    edit_everything(&w);
+    let before = w.footprint();
+    w.ok(&["shadow", "open"]);
+    let work = w.work();
+    let read = |name: &str| std::fs::read_to_string(work.join(name)).unwrap_or_default();
+    assert!(!read("interval/merge.py").contains("# wip"), "a plain open holds the last commit");
+    assert!(!work.join("interval/new file é.py").exists());
+
+    let out = w.ok(&["shadow", "open", "--uncommitted"]);
+    assert_untouched(&w, &before, "open --uncommitted");
+    let head = w.repo.rev("HEAD");
+    assert!(
+        out.stdout.contains(&format!("(your last commit {} + uncommitted changes, ", &head[..7])),
+        "{}",
+        out.stdout
+    );
+    let files = if cfg!(unix) { 8 } else { 7 };
+    assert!(
+        out.stdout.contains(&format!("it holds HEAD + uncommitted changes ({files} files, untracked ones included)")),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(read("interval/merge.py"), w.repo.read("interval/merge.py"));
+    assert_eq!(read("interval/new file é.py"), "NEW = 1\n");
+    assert_eq!(
+        (read("staged.txt"), read("added.txt"), read("copy.txt")),
+        ("three\n".into(), "added\n".into(), "same\n".into())
+    );
+    assert_eq!(std::fs::read(work.join("blob.bin")).expect("binary"), [0u8, 159, 146, 150]);
+    #[cfg(unix)]
+    assert_eq!(std::fs::read_link(work.join("link")).expect("link"), Path::new("blob.bin"));
+    assert!(!work.join("old.txt").exists(), "a deleted file is deleted");
+    assert!(!work.join("secret.env").exists(), "an ignored file stays out");
+
+    // The user's edits are the shadow's base, not proob's additions.
+    let patch = std::fs::read_to_string(work.parent().expect("d").join("overlay.patch")).expect("overlay");
+    assert!(patch.contains("proob/config.toml") && !patch.contains("# wip"), "{patch}");
+    let snapshot = work_git(&work, &["rev-parse", "HEAD"]);
+    assert_eq!(work_git(&work, &["rev-parse", "HEAD^"]), head);
+
+    // The same files are the same tree; another edit is another; a plain open goes back to the commit.
+    assert!(w.ok(&["shadow", "open", "--uncommitted"]).stdout.contains("up to date"));
+    assert_eq!(work_git(&work, &["rev-parse", "HEAD"]), snapshot);
+    w.repo.write("added.txt", "edited again\n");
+    w.ok(&["shadow", "open", "--uncommitted"]);
+    assert_eq!(read("added.txt"), "edited again\n");
+    assert_ne!(work_git(&work, &["rev-parse", "HEAD"]), snapshot);
+    w.ok(&["shadow", "open"]);
+    assert!(!work.join("added.txt").exists());
+    assert_eq!(work_git(&work, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn open_uncommitted_with_nothing_uncommitted_is_the_last_commit() {
+    let w = World::new();
+    let out = w.ok(&["shadow", "open", "--uncommitted"]);
+    assert_eq!(out.stdout.lines().nth(1), Some("shadow: no uncommitted changes to include; it holds your last commit"));
+    assert_eq!(work_git(&w.work(), &["rev-parse", "HEAD"]), w.repo.rev("HEAD"));
+}
+
+#[test]
+fn open_uncommitted_leaves_out_a_nested_repository() {
+    let w = World::new();
+    w.repo.write("vendor/lib/a.txt", "a\n");
+    w.repo.git(&["init", "-q", "vendor/lib"]);
+    w.repo.write("beside.txt", "b\n");
+    let before = w.footprint();
+    w.ok(&["shadow", "open", "--uncommitted"]);
+    assert_untouched(&w, &before, "open --uncommitted with a nested repository");
+    assert!(w.work().join("beside.txt").is_file() && !w.work().join("vendor").exists());
+}
+
+#[test]
+fn open_uncommitted_keeps_the_shadows_own_changes_and_the_old_shadow_on_a_conflict() {
+    let w = World::new();
+    w.ok(&["shadow", "open"]);
+    let work = w.declare_in_shadow();
+    w.repo.write("interval/merge.py", &(w.repo.read("interval/merge.py") + "# wip\n"));
+    let out = w.ok(&["shadow", "open", "--uncommitted"]);
+    assert!(out.stdout.contains("2 properties carried over"), "{}", out.stdout);
+    let read = |name: &str| std::fs::read_to_string(work.join(name)).expect("read");
+    assert!(read("tests/test_props.py").contains(&format!("# proob:{FAILING}")), "the shadow's test is kept");
+    assert!(read("interval/merge.py").contains("# wip"), "and the user's edit is there");
+
+    let text = w
+        .repo
+        .read("tests/test_props.py")
+        .replace("@given(st.lists(st.integers(min_value=0, max_value=10)))", "@given(st.lists(st.integers(0, 3)))");
+    w.repo.write("tests/test_props.py", &text);
+    let (before, held) = (w.footprint(), work_git(&work, &["rev-parse", "HEAD"]));
+    let out = run(w.proob().args(["shadow", "open", "--uncommitted"]));
+    assert_untouched(&w, &before, "a conflicting open --uncommitted");
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.starts_with("shadow: your uncommitted changes or latest commit change tests/test_props.py, which the shadow also changed; the shadow is kept as it was;"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(work_git(&work, &["rev-parse", "HEAD"]), held, "the old shadow is untouched");
+    assert!(read("tests/test_props.py").contains(&format!("# proob:{FAILING}")));
+}
+
+#[test]
+fn a_result_on_uncommitted_changes_never_counts_for_a_commit() {
+    let w = World::new();
+    w.ok(&["shadow", "open"]);
+    let work = w.declare_in_shadow();
+    let check = || run(with_python(w.proob()).args(["--shadow", "run", "check", FAILING, "--seed", "3"]));
+    let report = || run(w.proob().args(["shadow", "report"])).stdout;
+    let ran = check();
+    assert!(!ran.stderr.contains("uncommitted"), "{}", ran.stderr);
+    assert!(report().starts_with("shadow: 2 properties tried · 1 fails"), "{}", report());
+
+    // The commit's result does not count for the uncommitted tree.
+    w.repo.write("notes.txt", "wip\n");
+    w.ok(&["shadow", "open", "--uncommitted"]);
+    let text = report();
+    assert!(
+        text.starts_with("shadow: HEAD + uncommitted changes · nothing was checked · 2 properties tried"),
+        "{text}"
+    );
+
+    // A run there says so, and its record names a commit the user's repository does not have.
+    let ran = check();
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stderr.contains("shadow: this runs on HEAD + uncommitted changes"), "{}", ran.stderr);
+    let results = std::fs::read_to_string(work.join("proob/.cache/results/results.jsonl")).expect("results");
+    let record: Value = serde_json::from_str(results.lines().last().expect("a record")).expect("json");
+    assert_eq!(results.lines().count(), 1);
+    assert_eq!(record["head_sha"], work_git(&work, &["rev-parse", "HEAD"]));
+    assert_ne!(record["head_sha"], w.repo.rev("HEAD"));
+    let text = report();
+    assert!(text.starts_with("shadow: HEAD + uncommitted changes · 2 properties tried · 1 fails"), "{text}");
+    assert!(text.contains("  0. commit your changes, run proob shadow open and the checks again, and "), "{text}");
+    let json = run(w.proob().args(["shadow", "report", "--json"])).stdout;
+    let j: Value = serde_json::from_str(&json).expect("json");
+    assert_eq!((&j["checked_tree"], &j["base"]), (&"HEAD + uncommitted changes".into(), &w.repo.rev("HEAD").into()));
+    let status = w.ok(&["--shadow", "status"]).stdout;
+    assert!(status.starts_with("This shadow holds HEAD + uncommitted changes (your last commit is "), "{status}");
+    let status = w.ok(&["--shadow", "status", "--json"]).stdout;
+    assert!(status.contains(" · HEAD + uncommitted changes (your last commit is "), "{status}");
+
+    let before = w.footprint();
+    let adopt = run(w.proob().args(["shadow", "adopt"]));
+    assert_untouched(&w, &before, "a refused adopt");
+    assert_eq!(adopt.code, 2);
+    assert!(adopt.stderr.starts_with("shadow: the shadow holds your uncommitted changes"), "{}", adopt.stderr);
+
+    // Committed, the same files are checked again; the overlay is carried over and adopt works.
+    w.repo.commit("notes", NOW);
+    assert!(w.ok(&["shadow", "open"]).stdout.contains("2 properties carried over"));
+    let text = report();
+    assert!(text.starts_with("shadow: nothing was checked · 2 properties tried"), "{text}");
+    check();
+    w.ok(&["shadow", "adopt"]);
 }
 
 // ---------------------------------------------------------------------------

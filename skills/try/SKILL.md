@@ -70,6 +70,11 @@ proob="${CLAUDE_PLUGIN_ROOT}/scripts/proob"; [ -x "$proob" ] || proob="${PROOB_B
 work=$("$proob" shadow path)
 ```
 
+The shadow holds the user's last commit. When they ask about code they have not committed yet,
+add `--uncommitted`: it then also holds their uncommitted changes and untracked files, but not
+files git ignores. Run it again, with the flag, after they edit. Its results are for `HEAD +
+uncommitted changes`, never for a commit, and adopting has to wait until they commit.
+
 Show the lines `shadow open` printed, verbatim. If it exits 2, show its one `shadow:` line and
 stop: the line names the fix, or says proob cannot check this repository (the read above found
 no Rust, Python or Go project at any depth, so none was named). Add nothing to it. From here on, every command runs with `$work` as its working

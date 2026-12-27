@@ -56,14 +56,42 @@ impl Place {
         }
     }
 
-    /// The commit `work/` was cloned at.
-    pub fn base(&self) -> Result<String, CliError> {
-        read(&self.base_file()).map(|t| t.trim().to_string())
+    /// What `work/` was made from.
+    pub fn base(&self) -> Result<Base, CliError> {
+        read(&self.base_file()).map(|t| Base::parse(&t))
     }
 
     /// The branch adopt made, when it has.
     pub fn adopted(&self) -> Option<String> {
         std::fs::read_to_string(self.adopted_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
+}
+
+/// What the report, `status` and each run call a tree that is no commit of the user's.
+pub const UNCOMMITTED: &str = "HEAD + uncommitted changes";
+
+/// What a shadow's `work/` was made from, kept in its `base` file, one per line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    /// The user's commit.
+    pub head: String,
+    /// The shadow's own commit of the user's uncommitted changes on `head`, when they were included.
+    pub snapshot: Option<String>,
+}
+
+impl Base {
+    fn parse(text: &str) -> Base {
+        let mut lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+        Base { head: lines.next().unwrap_or_default(), snapshot: lines.next() }
+    }
+
+    pub fn text(&self) -> String {
+        std::iter::once(&self.head).chain(&self.snapshot).map(|l| format!("{l}\n")).collect()
+    }
+
+    /// The commit checked out in `work/`, which the overlay is a patch on.
+    pub fn commit(&self) -> &str {
+        self.snapshot.as_deref().unwrap_or(&self.head)
     }
 }
 

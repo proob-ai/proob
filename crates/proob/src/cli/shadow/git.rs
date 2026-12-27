@@ -7,6 +7,7 @@
 use crate::cli::error::CliError;
 use proob_effects::error::GitError;
 use proob_effects::git::Git;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +31,14 @@ impl Step {
 
 /// Runs one step; its stdout, or git's own words on failure.
 pub fn run(step: &Step) -> Result<Vec<u8>, GitError> {
+    run_with(step, None)
+}
+
+/// Runs one step with `input` as its stdin.
+pub fn run_with(step: &Step, input: Option<File>) -> Result<Vec<u8>, GitError> {
     let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
     let env: Vec<(&str, &str)> = step.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    Git::open(&step.dir).exec(&args, &env)
+    Git::open(&step.dir).exec(&args, &env, input)
 }
 
 /// Runs one step and trims its stdout to a line.

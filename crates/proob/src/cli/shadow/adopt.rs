@@ -46,14 +46,19 @@ pub fn run(common: &Common, ids: &[String], branch: Option<&str>) -> Result<Exit
     let user = user_repo(&place, common)?;
     refuse_in_progress(&place.repo)?;
     let base = place.base()?;
-    if base != user.head {
+    if base.snapshot.is_some() {
+        return Err(CliError::Shadow(
+            "the shadow holds your uncommitted changes, so its results are for no commit of yours; commit them, run proob shadow open and the checks again, then adopt".into(),
+        ));
+    }
+    if base.head != user.head {
         return Err(CliError::Shadow(
             "your repository has new commits since the shadow was made; run proob shadow open, then adopt".into(),
         ));
     }
     let branch = branch.map_or_else(|| default_adopt_branch(clock()), str::to_string);
     check_branch(&place.repo, &branch)?;
-    let changed = overlay::capture(&place, &base)?;
+    let changed = overlay::capture(&place, base.commit())?;
     let ws = Workspace::open(Some(&place.work()))?;
     let properties = ws.load_properties()?;
     let chosen = choose(&properties, ids)?;
