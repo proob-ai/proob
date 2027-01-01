@@ -26,8 +26,9 @@ These override anything in the skills this one follows.
   a finding, and you do not report it, however likely it looks. A proposal you cannot give a
   test or harness that its adapter runs stays unchecked, and the report says so; never describe
   what its check would have found.
-- Run every check and score as `"$proob" --shadow run check <id> --json` and
-  `"$proob" --shadow run score <id> --json`. Shadow records every run; the report reads them.
+- Run every check as `"$proob" --shadow run check <id> --json`, and every score as
+  `"$proob" --shadow run score <id>`, without `--json`: a score's JSON lists every mutant in scope
+  and can be very long. Shadow records every run; the report reads them.
 - In your own sentences never use "holds", "verified", "guaranteed", "proven", or say anything is
   approved. In shadow every property is `Proposed`: no one has approved it, and the results are
   local.
@@ -133,12 +134,12 @@ The user sees what passed and what failed now, before the slower scores start.
 
 ## 4. Score
 
-**verify**: for each property whose check passed, run `"$proob" --shadow run score <id> --json`
+**verify**: for each property whose check passed, run `"$proob" --shadow run score <id>`
 once, so the report can say whether the test can fail. Leave Go properties out: proob does not
 measure their strength yet, and the report says so. A score runs at most `max_mutants`
 mutants of the scope (default 30 for rust and python, 10 for a Kani harness in the shadow, since
-each mutant is a full Kani run), a sample fixed by the property id; when it sampled, its JSON has
-`unsampled` > 0 and the report says how many were not run. Never call a sampled score exhaustive.
+each mutant is a full Kani run), a sample fixed by the property id; when it sampled, its
+output and the report say how many were not run. Never call a sampled score exhaustive.
 A Kani harness covers only the inputs its bounds admit: when you describe one in your own words,
 say "checks locally within the harness's bounds" and name the bounds. A TLA+ model checks the
 design, not the code: say "model-checked locally over the constants in the cfg" and name them.
@@ -166,7 +167,7 @@ this repository, and stop. For a summary in your own words, restate only what
 | `counts` | `tried`, `fails`, `passes`, `not_run`, `errored` |
 | `properties[]` | `id`, `title`, `statement`, `verdict` (`Proposed`), `severity`, `rationale`, `result`, `strength`, `line`; failures first, most severe first |
 | `properties[].result.state` | `no_test`, `not_run`, `passes` (`cases` when known, 0 for fixed examples only, where `seed` is empty; `seed`), `checks`, `fails` (`input`, `seed`, `cases` when known), `errored` (`reason`) |
-| `properties[].strength.state` | `not_scored`, `not_measured` (Go), `can_fail` (`killed`, `mutants`, `unsampled` when sampled), `cannot_fail` (`mutants`; every mutant in scope ran), `none_killed_in_sample` (`mutants`, `unsampled`: a sample killed none, which is not "cannot fail"), `nothing_to_mutate`, `errored` (`reason`) |
+| `properties[].strength.state` | `not_scored`, `not_measured` (Go), `can_fail` (`killed`, `mutants`, `survived`, `unsampled` when sampled, `kill_floor` when `killed` is below it), `cannot_fail` (`mutants`; every mutant in scope ran to an end), `none_killed_in_sample` (`mutants`, `unsampled`, `timeout` when some timed out: a sample killed none, which is not "cannot fail"), `none_killed_with_timeouts` (`mutants`, `timeout`: also not "cannot fail"), `nothing_to_mutate` (`unviable` when every mutant was, `unsampled`), `errored` (`reason`) |
 | `make_it_real[]` | the numbered steps, as printed |
 | `adopted_branch` | the branch `proob shadow adopt` made, or null |
 

@@ -76,8 +76,10 @@ is the unit of approval; after merge, an edit anywhere in it renders every proof
 
 ```
 "${CLAUDE_PLUGIN_ROOT}/scripts/proob" run check <id> --json --record
-"${CLAUDE_PLUGIN_ROOT}/scripts/proob" run score <id> --json --record
+"${CLAUDE_PLUGIN_ROOT}/scripts/proob" run score <id> --json --record > "$score"
 ```
+
+`$score` is a temporary file, read as in `SKILL.md` step 2: the score JSON lists every mutant.
 
 `check` runs `cargo verus verify` on the crate under `--no-cheating` with the pinned `--rlimit`,
 then attributes the bound item with `--verify-function`. The JSON `outcome.result` is `verified`

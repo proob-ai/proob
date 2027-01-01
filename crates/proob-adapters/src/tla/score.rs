@@ -27,14 +27,16 @@
 //! a verdict that load cannot change stands (`settled`); every other mutant,
 //! such as one out of time or memory, runs again alone with the whole budget,
 //! so the score is the one a sequential run gives.
-use crate::mutation::sample;
+use crate::mutation::{placed, sample};
 use crate::tla::check::{Lab, judge, out_of_memory, versions_of};
 use crate::tla::discover::cfg_of;
 use crate::tla::mutate::{Mutant, OPERATOR_SET, mutants};
 use crate::tla::tools::{Resolution, Tools, resolve};
 use crate::tla::{TlaAdapter, cfg, parse_check_ref};
 use crate::verus::score::{BASELINE_TIMEOUT, TIMEOUT_MULTIPLIER};
-use crate::{AdapterError, Binding, CheckOutcome, Score, ScoreOutcome, Seed, ToolVersions};
+use crate::{
+    AdapterError, Binding, CheckOutcome, MutantReport, MutantStatus, Score, ScoreOutcome, Seed, ToolVersions, repo_path,
+};
 use proob_facts::parsers::tlc::{Class, classify};
 use proob_spawn::{Output, SpawnError};
 use std::path::Path;
@@ -59,6 +61,17 @@ pub enum Fate {
     Survived,
     Timeout,
     Unviable,
+}
+
+impl From<Fate> for MutantStatus {
+    fn from(f: Fate) -> MutantStatus {
+        match f {
+            Fate::Killed => MutantStatus::Killed,
+            Fate::Survived => MutantStatus::Survived,
+            Fate::Timeout => MutantStatus::Timeout,
+            Fate::Unviable => MutantStatus::Unviable,
+        }
+    }
 }
 
 /// Pure: the fate of a finished run's class and exit code, checking `name`.
@@ -125,16 +138,20 @@ fn pool<W: Send, T: Send>(workers: Vec<W>, n: usize, f: impl Fn(&W, usize) -> T 
     done.into_iter().map(|(_, t)| t).collect()
 }
 
-/// Pure: the counts of a sample.
-pub fn scored(fates: &[Fate], unsampled: u32) -> ScoreOutcome {
-    let count = |f: Fate| fates.iter().filter(|x| **x == f).count() as u32;
-    ScoreOutcome::Scored {
-        killed: count(Fate::Killed),
-        survived: count(Fate::Survived),
-        timeout: count(Fate::Timeout),
-        unviable: count(Fate::Unviable),
-        unsampled,
-    }
+/// Pure: every spec mutant of the module at `file` (from the repository's
+/// root), with the fates of the `chosen` ones.
+pub fn scored(all: &[Mutant], file: &str, chosen: &[usize], fates: &[Fate]) -> ScoreOutcome {
+    let report = |(m, fate): (&Mutant, Option<Fate>)| MutantReport {
+        name: m.name.clone(),
+        file: file.to_string(),
+        symbol: Some(m.definition.clone()),
+        line: Some(m.line),
+        column: Some(m.column),
+        edit: Some(m.edit.clone()),
+        status: fate.map_or(MutantStatus::Unsampled, MutantStatus::from),
+        detail: None,
+    };
+    ScoreOutcome::Scored { mutants: all.iter().zip(placed(all.len(), chosen, fates)).map(report).collect() }
 }
 
 /// The names `mutate` starts from (`NEXT`, `SPECIFICATION`) and those it
@@ -199,8 +216,8 @@ pub fn run(adapter: &TlaAdapter, repo: &Path, binding: &Binding) -> Result<Score
             Err(e) => return Ok(errored(format!("mutant {} did not run: {e}", m.name), versions(baseline_versions))),
         }
     }
-    let unsampled = u32::try_from(all.len() - chosen.len()).unwrap_or(u32::MAX);
-    Ok(Score { outcome: scored(&fates, unsampled), tool_versions: versions(baseline_versions), jobs: Some(jobs) })
+    let outcome = scored(&all, &repo_path(adapter.root(), r.module.as_str()), &chosen, &fates);
+    Ok(Score { outcome, tool_versions: versions(baseline_versions), jobs: Some(jobs) })
 }
 
 /// The unmutated spec must hold; how long it took, the most memory it was seen
@@ -266,6 +283,26 @@ mod tests {
         let oom = SpawnError::OutOfMemory { program: "java".into(), limit_bytes: 1, peak_bytes: 2 };
         assert_eq!(fate(Err(&oom), "Inv"), Ok(Fate::Timeout));
         assert!(fate(Err(&SpawnError::Start { program: "java".into(), message: "gone".into() }), "Inv").is_err());
+    }
+
+    #[test]
+    fn a_capped_score_names_every_mutant_and_the_action_it_is_in() {
+        let text = "---- MODULE M ----\nA == x < 1\nB == x < 2\nC == x < 3\nNext == A \\/ B \\/ C\n====\n";
+        let all = mutants(text, "M.tla", &["Next".to_string()], &[]);
+        let file = repo_path(Path::new("services/api"), "M.tla");
+        let outcome = scored(&all, &file, &[0, 2], &[Fate::Killed, Fate::Survived]);
+        let ScoreOutcome::Scored { mutants } = &outcome else { panic!("{outcome:?}") };
+        let seen: Vec<_> = mutants.iter().map(|m| (m.symbol.as_deref().unwrap_or(""), m.line, m.status)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("A", Some(2), MutantStatus::Killed),
+                ("B", Some(3), MutantStatus::Unsampled),
+                ("C", Some(4), MutantStatus::Survived),
+            ]
+        );
+        assert!(mutants.iter().all(|m| m.file == "services/api/M.tla"), "{mutants:?}");
+        assert_eq!(outcome.tally(), Some(crate::Tally { killed: 1, survived: 1, unsampled: 1, ..Default::default() }));
     }
 
     #[test]

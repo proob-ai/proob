@@ -834,6 +834,42 @@ fn the_report_shows_each_result_the_replay_and_how_to_make_it_real() {
     assert_eq!(std::fs::read_to_string(dir.join("report.json")).expect("json"), String::from_utf8_lossy(&json.stdout));
 }
 
+/// A shadow records every score, so the hint needs no flag there; and a check
+/// and the report read the same score, or the same lack of one.
+#[test]
+fn a_shadow_check_and_the_report_agree_on_the_score() {
+    let w = World::new();
+    w.ok(&["shadow", "open"]);
+    let work = w.declare_in_shadow();
+    let check = || {
+        let out = run(with_python(w.proob()).args(["--shadow", "run", "check", PASSING, "--seed", "3"]));
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+        out.stdout.lines().find_map(|l| l.strip_prefix("strength  ")).map(str::to_string)
+    };
+    let report = || run(w.proob().args(["shadow", "report"])).stdout;
+    let unscored = format!("--shadow run score {PASSING}");
+    assert!(check().is_some_and(|h| h.starts_with("not scored yet: proob --repo ") && h.ends_with(&unscored)));
+    assert!(report().contains(&format!("· not scored yet: proob {unscored}\n")), "{}", report());
+
+    let results = work.join("proob/.cache/results/results.jsonl");
+    let recorded = std::fs::read_to_string(&results).expect("a shadow records every run");
+    let mut score: Value = serde_json::from_str(recorded.lines().last().expect("a line")).expect("json");
+    score["kind"] = "score".into();
+    score["outcome"] =
+        serde_json::json!({ "result": "scored", "killed": 0, "survived": 1, "timeout": 4, "unviable": 0 });
+    score.as_object_mut().expect("an object").remove("replay");
+    std::fs::write(&results, format!("{recorded}{score}\n")).expect("write");
+    assert_eq!(check(), None);
+    let text = "· not shown able to fail: killed 0 of 5 viable mutants, 4 timed out, which is no verdict\n";
+    assert!(report().contains(text), "{}", report());
+
+    let scope = work.join("interval/merge.py");
+    let code = std::fs::read_to_string(&scope).expect("the scoped code");
+    std::fs::write(&scope, format!("{code}\n# edited\n")).expect("write");
+    assert!(report().contains("· not scored yet: "), "the score was of older code: {}", report());
+    assert!(check().is_some_and(|h| h.starts_with("not scored yet: ")));
+}
+
 // ---------------------------------------------------------------------------
 // adopt
 // ---------------------------------------------------------------------------

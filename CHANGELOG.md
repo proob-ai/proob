@@ -25,6 +25,18 @@ version as a comment.
   `proob shadow adopt` refuses until you commit. Without the flag the private
   copy still holds your last commit only.
 
+- `proob run score` names the mutants a check let through: file, line, function
+  or TLA+ action, and edit, at most 20, with a count for each function, and the
+  functions whose mutants it did not run. `--json` adds `mutants`, a list of
+  every mutant in scope and its result. Paths start at the repository's root,
+  whatever the adapter's `root`. What `--record` writes, and evidence, are
+  unchanged.
+- `proob run score` says in words whether the check can fail, and warns when it
+  killed nothing, killed fewer than `kill_floor`, or had no mutant that built.
+- `proob run check` prints the command that scores a passing check with no
+  current score, or says that its last score could not run. `run check --all`
+  says how many there are.
+
 ### Changed
 
 - Scoring a TLA+ property runs its spec mutants side by side, each still in a
@@ -98,6 +110,13 @@ version as a comment.
   languages at all. A rule file that is not UTF-8 is now one problem in the
   list; before, it ended the command.
 
+- A Rust score whose per-mutant results do not match cargo-mutants' own counts,
+  or name a result proob does not know, is an error that gives those counts.
+- In the shadow's `report.json`, `strength` has the new state
+  `none_killed_with_timeouts` (`mutants`, `timeout`) and new fields:
+  `survived` and `kill_floor` on `can_fail`, `timeout` on
+  `none_killed_in_sample`, `unviable` and `unsampled` on `nothing_to_mutate`.
+
 ### Fixed
 
 - Rust and Python generator aborts (`proptest`'s `Test aborted: ...` such as
@@ -112,6 +131,9 @@ version as a comment.
   the last state of the end, so the step that broke the rule was often missing.
   It also no longer says that TLC's raw output has the full trace: proob does
   not keep that output.
+- `proob shadow report` no longer says "test cannot fail" when mutants timed
+  out: a timeout is no verdict, so it says "not shown able to fail". It also no
+  longer counts a score of code that changed since.
 - `proob run check` now says how to recover when a property's scope matches no
   tracked file: stage only intended new files, or correct the scope or ignore
   rule. It warns not to force-add an ignored file solely for proob.

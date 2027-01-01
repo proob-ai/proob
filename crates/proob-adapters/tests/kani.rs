@@ -13,7 +13,7 @@ use proob_adapters::kani::{KaniAdapter, parse_check_ref};
 use proob_adapters::rust::Features;
 use proob_adapters::{
     Adapter, Binding, Budget, Cases, Check, CheckOutcome, Location, ProofMeasure, RegistryError, Score, ScoreOutcome,
-    Seed,
+    Seed, Tally,
 };
 use proob_core::types::Kind;
 use proob_facts::parsers::cargo_mutants::{Listed, parse_listing};
@@ -830,6 +830,8 @@ fn harness_files_and_harness_functions_are_harness_code() {
         name: format!("{file}:{line}"),
         file: file.to_string(),
         line,
+        column: 1,
+        edit: String::new(),
         function: function.map(str::to_string),
         diff: String::new(),
     };
@@ -956,8 +958,8 @@ fn score(text: &str) -> Score {
 }
 
 fn counts(s: &Score) -> (u32, u32, u32, u32, u32) {
-    match s.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => {
+    match s.outcome.tally() {
+        Some(Tally { killed, survived, timeout, unviable, unsampled }) => {
             (killed, survived, timeout, unviable, unsampled)
         }
         ref other => panic!("{other:?}"),
@@ -972,6 +974,8 @@ fn a_meaningful_harness_kills_mutants_and_records_its_tools() {
     let s = score(PASSING);
     let (killed, ..) = counts(&s);
     assert!(killed >= 1, "{:?}", s.outcome);
+    let ScoreOutcome::Scored { mutants } = &s.outcome else { unreachable!("it has counts") };
+    assert!(mutants.iter().all(|m| m.file == "src/lib.rs" && m.line.is_some() && m.edit.is_some()), "{mutants:?}");
     let version = |k: &str| s.tool_versions.iter().find(|(name, _)| name == k).map(|(_, v)| v.as_str());
     assert_eq!(version("mutants-under-kani"), Some(OPERATOR_SET));
     assert_eq!(version("kani"), Some("0.68.0"));

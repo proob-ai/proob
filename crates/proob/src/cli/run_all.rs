@@ -10,6 +10,8 @@ use crate::cli::Exit;
 use crate::cli::adapters::{Discovered, discover};
 use crate::cli::error::CliError;
 use crate::cli::run::{self, Options, Outcome, What};
+use crate::cli::shadow::is_shadow;
+use crate::cli::strength::Strength;
 use crate::cli::validate::file_problems;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_core::types::Kind;
@@ -79,6 +81,9 @@ struct Rule {
     /// What `run check <id> --json` prints; absent when nothing ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     record: Option<RunResultRecord>,
+    /// What its latest score says, for the closing hint (`Outcome::strength`).
+    #[serde(skip)]
+    strength: Option<Strength>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +125,7 @@ pub fn run(
         println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
     } else {
         println!("{}", headline(&rules));
+        print!("{}", hints(&rules, |id| run::score_command(opts.proob, id, is_shadow(&ws.root))));
     }
     Ok(exit)
 }
@@ -142,6 +148,7 @@ fn check(ws: &Workspace, config: &Config, d: Option<&Discovered>, p: &LoadedProp
         result,
         detail,
         record,
+        strength: None,
     };
     let problems = file_problems(&p.file, ws.now, config.waiver_max_days);
     if !problems.is_empty() {
@@ -153,7 +160,10 @@ fn check(ws: &Workspace, config: &Config, d: Option<&Discovered>, p: &LoadedProp
     }
     match run::perform(ws, config, d, p, What::Check, opts) {
         // A pass needs no replay command.
-        Ok(out) => rule(verdict(&out), out.passed.clone().unwrap_or_else(|| run::detail(&out)), Some(out.record)),
+        Ok(out) => {
+            let detail = out.passed.clone().unwrap_or_else(|| run::detail(&out));
+            Rule { strength: out.strength.clone(), ..rule(verdict(&out), detail, Some(out.record)) }
+        }
         Err(e) => rule(Verdict::Errored, e.to_string(), None),
     }
 }
@@ -187,6 +197,28 @@ fn entry(r: &Rule) -> String {
     let title = if r.title.trim().is_empty() { "(no title)" } else { &r.title };
     let detail: String = r.detail.lines().map(|l| format!("           {l}\n")).collect();
     format!("{:<10} {title} ({})\n{detail}", r.result.words().0, r.id)
+}
+
+/// A line for the passing checks nobody has scored, and one for those whose score could not run.
+fn hints(rules: &[Rule], command: impl Fn(&str) -> String) -> String {
+    let line = |wanted: fn(&Strength) -> bool, one: &str, many: &str| {
+        let ids: Vec<&str> =
+            rules.iter().filter(|r| r.strength.as_ref().is_some_and(wanted)).map(|r| r.id.as_str()).collect();
+        match ids[..] {
+            [] => String::new(),
+            [id] => format!("hint: 1 passing check {one}: {}\n", command(id)),
+            _ => format!("hint: {} passing checks {many}: {}\n", ids.len(), command("<id>")),
+        }
+    };
+    line(
+        |s| *s == Strength::NotScored,
+        "is not scored yet; to see whether it can fail",
+        "are not scored yet; to see whether one can fail",
+    ) + &line(
+        |s| matches!(s, Strength::Errored { .. }),
+        "has a score that could not run; retry",
+        "have a score that could not run; retry",
+    )
 }
 
 fn headline(rules: &[Rule]) -> String {

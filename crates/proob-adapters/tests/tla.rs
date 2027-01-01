@@ -10,8 +10,8 @@ use proob_adapters::tla::check::{outcome, plan, stopped};
 use proob_adapters::tla::tools::{JAR_ENV, Resolution, Tools, resolve};
 use proob_adapters::tla::trace::{self, Divergence, Fit, Traced};
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, RegistryError, ScoreOutcome, Seed, TokenProblem,
-    WITNESS_CAP, WitnessPolicy,
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, RegistryError, ScoreOutcome, Seed, Tally,
+    TokenProblem, WITNESS_CAP, WitnessPolicy,
 };
 use proob_core::types::Kind;
 use proob_facts::parsers::tlc::classify;
@@ -468,7 +468,7 @@ fn a_broken_action_property_is_a_violation_and_kills_its_mutants() {
         assert!(trace.starts_with(what) && trace.ends_with("x = 1"), "{trace}");
     }
     let score = adapter.score(repo.path(), bound(up), &[]).expect("runs");
-    let ScoreOutcome::Scored { killed, .. } = score.outcome else { panic!("{:?}", score.outcome) };
+    let Some(Tally { killed, .. }) = score.outcome.tally() else { panic!("{:?}", score.outcome) };
     assert!(killed >= 1, "`x' = x - 1` breaks OnlyUp: {:?}", score.outcome);
 }
 
@@ -478,7 +478,7 @@ fn the_score_of_the_holding_invariant_kills_a_spec_mutant() {
         return;
     }
     let score = TlaAdapter::at(".").score(&fixture(), &binding(MUTUAL_EXCLUSION), &[]).expect("runs");
-    let ScoreOutcome::Scored { killed, survived, unviable, unsampled, .. } = score.outcome else {
+    let Some(Tally { killed, survived, unviable, unsampled, .. }) = score.outcome.tally() else {
         panic!("{:?}", score.outcome)
     };
     eprintln!("killed {killed}, survived {survived}, unviable {unviable}");
@@ -531,11 +531,15 @@ fn mutants_side_by_side_give_the_sequential_score_each_with_one_worker_and_a_fix
         (score, runs)
     };
     let ((one, one_runs), (three, three_runs)) = (score(1), score(3));
-    let ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } = one.outcome else {
+    let Some(Tally { killed, survived, timeout, unviable, unsampled }) = one.outcome.tally() else {
         panic!("{:?}", one.outcome)
     };
     assert!(killed > 0 && survived > 0 && unviable > 0, "every fate but a timeout: {:?}", one.outcome);
     assert_eq!((timeout, unsampled), (0, 0));
+    let ScoreOutcome::Scored { mutants } = &one.outcome else { unreachable!("it has counts") };
+    for action in ["Up", "Never"] {
+        assert!(mutants.iter().any(|m| m.symbol.as_deref() == Some(action)), "{action}: {mutants:?}");
+    }
     assert_eq!((&one.outcome, &one.tool_versions), (&three.outcome, &three.tool_versions));
     let runs = (killed + survived + unviable) as usize + 1;
     assert_eq!((one_runs.len(), three_runs.len()), (runs, runs), "the baseline and each mutant, once");

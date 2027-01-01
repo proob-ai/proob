@@ -6,7 +6,8 @@ use proob_adapters::argv::Checked;
 use proob_adapters::mutation::Limits;
 use proob_adapters::rust::{Features, RustAdapter, check, parse_check_ref, score};
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, Count, ScoreOutcome, Seed, TokenProblem, Witness,
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, Count, ScoreOutcome, Seed, Tally, TokenProblem,
+    Witness, tally,
 };
 use proob_facts::ulid;
 use std::ffi::OsString;
@@ -674,8 +675,8 @@ fn the_vacuous_test_passes_and_kills_nothing_even_though_an_unrelated_test_would
     let started = Instant::now();
     let scored = adapter().score(copy.path(), &d, &paths(&["src/parity.rs"])).expect("score runs");
     eprintln!("score(vacuous) took {:?}", started.elapsed());
-    match scored.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled: 0 } => {
+    match scored.outcome.tally() {
+        Some(Tally { killed, survived, timeout, unviable, unsampled: 0 }) => {
             assert_eq!(killed, 0, "only the bound test ran, and it cannot fail");
             assert!(survived >= 3, "src/parity.rs has mutants: {survived}");
             assert_eq!((timeout, unviable), (0, 0));
@@ -685,18 +686,27 @@ fn the_vacuous_test_passes_and_kills_nothing_even_though_an_unrelated_test_would
     assert!(scored.tool_versions.iter().any(|(k, _)| k == "cargo-mutants"), "{:?}", scored.tool_versions);
 }
 
-/// A second mutation run: two of src/parity.rs's five mutants, by name.
+/// A second mutation run: two of src/parity.rs's five mutants, by name, in a
+/// project that is not at the repository's root.
 #[test]
 fn a_capped_score_runs_exactly_the_sample_and_reports_the_rest_unsampled() {
-    let copy = copy_fixture();
-    let capped = adapter().with_limits(Limits { max_mutants: 2, jobs: Some(1) });
-    let scored = capped.score(copy.path(), &binding(copy.path(), D), &paths(&["src/parity.rs"])).expect("score runs");
-    match scored.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => {
-            assert_eq!(killed + survived + timeout + unviable, 2, "exactly the sample ran");
-            assert_eq!(unsampled, 3, "the rest of the five listed");
-        }
-        other => panic!("{other:?}"),
+    let repo = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let project = repo.path().join("services/api");
+    std::fs::create_dir_all(&project).expect("mkdir");
+    copy_tree(&fixture(), &project);
+    let capped = RustAdapter::at("services/api")
+        .with_tool_env(vec![(OsString::from("CARGO_TARGET_DIR"), OsString::from("target"))])
+        .with_limits(Limits { max_mutants: 2, jobs: Some(1) });
+    let bindings = capped.discover(repo.path()).expect("discovery succeeds");
+    let d = bindings.iter().find(|b| b.id == id(D)).expect("bound");
+    let scored = capped.score(repo.path(), d, &paths(&["services/api/src/parity.rs"])).expect("score runs");
+    let ScoreOutcome::Scored { mutants } = &scored.outcome else { panic!("{:?}", scored.outcome) };
+    assert_eq!(mutants.len(), 5, "every listed mutant, run or not");
+    assert_eq!(tally(mutants).unsampled, 3, "exactly the sample ran");
+    for m in mutants {
+        assert_eq!(m.file, "services/api/src/parity.rs", "the path opens from the repository's root");
+        assert_eq!(m.symbol.as_deref(), Some("count_evens"));
+        assert!(m.line.is_some() && m.edit.as_ref().is_some_and(|e| e.starts_with("replace ")), "{m:?}");
     }
 }
 

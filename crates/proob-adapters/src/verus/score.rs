@@ -27,7 +27,7 @@ use crate::verus::mutate::{Mutant, OPERATOR_SET, apply, mutants};
 use crate::verus::scan::{Bound, Mode, scan};
 use crate::verus::tools::{Resolution, Toolchain, resolve};
 use crate::verus::{CheckRef, VerusAdapter, parse_check_ref};
-use crate::{AdapterError, Binding, Score, ScoreOutcome, ToolVersions, dead_link};
+use crate::{AdapterError, Binding, MutantReport, MutantStatus, Score, ScoreOutcome, ToolVersions, dead_link};
 use proob_spawn::{Output, SpawnError};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,17 @@ pub enum Fate {
     Unviable,
 }
 
+impl From<Fate> for MutantStatus {
+    fn from(f: Fate) -> MutantStatus {
+        match f {
+            Fate::Killed => MutantStatus::Killed,
+            Fate::Survived => MutantStatus::Survived,
+            Fate::Timeout => MutantStatus::Timeout,
+            Fate::Unviable => MutantStatus::Unviable,
+        }
+    }
+}
+
 /// Pure: the fate of a mutant from its run. A process that never started is
 /// not a fate but an abort (`Err`), since every later mutant would fail the
 /// same way and the score would mean nothing.
@@ -65,21 +76,21 @@ pub fn fate(run: Result<&Output, &SpawnError>) -> Result<Fate, String> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Tally {
-    pub killed: u32,
-    pub survived: u32,
-    pub timeout: u32,
-    pub unviable: u32,
-}
-
-pub fn tally(fates: impl IntoIterator<Item = Fate>) -> Tally {
-    fates.into_iter().fold(Tally::default(), |t, f| match f {
-        Fate::Killed => Tally { killed: t.killed + 1, ..t },
-        Fate::Survived => Tally { survived: t.survived + 1, ..t },
-        Fate::Timeout => Tally { timeout: t.timeout + 1, ..t },
-        Fate::Unviable => Tally { unviable: t.unviable + 1, ..t },
-    })
+/// Pure: every mutant of the bound item `symbol`: the first ones with their
+/// fates, in source order, and the rest not run.
+pub fn scored(all: &[Mutant], file: &Path, symbol: &str, fates: &[Fate]) -> ScoreOutcome {
+    let fates = fates.iter().copied().map(Some).chain(std::iter::repeat(None));
+    let report = |(m, fate): (&Mutant, Option<Fate>)| MutantReport {
+        name: m.describe(),
+        file: file.display().to_string(),
+        symbol: Some(symbol.to_string()),
+        line: Some(m.line),
+        column: Some(m.column),
+        edit: Some(m.change.clone()),
+        status: fate.map_or(MutantStatus::Unsampled, MutantStatus::from),
+        detail: None,
+    };
+    ScoreOutcome::Scored { mutants: all.iter().zip(fates).map(report).collect() }
 }
 
 pub fn run(adapter: &VerusAdapter, repo: &Path, binding: &Binding) -> Result<Score, AdapterError> {
@@ -109,7 +120,7 @@ pub fn run(adapter: &VerusAdapter, repo: &Path, binding: &Binding) -> Result<Sco
     if all.is_empty() {
         return Ok(Score { outcome: ScoreOutcome::NoMutants, tool_versions: versions, jobs: None });
     }
-    let (sample, rest) = all.split_at(all.len().min(adapter.max_mutants() as usize));
+    let sample = &all[..all.len().min(adapter.max_mutants() as usize)];
     let under_root = binding.token.path.strip_prefix(adapter.root()).unwrap_or(&binding.token.path).to_path_buf();
     let lab = Lab::new(adapter, &tc, &root, &r)?;
     let label = Label { file: lab.copy.path().join(&under_root), shown: &binding.token };
@@ -134,14 +145,7 @@ pub fn run(adapter: &VerusAdapter, repo: &Path, binding: &Binding) -> Result<Sco
             Err(e) => return Ok(errored(format!("mutant {} did not run: {e}", m.describe()), versions)),
         }
     }
-    let t = tally(fates);
-    let outcome = ScoreOutcome::Scored {
-        killed: t.killed,
-        survived: t.survived,
-        timeout: t.timeout,
-        unviable: t.unviable,
-        unsampled: rest.len() as u32,
-    };
+    let outcome = scored(&all, &binding.token.path, &item.name, &fates);
     Ok(Score { outcome, tool_versions: versions, jobs: None })
 }
 
@@ -236,6 +240,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), AdapterError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Tally;
 
     fn out(code: i32, stdout: &str, stderr: &str) -> Output {
         Output { code: Some(code), stdout: stdout.as_bytes().to_vec(), stderr: stderr.as_bytes().to_vec() }
@@ -280,9 +285,22 @@ mod tests {
     }
 
     #[test]
-    fn unviable_mutants_are_counted_apart() {
-        let t = tally([Fate::Killed, Fate::Unviable, Fate::Survived, Fate::Unviable, Fate::Timeout, Fate::Killed]);
-        assert_eq!(t, Tally { killed: 2, survived: 1, timeout: 1, unviable: 2 });
-        assert_eq!(t.killed + t.survived + t.timeout, 4, "the denominator leaves the unviable out");
+    fn every_mutant_of_the_item_is_listed_and_the_prefix_has_the_fates() {
+        let at = |line| Mutant {
+            operator: crate::verus::mutate::Operator::Relational,
+            edits: Vec::new(),
+            change: "replace < with <=".into(),
+            line,
+            column: 9,
+        };
+        let all: Vec<Mutant> = (1..=5).map(at).collect();
+        let fates = [Fate::Killed, Fate::Unviable, Fate::Survived, Fate::Timeout];
+        let outcome = scored(&all, Path::new("services/api/src/lib.rs"), "clamp", &fates);
+        let counts = Tally { killed: 1, survived: 1, timeout: 1, unviable: 1, unsampled: 1 };
+        assert_eq!(outcome.tally(), Some(counts), "the unviable and the unrun apart");
+        let ScoreOutcome::Scored { mutants } = outcome else { unreachable!("it has a tally") };
+        assert_eq!((mutants[2].line, mutants[2].status), (Some(3), MutantStatus::Survived));
+        assert_eq!((mutants[4].line, mutants[4].status), (Some(5), MutantStatus::Unsampled));
+        assert!(mutants.iter().all(|m| m.file == "services/api/src/lib.rs" && m.symbol.as_deref() == Some("clamp")));
     }
 }

@@ -129,6 +129,14 @@ pub fn sample(names: &[String], cap: u32, seed: Seed) -> Vec<usize> {
     chosen
 }
 
+/// The fate of each of `n` listed mutants: `fates` belong to `chosen`, in its
+/// order, and the rest have none. Pure.
+pub fn placed<F: Copy>(n: usize, chosen: &[usize], fates: &[F]) -> Vec<Option<F>> {
+    let mut all = vec![None; n];
+    chosen.iter().zip(fates).for_each(|(&i, f)| all[i] = Some(*f));
+    all
+}
+
 /// A name's place in the seed's order: splitmix64 over the seed and the
 /// name's FNV-1a hash, so it depends on nothing but the two.
 fn rank(seed: Seed, name: &str) -> u64 {

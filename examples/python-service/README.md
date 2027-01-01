@@ -183,9 +183,10 @@ scope and runs only the bound test against each mutant:
 Verify reads these as "the test killed 28 of 37 mutants in the scope", "23
 of 37", and "8 of 21". Each is at or above the floor (`kill_floor = 1`), so
 each check can fail. The survivors are the interesting part. For the
-fingerprint property, mutmut's list of the 13 survivors (verify reads it
-and says so; the score JSON carries counts only) is every mutant the bound
-test cannot see because it compares two fingerprints computed the same way:
+fingerprint property, the 13 survivors (the runs above are from an earlier
+proob, which printed counts only; `run score --json` now also prints a
+`mutants` list with the function and the result of each) are every mutant
+the bound test cannot see because it compares two fingerprints computed the same way:
 `method.upper()` turned into `method.lower()`, the labels of the canonical
 form (`"method"`, `"path"`, `"body"`) renamed, the separators changed or
 dropped, the encoding name re-cased. The eight it killed are the ones that

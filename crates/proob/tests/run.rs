@@ -259,11 +259,73 @@ fn run_check_and_score_print_and_record_local_unverified_results() {
     assert!(record["tool_versions"]["cargo-mutants"].is_string(), "{record}");
     let recorded = std::fs::read_to_string(&results).expect("results.jsonl");
     assert_eq!(recorded.lines().count(), 2);
+    // Every mutant is printed, and the record stays what an older proob reads.
+    let mut printed = record;
+    let mutants = printed.as_object_mut().and_then(|o| o.remove("mutants")).expect("a score prints its mutants");
+    let kept: Value = serde_json::from_str(recorded.lines().last().expect("a line")).expect("json");
+    assert_eq!(kept, printed, "the record is the printed line without `mutants`");
+    let mutants = mutants.as_array().expect("an array");
+    let survived = mutants.iter().filter(|m| m["status"] == "survived").count();
+    assert_eq!(Some(survived as u64), printed["outcome"]["survived"].as_u64());
+    for m in mutants {
+        assert_eq!((&m["file"], &m["symbol"]), (&"src/parity.rs".into(), &"count_evens".into()), "{m}");
+        assert!(m["line"].is_u64() && m["column"].is_u64() && m["edit"].is_string() && m["name"].is_string(), "{m}");
+    }
 
     // Local results never become evidence: status is byte-for-byte what it was.
     let after = rows(&run(r.proob().args(["status", "--json"])).json());
     assert_eq!(after, before);
     assert_ne!(after[A]["status"]["binding"]["primary"]["state"], "fresh");
+}
+
+/// The hint is the command that answers it: run as printed, it names every
+/// survivor, and the next check has nothing left to hint at until the code changes.
+#[test]
+fn the_score_hint_goes_away_once_followed_and_returns_when_the_code_changes() {
+    let r = RustRepo::new();
+    let at_root = |args: &[&str]| {
+        let mut cmd = proob(r.repo.gh_config.path());
+        cmd.current_dir(r.repo.root()).env("PATH", std::env::var_os("PATH").expect("PATH"));
+        run(cmd.env("CARGO_TARGET_DIR", r.repo.build.path()).args(args))
+    };
+    let hint = || {
+        let out = at_root(&["run", "check", D]);
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+        out.stdout.lines().find_map(|l| l.strip_prefix("strength  ")).map(str::to_string)
+    };
+    let unscored = Some(format!("not scored yet: proob run score {D} --record"));
+    assert_eq!(hint(), unscored);
+    let json = at_root(&["run", "check", D, "--json"]);
+    assert!(!format!("{}{}", json.stdout, json.stderr).contains("not scored"), "{}{}", json.stdout, json.stderr);
+    assert!(json.json().get("mutants").is_none(), "a check has no mutants: {}", json.stdout);
+    let failed = at_root(&["run", "check", B, "--seed", "9"]);
+    assert!(failed.code == 1 && !failed.stdout.contains("\nstrength  "), "{}", failed.stdout);
+
+    let command = hint().and_then(|h| h.split_once(": ").map(|(_, c)| c.to_string())).expect("a command");
+    let score = at_root(&command.split_whitespace().skip(1).collect::<Vec<_>>());
+    assert_eq!(score.code, 0, "{}{}", score.stdout, score.stderr);
+    for line in [
+        "\nwarning   test cannot fail: killed 0 of 5 viable mutants; make it look at the code\n",
+        "\nsurvived  5: count_evens (5)\n",
+        "\n  src/parity.rs:3 [count_evens] replace count_evens -> usize with 0\n",
+    ] {
+        assert!(score.stdout.contains(line), "{line}: {}", score.stdout);
+    }
+    assert_eq!(hint(), None, "the printed command cleared it");
+
+    let results = r.repo.root().join("proob/.cache/results/results.jsonl");
+    let recorded = std::fs::read_to_string(&results).expect("recorded");
+    let mut errored: Value = serde_json::from_str(recorded.lines().last().expect("a line")).expect("json");
+    errored["outcome"] = serde_json::json!({ "result": "errored", "reason": "no cargo-mutants" });
+    std::fs::write(&results, format!("{recorded}{errored}\n")).expect("write");
+    let retry = format!("score could not run: no cargo-mutants; retry: proob run score {D} --record");
+    assert_eq!(hint(), Some(retry), "never `not scored yet`");
+
+    std::fs::write(&results, format!("{recorded}not a record\n")).expect("write");
+    assert_eq!(hint(), None, "a broken line hides no other");
+    let code = r.repo.read("src/parity.rs");
+    r.repo.write("src/parity.rs", &format!("{code}\n// edited\n"));
+    assert_eq!(hint(), unscored, "the score was of the code before the edit");
 }
 
 // ---------------------------------------------------------------------------
@@ -479,7 +541,9 @@ fn real_verus_records_under_a_team_approval_hold_and_a_failed_proof_is_broken() 
     assert_eq!(proof["outcome"]["result"], "verified", "{proof}");
     let out = run(r.proob().args(["run", "score", VA, "--json"]));
     assert_eq!(out.code, 0, "{}", out.stderr);
-    let score = out.json();
+    let mut score = out.json();
+    // `--record` leaves the mutants out, so the evidence job never sees them.
+    assert!(score.as_object_mut().expect("an object").remove("mutants").is_some_and(|m| m.is_array()));
     assert_eq!(score["outcome"]["result"], "scored", "{score}");
     assert!(score["outcome"]["killed"].as_u64().unwrap_or(0) >= 1, "the default kill floor is one: {score}");
 
@@ -610,7 +674,9 @@ fn real_kani_records_under_a_team_approval_hold_and_a_counterexample_is_broken()
     assert_eq!(proof["outcome"]["result"], "verified", "{proof}");
     let out = run(proob().args(["run", "score", KB, "--json"]));
     assert_eq!(out.code, 0, "{}", out.stderr);
-    let score = out.json();
+    let mut score = out.json();
+    // `--record` leaves the mutants out, so the evidence job never sees them.
+    assert!(score.as_object_mut().expect("an object").remove("mutants").is_some_and(|m| m.is_array()));
     assert_eq!(score["outcome"]["result"], "scored", "{score}");
     assert!(score["outcome"]["killed"].as_u64().unwrap_or(0) >= 1, "the default kill floor is one: {score}");
     let out = run(proob().args(["run", "check", KF, "--json"]));
@@ -884,6 +950,10 @@ fn run_all_goes_on_after_a_failure_and_names_what_has_no_check() {
             format!("no check   Counting evens never exceeds the length ({C})"),
             format!("passed     Evens are counted ({D})"),
             "proob run check --all: 2 passed, 1 failed, 1 without a check (local run, unverified)".to_string(),
+            format!(
+                "hint: 2 passing checks are not scored yet; to see whether one can fail: proob --repo {} run score <id> --record",
+                r.repo.root().display()
+            ),
         ]
     );
     assert!(out.stdout.contains("           counterexample: "), "{}", out.stdout);
@@ -919,7 +989,11 @@ fn run_all_passes_only_when_every_property_has_a_check_that_passed() {
     std::fs::remove_file(r.repo.root().join(format!("proob/properties/{C}.toml"))).expect("remove");
     let out = all(&["--kind", "test"]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert!(out.stdout.ends_with("proob run check --all: 3 passed (local run, unverified)\n"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("\nproob run check --all: 3 passed (local run, unverified)\nhint: 3 passing checks are"),
+        "{}",
+        out.stdout
+    );
 
     // A test that is left out tried nothing, and a file nobody filled in is an error of that
     // property, not a property without a test.

@@ -70,9 +70,12 @@ use crate::python::hypothesis::{PLUGIN_MODULE, PROFILE, PROFILE_OPTION, SEED_OPT
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
 use crate::rust::score::Outside;
-use crate::{AdapterError, Binding, Score, ScoreOutcome, Seed, ToolVersions, dead_link, exit_text};
+use crate::{
+    AdapterError, Binding, MutantReport, MutantStatus, Score, ScoreOutcome, Seed, ToolVersions, dead_link, exit_text,
+    repo_path,
+};
 use proob_facts::error::ParseError;
-use proob_facts::parsers::mutmut::{MetaFile, MutmutCounts, counts, parse_meta};
+use proob_facts::parsers::mutmut::{self, MetaFile, MutmutCounts, counts, parse_meta, symbol_of_key};
 use proob_spawn::Output;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -326,7 +329,7 @@ pub fn run(
     let generated = metas(&copy, &files);
     if !listed(&listing) {
         return Ok(Score {
-            outcome: not_listed(outcome_of(&listing, &counted(&generated, None))),
+            outcome: not_listed(no_score(&listing, &counted(&generated, None))),
             tool_versions: tools.versions,
             jobs: None,
         });
@@ -353,38 +356,78 @@ pub fn run(
         Err(e) => return Ok(errored(format!("mutmut did not run: {e}"), tools.versions)),
     };
     let set: BTreeSet<String> = chosen.into_iter().collect();
-    let unsampled = u32::try_from(all.len() - set.len()).unwrap_or(u32::MAX);
-    let ran = counted(&metas(&copy, &files), Some(&set));
-    let outcome = match outcome_of(&out, &ran) {
-        ScoreOutcome::Errored { reason } if capped && reason == NOT_TRACED => {
+    let results = metas(&copy, &files);
+    let ran = counted(&results, Some(&set));
+    let outcome = match no_score(&out, &ran) {
+        Some(ScoreOutcome::Errored { reason }) if capped && reason == NOT_TRACED => {
             let outside = ran.iter().flatten().flatten().map(|c| c.no_tests).sum();
             ScoreOutcome::Errored { reason: sample_missed(set.len(), outside, all.len()) }
         }
-        other => with_unsampled(other, unsampled),
+        Some(other) => other,
+        None => ScoreOutcome::Scored { mutants: reports(adapter.root(), &files, &generated, &results, &set) },
     };
     Ok(Score { outcome, tool_versions: tools.versions, jobs: Some(sized) })
 }
 
-/// A listing run that did not stop on the name: its own outcome, unless it
-/// would read as a score, which a run that ran no chosen mutant cannot be.
-pub fn not_listed(o: ScoreOutcome) -> ScoreOutcome {
-    match o {
-        ScoreOutcome::Scored { .. } => ScoreOutcome::Errored {
-            reason: format!(
-                "mutmut did not stop after listing the mutants (expected `{NOTHING_MATCHES}`); nothing was scored"
-            ),
-        },
-        other => other,
-    }
+/// A listing run that did not stop on the name: why it gives no score, which
+/// a run that could be counted gives neither, since it ran no chosen mutant.
+pub fn not_listed(o: Option<ScoreOutcome>) -> ScoreOutcome {
+    o.unwrap_or_else(|| ScoreOutcome::Errored {
+        reason: format!(
+            "mutmut did not stop after listing the mutants (expected `{NOTHING_MATCHES}`); nothing was scored"
+        ),
+    })
 }
 
-/// A score's outcome with the mutants the sample left out.
-pub fn with_unsampled(o: ScoreOutcome, unsampled: u32) -> ScoreOutcome {
-    match o {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, .. } => {
-            ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled }
-        }
-        other => other,
+/// Every mutant `generated`, file by file, with the result the `chosen` ones
+/// have in `results`. mutmut names no line and no edit in its `.meta` files.
+pub fn reports(
+    root: &Path,
+    files: &[Checked],
+    generated: &[Option<Result<MetaFile, ParseError>>],
+    results: &[Option<Result<MetaFile, ParseError>>],
+    chosen: &BTreeSet<String>,
+) -> Vec<MutantReport> {
+    let keys = |m: &Option<Result<MetaFile, ParseError>>| match m {
+        Some(Ok(m)) => m.exit_code_by_key.clone(),
+        _ => Default::default(),
+    };
+    let of_file = |((file, listed), ran): ((&Checked, _), _)| {
+        let (file, ran) = (repo_path(root, file.as_str()), keys(ran));
+        let report = move |key: String| {
+            let code = ran.get(&key).copied().flatten();
+            let (status, detail) =
+                if chosen.contains(&key) { fate(mutmut::status(code)) } else { (MutantStatus::Unsampled, None) };
+            MutantReport {
+                file: file.clone(),
+                symbol: symbol_of_key(&key),
+                name: key,
+                line: None,
+                column: None,
+                edit: None,
+                status,
+                detail: detail.map(str::to_string),
+            }
+        };
+        keys(listed).into_keys().map(report).collect::<Vec<_>>()
+    };
+    files.iter().zip(generated).zip(results).flat_map(of_file).collect()
+}
+
+/// mutmut's status on the score shape (module doc), and its own word where that shape has none.
+fn fate(s: mutmut::MutantStatus) -> (MutantStatus, Option<&'static str>) {
+    use mutmut::MutantStatus as M;
+    match s {
+        M::Killed => (MutantStatus::Killed, None),
+        M::Survived => (MutantStatus::Survived, None),
+        M::NoTests => (MutantStatus::Survived, Some("not reached by the bound test")),
+        M::Timeout => (MutantStatus::Timeout, None),
+        M::Skipped => (MutantStatus::Unviable, Some("skipped")),
+        M::Suspicious => (MutantStatus::Unviable, Some("suspicious")),
+        M::Segfault => (MutantStatus::Unviable, Some("segfault")),
+        M::CaughtByTypeCheck => (MutantStatus::Unviable, Some("caught by type check")),
+        M::Interrupted => (MutantStatus::Unviable, Some("interrupted")),
+        M::NotChecked => (MutantStatus::Unviable, Some("not checked")),
     }
 }
 
@@ -404,21 +447,22 @@ pub fn tail(out: &Output) -> String {
     last(format!("{}\n{}", lines.join("\n"), stderr.trim()).trim(), check::TAIL)
 }
 
-/// Exit code, output, and the scope files' `.meta` results to an outcome;
-/// anything incomplete is `Errored`.
-pub fn outcome_of(out: &Output, metas: &[Option<Result<MutmutCounts, ParseError>>]) -> ScoreOutcome {
+/// Why the exit code, the output and the scope files' `.meta` results give no
+/// score; `None` for a complete run, whose mutants can be counted.
+pub fn no_score(out: &Output, metas: &[Option<Result<MutmutCounts, ParseError>>]) -> Option<ScoreOutcome> {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let total = metas.iter().flatten().try_fold(MutmutCounts::default(), |acc, m| m.as_ref().map(|c| acc.plus(*c)));
-    match (out.code, total) {
+    let why = match (out.code, total) {
+        (Some(0), Ok(c)) => return unmeasured(c),
         (Some(1), _) if stdout.contains(STATS_FAILED) || stdout.contains(CLEAN_FAILED) => ScoreOutcome::Errored { reason: BASELINE_FAILED.to_string() },
         (Some(1), _) if stdout.contains(FORCED_FAIL_FAILED) => ScoreOutcome::Errored {
             reason: "the bound test cannot be made to fail: mutmut's forced-fail run passed, so no mutant could be killed by it (does the test swallow exceptions from the code it exercises?)".to_string(),
         },
         (_, Err(e)) => ScoreOutcome::Errored { reason: format!("mutmut's .meta results could not be read: {e}") },
-        (Some(0), Ok(c)) => scored(c),
         (Some(1), Ok(c)) if stdout.contains(STOP_NO_COVERAGE) => unreached(c),
         (code, _) => ScoreOutcome::Errored { reason: format!("mutmut failed (exit {}); last output: {}", exit_text(code), tail(out)) },
-    }
+    };
+    Some(why)
 }
 
 /// Why a run where mutmut traced the bound test into no mutated function is
@@ -439,20 +483,14 @@ pub fn sample_missed(sampled: usize, outside: u32, all: usize) -> String {
     )
 }
 
-/// A complete run's counts on the score shape (see the module doc). When no
-/// mutant was traced to the bound test at all, there is no score.
-pub fn scored(c: MutmutCounts) -> ScoreOutcome {
+/// Why a complete run's counts are no score: nothing to mutate, or no mutant
+/// traced to the bound test at all.
+pub fn unmeasured(c: MutmutCounts) -> Option<ScoreOutcome> {
     let traced = c.killed + c.survived + c.timeout;
     match c.total() {
-        0 => ScoreOutcome::NoMutants,
-        _ if traced == 0 && c.no_tests > 0 => ScoreOutcome::Errored { reason: NOT_TRACED.to_string() },
-        _ => ScoreOutcome::Scored {
-            killed: c.killed,
-            survived: c.survived + c.no_tests,
-            timeout: c.timeout,
-            unviable: c.skipped + c.suspicious + c.segfault + c.caught_by_type_check + c.interrupted + c.not_checked,
-            unsampled: 0,
-        },
+        0 => Some(ScoreOutcome::NoMutants),
+        _ if traced == 0 && c.no_tests > 0 => Some(ScoreOutcome::Errored { reason: NOT_TRACED.to_string() }),
+        _ => None,
     }
 }
 
@@ -479,47 +517,51 @@ mod tests {
     #[test]
     fn outcomes_from_exit_codes_and_messages() {
         let complete = [Some(Ok(c(3, 1, 2, 0))), None];
-        assert_eq!(
-            outcome_of(&out(0, ""), &complete),
-            ScoreOutcome::Scored { killed: 3, survived: 3, timeout: 0, unviable: 0, unsampled: 0 }
-        );
+        assert_eq!(no_score(&out(0, ""), &complete), None, "a score");
         let generated = [Some(Ok(c(0, 0, 0, 4)))];
         let stopped =
             out(1, &format!("⠴ Running stats\nStopping early, because we {STOP_NO_COVERAGE}. It seems that…\n"));
         assert_eq!(
-            outcome_of(&stopped, &generated),
-            ScoreOutcome::Errored { reason: NOT_TRACED.to_string() },
+            no_score(&stopped, &generated),
+            Some(ScoreOutcome::Errored { reason: NOT_TRACED.to_string() }),
             "no mutant traced: not a score"
         );
-        assert_eq!(outcome_of(&out(0, ""), &[None]), ScoreOutcome::NoMutants);
+        assert_eq!(no_score(&out(0, ""), &[None]), Some(ScoreOutcome::NoMutants));
         assert!(
-            matches!(outcome_of(&out(1, &format!("…\n{STATS_FAILED}. runner returned 1\n")), &generated), ScoreOutcome::Errored { reason } if reason == BASELINE_FAILED)
+            matches!(no_score(&out(1, &format!("…\n{STATS_FAILED}. runner returned 1\n")), &generated), Some(ScoreOutcome::Errored { reason }) if reason == BASELINE_FAILED)
         );
         assert!(
-            matches!(outcome_of(&out(1, &format!("FAILED: {FORCED_FAIL_FAILED}\n")), &generated), ScoreOutcome::Errored { reason } if reason.contains("forced-fail"))
+            matches!(no_score(&out(1, &format!("FAILED: {FORCED_FAIL_FAILED}\n")), &generated), Some(ScoreOutcome::Errored { reason }) if reason.contains("forced-fail"))
         );
         assert!(
-            matches!(outcome_of(&out(2, "Usage: mutmut run\n"), &generated), ScoreOutcome::Errored { reason } if reason.contains("exit code 2") && reason.contains("Usage"))
+            matches!(no_score(&out(2, "Usage: mutmut run\n"), &generated), Some(ScoreOutcome::Errored { reason }) if reason.contains("exit code 2") && reason.contains("Usage"))
         );
         let bad = [Some(Err(ParseError::Schema("x".into())))];
-        assert!(matches!(outcome_of(&out(0, ""), &bad), ScoreOutcome::Errored { reason } if reason.contains(".meta")));
+        assert!(
+            matches!(no_score(&out(0, ""), &bad), Some(ScoreOutcome::Errored { reason }) if reason.contains(".meta"))
+        );
     }
 
     #[test]
-    fn unviable_statuses_leave_the_denominator() {
-        let all = MutmutCounts {
-            killed: 1,
-            survived: 1,
-            no_tests: 1,
-            skipped: 1,
-            suspicious: 1,
-            timeout: 1,
-            caught_by_type_check: 1,
-            interrupted: 1,
-            not_checked: 1,
-            segfault: 1,
+    fn every_generated_mutant_is_reported_and_only_the_chosen_have_results() {
+        let meta = |codes: &[Option<i64>]| {
+            let key = |(n, code): (usize, &Option<i64>)| (format!("pkg.m.xǁCǁ__init____mutmut_{n}"), *code);
+            Some(Ok(MetaFile { exit_code_by_key: codes.iter().enumerate().map(key).collect() }))
         };
-        assert_eq!(scored(all), ScoreOutcome::Scored { killed: 1, survived: 2, timeout: 1, unviable: 6, unsampled: 0 });
+        // killed, survived, no tests, skipped, suspicious, timeout, type check, interrupted, unrun, segfault
+        let codes = [1, 0, 33, 34, 99, 36, 37, 2].map(Some).into_iter().chain([None, Some(-11), Some(1)]);
+        let results = [meta(&codes.collect::<Vec<_>>()), None];
+        let generated = [meta(&[None; 11]), None];
+        let files = ["pkg/m.py", "pkg/empty.py"].map(|f| Checked::path(Path::new(f)).expect("path"));
+        let chosen = (0..10).map(|n| format!("pkg.m.xǁCǁ__init____mutmut_{n}")).collect();
+        let mutants = reports(Path::new("services/api"), &files, &generated, &results, &chosen);
+        let counts = crate::Tally { killed: 1, survived: 2, timeout: 1, unviable: 6, unsampled: 1 };
+        assert_eq!(crate::tally(&mutants), counts, "unviable statuses leave the denominator");
+        assert!(mutants.iter().all(|m| m.file == "services/api/pkg/m.py" && m.symbol.as_deref() == Some("C.__init__")));
+        assert!(mutants.iter().all(|m| (m.line, m.column, &m.edit) == (None, None, &None)), "mutmut tells none");
+        let unreached = mutants.iter().find(|m| m.name.ends_with("mutmut_2")).expect("reported");
+        assert_eq!(unreached.status, MutantStatus::Survived);
+        assert_eq!(unreached.detail.as_deref(), Some("not reached by the bound test"));
     }
 
     #[test]

@@ -5,22 +5,25 @@
 //! one carrying this id is run with the adapter's seed and budget (or the
 //! flags), and the result is a `RunResultRecord`: the same measurement shape
 //! as evidence with no run id and no workflow blob, so nothing can mistake
-//! it for evidence. `--json` prints that record on one line; `--record`
-//! appends the same line to `proob/.cache/results/results.jsonl`, the file
-//! the Action's execute job uploads and its judge job hands to `check
-//! --results`. Exit 0 for a positive or neutral outcome, 1 for a
-//! counterexample, 2 when the run errored.
+//! it for evidence. `--json` prints that record on one line, with a score's
+//! `mutants` beside it (`mutants::RunJ`); `--record` appends the record alone
+//! to `proob/.cache/results/results.jsonl`, the file the Action's execute job
+//! uploads and its judge job hands to `check --results`. Exit 0 for a positive
+//! or neutral outcome, 1 for a counterexample, 2 when the run errored.
 use crate::cli::Exit;
 use crate::cli::adapters::{Discovered, adapter_error, read};
 use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::{Hashes, find, hashes, wanted};
+use crate::cli::mutants::{self, MutantJ, RunJ};
+use crate::cli::shadow::is_shadow;
+use crate::cli::strength::{self, Strength, strength_of};
 use crate::cli::validate::{problems_of, proof_item};
 use crate::cli::vocab;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::{
-    AdapterError, Availability, Binding, Budget, Cases, CheckOutcome, Count, ProofMeasure, ScoreOutcome, Seed,
-    availability, language_name,
+    AdapterError, Availability, Binding, Budget, Cases, CheckOutcome, Count, MutantReport, ProofMeasure, ScoreOutcome,
+    Seed, availability, language_name, tally,
 };
 use proob_core::types::Kind;
 use proob_effects::git::{Git, Repo};
@@ -72,6 +75,14 @@ pub struct Outcome {
     pub passed: Option<String>,
     /// The checks the model lists that this check did not run; not part of the record.
     pub unchecked: Vec<String>,
+    /// A score's mutants, run or not; not part of the record.
+    pub mutants: Vec<MutantReport>,
+    /// What a score says of the check: this one, or for a passing check the
+    /// latest recorded one. `None` for a check that did not pass or cannot be scored.
+    pub strength: Option<Strength>,
+    pub kind: Kind,
+    /// The whole command that scores this check and records it.
+    pub score_command: String,
 }
 
 pub fn run(ws: &Workspace, config: &Config, what: What, id: &str, opts: Options<'_>) -> Result<Exit, CliError> {
@@ -131,6 +142,7 @@ pub fn perform(
     check_kind(property, adapter.language(), binding)?;
     let h = property_hashes(ws, config, discovered, property)?;
     let mut passed = None;
+    let mut mutants = Vec::new();
     let (outcome, replay, tool_versions, kind, jobs, unchecked) = match what {
         What::Check => {
             let seed = Seed(opts.seed.unwrap_or_else(seed_from_clock));
@@ -148,7 +160,9 @@ pub fn perform(
                 let scope: Vec<PathBuf> = h.scope_files.iter().map(PathBuf::from).collect();
                 let score = adapter.score(&ws.root, binding, &scope).map_err(adapter_error)?;
                 let jobs = score.jobs.map(|j| j.line());
-                (score_record(score.outcome), None, score.tool_versions, EvidenceKind::Score, jobs, Vec::new())
+                let (outcome, listed) = score_record(score.outcome);
+                mutants = listed;
+                (outcome, None, score.tool_versions, EvidenceKind::Score, jobs, Vec::new())
             }
         },
     };
@@ -165,8 +179,14 @@ pub fn perform(
         tool_versions: tool_versions.into_iter().collect::<BTreeMap<_, _>>(),
         head_sha: head_sha(&ws.root),
     };
+    let strength = match what {
+        What::Score => Some(strength_of(&record.outcome, config.kill_floor)),
+        What::Check if adapter.language() == Language::Go || exit_of(&record.outcome) != Exit::Pass => None,
+        What::Check => Some(strength::current(&strength::records(&ws.root), &h, config.kill_floor)),
+    };
     let recorded = if opts.record { Some(append(&ws.root, &record)?) } else { None };
     Ok(Outcome {
+        score_command: score_command(opts.proob, &record.id, is_shadow(&ws.root)),
         replay: record.replay.as_ref().map(|r| replay_command(opts.proob, &record.id, r)),
         record,
         property_path: property.path.clone(),
@@ -179,6 +199,9 @@ pub fn perform(
         cases: score_cases(what, binding.kind, adapter.language()),
         passed,
         unchecked,
+        mutants,
+        strength,
+        kind: binding.kind,
     })
 }
 
@@ -328,17 +351,22 @@ fn check_record(o: CheckOutcome) -> (OutcomeRecord, Option<Replay>) {
     }
 }
 
-fn score_record(o: ScoreOutcome) -> OutcomeRecord {
+/// The record keeps a score's counts; its mutants are for the reader of this run.
+fn score_record(o: ScoreOutcome) -> (OutcomeRecord, Vec<MutantReport>) {
     match o {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => OutcomeRecord::Scored {
-            killed,
-            survived,
-            timeout,
-            unviable,
-            unsampled: (unsampled > 0).then_some(unsampled),
-        },
-        ScoreOutcome::NoMutants => OutcomeRecord::NoMutants,
-        ScoreOutcome::Errored { reason } => OutcomeRecord::Errored { reason },
+        ScoreOutcome::Scored { mutants } => {
+            let t = tally(&mutants);
+            let record = OutcomeRecord::Scored {
+                killed: t.killed,
+                survived: t.survived,
+                timeout: t.timeout,
+                unviable: t.unviable,
+                unsampled: (t.unsampled > 0).then_some(t.unsampled),
+            };
+            (record, mutants)
+        }
+        ScoreOutcome::NoMutants => (OutcomeRecord::NoMutants, Vec::new()),
+        ScoreOutcome::Errored { reason } => (OutcomeRecord::Errored { reason }, Vec::new()),
     }
 }
 
@@ -373,10 +401,12 @@ fn append(root: &Path, record: &RunResultRecord) -> Result<PathBuf, CliError> {
 
 fn print(out: &Outcome, json: bool) -> Result<(), CliError> {
     if json {
-        let line = serde_json::to_string(&out.record)
+        let scored = matches!(out.record.outcome, OutcomeRecord::Scored { .. });
+        let mutants = scored.then(|| out.mutants.iter().map(MutantJ::from).collect());
+        let line = serde_json::to_string(&RunJ { record: &out.record, mutants })
             .map_err(|e| CliError::failed(format!("cannot encode the record: {e}")))?;
         println!("{line}");
-        // The record stays the only stdout; the jobs line is for the reader.
+        // That line stays the only stdout; the jobs line is for the reader.
         if let Some(jobs) = &out.jobs {
             eprintln!("jobs      {jobs}");
         }
@@ -396,6 +426,11 @@ fn print(out: &Outcome, json: bool) -> Result<(), CliError> {
 fn replay_command(proob: &str, id: &str, r: &Replay) -> String {
     let budget = r.cases.map_or(String::new(), |n| format!(" --budget {n}"));
     format!("{proob} run check {id} --seed {}{budget}", r.seed)
+}
+
+/// The command that scores `id` and keeps the result, which a shadow does by itself.
+pub fn score_command(proob: &str, id: &str, shadow: bool) -> String {
+    format!("{proob} run score {id}{}", if shadow { "" } else { " --record" })
 }
 
 /// The count a score asked for. Only the runner knows what a test made of it, so this names no count as run.
@@ -491,8 +526,21 @@ pub fn detail(out: &Outcome) -> String {
     format!("{}{left_out}", outcome_text(&r.outcome, out.replay.as_deref(), out.passed.as_deref()))
 }
 
+/// What the score says, for the reader of a score; for that of a passing
+/// check only that there is none yet, and how to get one.
+fn strength_text(out: &Outcome) -> String {
+    let said = match (&out.record.outcome, &out.strength) {
+        (OutcomeRecord::Scored { .. }, s) => s.as_ref(),
+        (OutcomeRecord::NoMutants | OutcomeRecord::Errored { .. }, _) => None,
+        (_, Some(s @ (Strength::NotScored | Strength::Errored { .. }))) => Some(s),
+        _ => None,
+    };
+    said.map_or(String::new(), |s| format!("{}{}\n", s.label(), s.text(out.kind, &out.score_command)))
+}
+
 pub fn text(out: &Outcome) -> String {
     let r = &out.record;
+    let (strength, mutants) = (strength_text(out), mutants::text(&out.mutants));
     let tools: Vec<String> = r.tool_versions.iter().map(|(k, v)| format!("{k} {v}")).collect();
     let recorded = out.recorded.as_ref().map_or(String::new(), |p| format!("recorded  {}\n", p.display()));
     let jobs = out.jobs.as_ref().map_or(String::new(), |j| format!("jobs      {j}\n"));
@@ -502,6 +550,8 @@ pub fn text(out: &Outcome) -> String {
          property  {} ({})\n\
          check     {} (token at {})\n\
          outcome   {}\n\
+         {strength}\
+         {mutants}\
          {cases}\
          {jobs}\
          tools     {}\n\
@@ -554,6 +604,10 @@ mod tests {
             cases: None,
             passed: None,
             unchecked: unchecked.iter().map(|n| n.to_string()).collect(),
+            mutants: Vec::new(),
+            strength: None,
+            kind: Kind::Model,
+            score_command: String::new(),
         };
         assert!(text(&out(&["TypeOK", "Live"])).contains("outcome   no violation; not checked here: TypeOK, Live\n"));
         assert!(text(&out(&[])).contains("outcome   no violation\n"));

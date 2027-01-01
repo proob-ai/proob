@@ -38,6 +38,7 @@ use proob_core::types::Kind;
 pub use proob_facts::config::Language;
 use proob_facts::config::{Adapter as AdapterConfig, Config, Witness as WitnessName};
 use proob_facts::evidence::NO_INPUTS;
+use proob_facts::parsers::cargo_mutants::Listed;
 use proob_facts::ulid::{self, UlidError};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -282,22 +283,102 @@ pub struct Check {
     pub unchecked: Vec<String>,
 }
 
+/// What one listed mutant came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutantStatus {
+    Killed,
+    Survived,
+    Timeout,
+    Unviable,
+    /// In scope beyond the run's cap (`max_mutants`), and not run.
+    Unsampled,
+}
+
+/// One mutant of a score, with what its tool says of it and no more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MutantReport {
+    /// The tool's own name for it.
+    pub name: String,
+    /// Relative to the repository's root, whatever the adapter's `root`.
+    pub file: String,
+    /// The function, `Class.method`, or TLA+ definition it is in.
+    pub symbol: Option<String>,
+    /// 1-based, as `column`.
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub edit: Option<String>,
+    pub status: MutantStatus,
+    /// What the tool said where `status` folds it into a broader one.
+    pub detail: Option<String>,
+}
+
+impl MutantReport {
+    /// A mutant cargo-mutants listed under the adapter's `root`.
+    pub(crate) fn listed(root: &Path, m: &Listed, status: MutantStatus) -> MutantReport {
+        MutantReport {
+            name: m.name.clone(),
+            file: repo_path(root, &m.file),
+            symbol: m.function.clone(),
+            line: Some(m.line),
+            column: Some(m.column),
+            edit: Some(m.edit.clone()),
+            status,
+            detail: None,
+        }
+    }
+}
+
+/// How many mutants ended in each status. `unsampled` are in no other count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub killed: u32,
+    pub survived: u32,
+    pub timeout: u32,
+    pub unviable: u32,
+    pub unsampled: u32,
+}
+
+pub fn tally(mutants: &[MutantReport]) -> Tally {
+    mutants.iter().fold(Tally::default(), |t, m| match m.status {
+        MutantStatus::Killed => Tally { killed: t.killed + 1, ..t },
+        MutantStatus::Survived => Tally { survived: t.survived + 1, ..t },
+        MutantStatus::Timeout => Tally { timeout: t.timeout + 1, ..t },
+        MutantStatus::Unviable => Tally { unviable: t.unviable + 1, ..t },
+        MutantStatus::Unsampled => Tally { unsampled: t.unsampled + 1, ..t },
+    })
+}
+
+/// `file`, relative to an adapter's `root`, as a `/`-separated path from the repository's root.
+pub(crate) fn repo_path(root: &Path, file: &str) -> String {
+    let path = root.join(file);
+    let parts = path.components().filter_map(|c| match c {
+        std::path::Component::Normal(part) => Some(part.to_string_lossy()),
+        _ => None,
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoreOutcome {
-    /// `unsampled` mutants were listed in scope beyond the run's cap
-    /// (`max_mutants`) and not run; they are in no other count, and the
-    /// other counts are the sample's.
+    /// Every mutant listed in scope, run or not, in the tool's order. The
+    /// counts are `tally`'s, so they cannot disagree with the list.
     Scored {
-        killed: u32,
-        survived: u32,
-        timeout: u32,
-        unviable: u32,
-        unsampled: u32,
+        mutants: Vec<MutantReport>,
     },
     NoMutants,
     Errored {
         reason: String,
     },
+}
+
+impl ScoreOutcome {
+    /// The counts of a score; `None` when nothing was scored.
+    pub fn tally(&self) -> Option<Tally> {
+        match self {
+            ScoreOutcome::Scored { mutants } => Some(tally(mutants)),
+            ScoreOutcome::NoMutants | ScoreOutcome::Errored { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
