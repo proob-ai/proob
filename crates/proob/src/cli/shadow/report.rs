@@ -4,7 +4,8 @@
 //! discovery there, and the latest local runs in
 //! `proob/.cache/results/results.jsonl` whose content and binding hashes
 //! match the files as they are now (a run of an older version of the
-//! property or its test does not count). Nothing is asked of GitHub: in
+//! property or its test does not count; for a score, which mutates the code in
+//! scope, neither does one of older code). Nothing is asked of GitHub: in
 //! shadow every property reads `Proposed`, because no one has approved it.
 //!
 //! The JSON (`--json`, and `report.json` beside the shadow) is stable,
@@ -19,9 +20,11 @@
 //!       "severity": "low" | "medium" | "high" | "critical", "rationale",
 //!       "result": { "state": "no_test" | "not_run" | "passes" (cases?, seed)
 //!                   | "checks" | "fails" (input, seed?, cases?) | "errored" (reason) },
-//!       "strength": { "state": "not_scored" | "not_measured" | "can_fail" (killed, mutants, unsampled?)
-//!                   | "cannot_fail" (mutants) | "none_killed_in_sample" (mutants, unsampled)
-//!                   | "nothing_to_mutate" | "errored" (reason) },
+//!       "strength": { "state": "not_scored" | "not_measured"
+//!                   | "can_fail" (killed, mutants, survived, unsampled?, kill_floor? when below it)
+//!                   | "cannot_fail" (mutants) | "none_killed_in_sample" (mutants, unsampled, timeout?)
+//!                   | "none_killed_with_timeouts" (mutants, timeout)
+//!                   | "nothing_to_mutate" (unviable?, unsampled?) | "errored" (reason) },
 //!       "line": "<the terminal line>" } ],
 //!   "make_it_real": [ "<step line>", ... ], "adopted_branch": "<branch>" | null }
 //! ```
@@ -37,21 +40,24 @@
 //! `unsampled` is present only on a sampled score: that many mutants in scope
 //! were listed and not run (`max_mutants`), and `killed` of `mutants` is the
 //! sample's. A sample that kills nothing is `none_killed_in_sample`, never
-//! `cannot_fail`: the mutants not run may be the ones the test reads.
+//! `cannot_fail`: the mutants not run may be the ones the test reads. Nor is a
+//! score where some mutants timed out: `strength` has the rule.
 use crate::cli::adapters::{Discovered, discover};
 use crate::cli::backend::with_offline_backend;
 use crate::cli::error::CliError;
 use crate::cli::hash::hashes;
+use crate::cli::run::score_command;
 use crate::cli::shadow::place::UNCOMMITTED;
+use crate::cli::strength::{Strength, current as current_score, one_line, records};
 use crate::cli::vocab::plural;
 use crate::cli::workspace::{LoadedProperty, Workspace};
 use proob_adapters::Language;
+use proob_core::types::Kind;
 use proob_effects::github::{GITHUB, Origin, ssh_host};
 use proob_facts::config::Config;
 use proob_facts::evidence::{EvidenceKind, OutcomeRecord, Replay, not_tested};
-use proob_facts::paths::RESULTS_DIR;
 use proob_facts::property::SeverityName;
-use proob_facts::results::{RESULTS_FILE, RunResultRecord, parse_results};
+use proob_facts::results::RunResultRecord;
 use serde::Serialize;
 use std::path::Path;
 
@@ -86,34 +92,6 @@ pub enum Outcome {
     },
 }
 
-/// Whether the bound test can fail: its latest local mutation score.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum Strength {
-    NotScored,
-    /// This proob has no strength measure for the check's language.
-    NotMeasured,
-    CanFail {
-        killed: u32,
-        mutants: u32,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        unsampled: Option<u32>,
-    },
-    /// Every mutant in scope ran and none was killed.
-    CannotFail {
-        mutants: u32,
-    },
-    /// A sample ran and killed none; `unsampled` more were not run.
-    NoneKilledInSample {
-        mutants: u32,
-        unsampled: u32,
-    },
-    NothingToMutate,
-    Errored {
-        reason: String,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
@@ -125,6 +103,8 @@ pub struct Row {
     /// The newest check run errored, whatever `outcome` shows of an earlier one.
     pub errored_last: bool,
     pub strength: Strength,
+    /// What the check is; a test when there is none yet.
+    pub kind: Kind,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -172,12 +152,6 @@ pub fn ranked(mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
-/// The local results, oldest first; a line that does not parse is skipped.
-fn records(work: &Path) -> Vec<RunResultRecord> {
-    let text = std::fs::read_to_string(work.join(RESULTS_DIR).join(RESULTS_FILE)).unwrap_or_default();
-    parse_results(&text).filter_map(|(_, r)| r.ok()).collect()
-}
-
 fn row(
     ws: &Workspace,
     config: &Config,
@@ -185,6 +159,7 @@ fn row(
     records: &[RunResultRecord],
     p: &LoadedProperty,
 ) -> Result<Row, CliError> {
+    let kind = d.and_then(|d| d.binding(p.id)).map_or(Kind::Test, |(_, b)| b.kind);
     let (outcome, errored_last, strength) = match d.filter(|d| d.binding(p.id).is_some()) {
         None => (Outcome::NoTest, false, Strength::NotScored),
         Some(d) => {
@@ -199,15 +174,14 @@ fn row(
                 })
                 .collect();
             let primary = primary(&current);
-            let score = current.iter().rfind(|r| r.kind == EvidenceKind::Score);
-            let unscored = match d.binding(p.id) {
+            let strength = match d.binding(p.id) {
                 Some((adapter, _)) if adapter.language() == Language::Go => Strength::NotMeasured,
-                _ => Strength::NotScored,
+                _ => current_score(records, &h, config.kill_floor),
             };
             (
                 primary.map_or(Outcome::NotRun, |r| outcome_of(&r.outcome, r.replay.as_ref())),
                 errored_last(&current),
-                score.map_or(unscored, |r| strength_of(&r.outcome)),
+                strength,
             )
         }
     };
@@ -220,6 +194,7 @@ fn row(
         outcome,
         errored_last,
         strength,
+        kind,
     })
 }
 
@@ -256,32 +231,6 @@ pub fn outcome_of(o: &OutcomeRecord, replay: Option<&Replay>) -> Outcome {
         OutcomeRecord::NoViolation => Outcome::Checks { within_bounds: false },
         OutcomeRecord::Errored { reason } => Outcome::Errored { reason: one_line(reason) },
         OutcomeRecord::Scored { .. } | OutcomeRecord::NoMutants => Outcome::NotRun,
-    }
-}
-
-pub fn strength_of(o: &OutcomeRecord) -> Strength {
-    match o {
-        OutcomeRecord::Scored { killed, survived, timeout, unsampled, .. } => {
-            let unsampled = unsampled.filter(|n| *n > 0);
-            match (killed, killed + survived + timeout, unsampled) {
-                (_, 0, _) => Strength::NothingToMutate,
-                (0, mutants, None) => Strength::CannotFail { mutants },
-                (0, mutants, Some(unsampled)) => Strength::NoneKilledInSample { mutants, unsampled },
-                (k, mutants, unsampled) => Strength::CanFail { killed: *k, mutants, unsampled },
-            }
-        }
-        OutcomeRecord::NoMutants => Strength::NothingToMutate,
-        OutcomeRecord::Errored { reason } => Strength::Errored { reason: one_line(reason) },
-        _ => Strength::NotScored,
-    }
-}
-
-/// Whitespace collapsed, at most 120 characters.
-fn one_line(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(120) {
-        Some((cut, _)) => format!("{}…", &flat[..cut]),
-        None => flat,
     }
 }
 
@@ -336,6 +285,7 @@ pub fn headline(c: &Counts, n: &Next) -> String {
 
 fn result_text(r: &Row) -> String {
     let id = &r.id;
+    let strength = || r.strength.text(r.kind, &score_command("proob --shadow", id, true));
     match &r.outcome {
         Outcome::NoTest => "not run yet: /proob:falsify".to_string(),
         Outcome::NotRun => format!("not run yet: proob --shadow run check {id}"),
@@ -345,13 +295,13 @@ fn result_text(r: &Row) -> String {
                 Some(n) => format!("passes {n} input{} (seed {seed})", plural(*n)),
                 None => format!("passes, input count unknown (seed {seed})"),
             };
-            format!("{passes} · {}", strength_text(id, &r.strength))
+            format!("{passes} · {}", strength())
         }
         Outcome::Checks { within_bounds: false } => {
-            format!("the proof checks locally · {}", strength_text(id, &r.strength))
+            format!("the proof checks locally · {}", strength())
         }
         Outcome::Checks { within_bounds: true } => {
-            format!("verified locally within the harness's bounds · {}", strength_text(id, &r.strength))
+            format!("verified locally within the harness's bounds · {}", strength())
         }
         Outcome::Fails { input, seed: Some(s), cases } => {
             let budget = cases.map_or(String::new(), |n| format!(" --budget {n}"));
@@ -362,34 +312,6 @@ fn result_text(r: &Row) -> String {
             format!("{reason} · retry: proob --shadow run check {id}")
         }
         Outcome::Errored { reason } => format!("could not run: {reason} · retry: proob --shadow run check {id}"),
-    }
-}
-
-fn strength_text(id: &str, s: &Strength) -> String {
-    match s {
-        Strength::NotScored => format!("not scored yet: proob --shadow run score {id}"),
-        Strength::NotMeasured => "proob does not measure this language's tests for strength yet".to_string(),
-        Strength::CanFail { killed, mutants, unsampled } => {
-            format!("test can fail: killed {killed} of {mutants} {}", sampled(*mutants, *unsampled))
-        }
-        Strength::CannotFail { mutants } => {
-            format!("test cannot fail: killed 0 of {mutants} mutants; make it look at the code")
-        }
-        Strength::NoneKilledInSample { mutants, unsampled } => format!(
-            "not shown able to fail: killed 0 of {mutants} {}; the sample may miss the code the test reads: \
-             raise max_mutants in proob/config.toml and rescore: proob --shadow run score {id}",
-            sampled(*mutants, Some(*unsampled))
-        ),
-        Strength::NothingToMutate => "nothing in its scope to mutate".to_string(),
-        Strength::Errored { reason } => format!("score could not run: {reason}"),
-    }
-}
-
-/// "mutants", or for a sampled score what the sample left out.
-fn sampled(mutants: u32, unsampled: Option<u32>) -> String {
-    match unsampled {
-        None => "mutants".to_string(),
-        Some(n) => format!("sampled mutant{} ({n} more in scope not run)", if mutants == 1 { "" } else { "s" }),
     }
 }
 
@@ -602,6 +524,7 @@ mod tests {
             outcome,
             errored_last: false,
             strength,
+            kind: Kind::Test,
         }
     }
 
@@ -666,7 +589,7 @@ mod tests {
             row(Outcome::Fails { input: "x".into(), seed: None, cases: None }, Strength::NotScored),
             row(
                 Outcome::Passes { cases: Some(256), seed: "1".into() },
-                Strength::CanFail { killed: 9, mutants: 12, unsampled: None },
+                Strength::CanFail { killed: 9, mutants: 12, survived: 3, unsampled: None, kill_floor: None },
             ),
             row(Outcome::NoTest, Strength::NotScored),
         ];
@@ -724,36 +647,6 @@ mod tests {
             "0. fix the code or drop the failing property, and check or drop the property with no check result (each line says how) before adopting"
         );
         assert_eq!(s.len(), 4, "{s:?}");
-    }
-
-    #[test]
-    fn scores_read_as_whether_the_test_can_fail() {
-        let scored =
-            |killed, survived| OutcomeRecord::Scored { killed, survived, timeout: 0, unviable: 3, unsampled: None };
-        assert_eq!(strength_of(&scored(9, 3)), Strength::CanFail { killed: 9, mutants: 12, unsampled: None });
-        assert_eq!(strength_of(&scored(0, 4)), Strength::CannotFail { mutants: 4 });
-        assert_eq!(strength_of(&scored(0, 0)), Strength::NothingToMutate);
-        let sample = OutcomeRecord::Scored { killed: 9, survived: 18, timeout: 2, unviable: 1, unsampled: Some(382) };
-        let s = strength_of(&sample);
-        assert_eq!(s, Strength::CanFail { killed: 9, mutants: 29, unsampled: Some(382) });
-        assert_eq!(strength_text("X", &s), "test can fail: killed 9 of 29 sampled mutants (382 more in scope not run)");
-    }
-
-    #[test]
-    fn a_sample_that_kills_nothing_is_not_cannot_fail() {
-        // vaultwarden: 17 of a file's 160 mutants sampled, likely none in the two functions the test calls.
-        let sampled =
-            |unsampled| OutcomeRecord::Scored { killed: 0, survived: 17, timeout: 0, unviable: 13, unsampled };
-        let s = strength_of(&sampled(Some(143)));
-        assert_eq!(s, Strength::NoneKilledInSample { mutants: 17, unsampled: 143 });
-        let text = strength_text("X", &s);
-        assert!(!text.contains("cannot fail"), "{text}");
-        assert!(text.starts_with("not shown able to fail: killed 0 of 17 sampled mutants (143 more in scope not run)"));
-        assert!(text.contains("raise max_mutants") && text.ends_with("proob --shadow run score X"), "{text}");
-        let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json, serde_json::json!({ "state": "none_killed_in_sample", "mutants": 17, "unsampled": 143 }));
-        // a sample of everything is the whole scope
-        assert_eq!(strength_of(&sampled(Some(0))), Strength::CannotFail { mutants: 17 });
     }
 
     #[test]

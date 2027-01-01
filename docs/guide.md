@@ -399,7 +399,7 @@ proob check --base main --head HEAD   # the gate: status plus policy for this ch
 proob run check <id>        # run one property's bound check locally
 proob run check --all       # run every property's check; exit 0 only when each one passed
 proob run check <file>.trace.toml --journals <dir>   # do recorded runs follow a TLA+ spec?
-proob run score <id>        # measure whether that check can fail
+proob run score <id>        # measure whether that check can fail, and list the changes it missed
 proob shadow open           # make or refresh the private copy /proob:try uses, at your last commit
 proob shadow open --uncommitted   # the same with your uncommitted changes and untracked files; no result there counts for a commit
 proob shadow report         # what was tried, what failed, how to make it real
@@ -443,6 +443,26 @@ proptest before 1.7 ignores the seed proob gives it, so there a printed seed doe
 A Go failure can also come from a file rapid stored under `testdata/rapid` earlier. The example then names that file: the seed does not find the failure where the file is missing.
 
 `proob run score` asks for 256 cases per mutant and does not raise that to the test's own count: a check that notices a change with fewer cases is at least that strong. A Python test's own `@settings`, and the Rust tests that ignore proob's count, keep their number there too.
+
+#### What a score tells you
+
+After a passing check that has no current score, `proob run check` prints the command that scores it, and stops once that score is recorded:
+
+```text
+strength  not scored yet: proob run score <id> --record
+```
+
+`proob run score` then says whether the check can fail, and names what it let through: the surviving changes, at most 20 with a count for each function or TLA+ action, and where the changes it did not try are.
+
+| proob says | What it means |
+|---|---|
+| `test can fail: killed K of M viable mutants` | the check caught at least `kill_floor` of the changes |
+| `test cannot fail: killed 0 of M viable mutants` | every change in scope ran to an end, and the check noticed none |
+| `not shown able to fail` | it noticed none, but some were not run or timed out, so it may still be able to |
+| `below kill_floor` | it noticed some, fewer than `kill_floor` in `proob/config.toml` |
+| `no viable mutants` | no change built, so the score says nothing about the check |
+
+A survivor is not always a fault: it may lie in code the rule is not about. proob does not judge that. `--json` adds `mutants`, a list of every change with its file, function, line, edit and result; on a large scope it is long, so send it to a file. Python's mutmut reports no line and no edit, so those are left out. `--record` keeps the counts only.
 
 ## Team use
 

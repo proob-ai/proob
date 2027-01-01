@@ -12,9 +12,10 @@
 //! `mutation::sample` chooses that many by name and the run gets one `--re`
 //! per chosen name, the name escaped and anchored, so cargo-mutants runs
 //! exactly those (its `--re` matches the `--list` names, line and column
-//! included). `unsampled` is the listed count minus the run's
-//! `total_mutants`, so a name listed twice is run twice and counted once
-//! less as unsampled. Every count, and so the kill floor, is the sample's.
+//! included). A listed mutant `outcomes.json` does not name is unsampled; a
+//! name listed twice is run twice. A run that does not fit its listing, or
+//! whose entries do not add up to its own counts, is no score.
+//! Every count, and so the kill floor, is the sample's.
 //! The run takes `--jobs` (`mutation::Limits::jobs_for` on the temporary
 //! directory, where cargo-mutants copies and builds the tree once per job),
 //! with a copy's size measured as `copy_bytes`: the tree as cargo-mutants
@@ -27,9 +28,13 @@ use crate::mutation::sample;
 use crate::rust::tools::{Need, Resolution, resolve};
 use crate::rust::{CheckRef, Features, RustAdapter, parse_check_ref, proptest};
 use crate::target::{per_copy_env, target_base};
-use crate::{AdapterError, Binding, Budget, Score, ScoreOutcome, Seed, ToolVersions, cap, exit_text};
-use proob_facts::parsers::cargo_mutants::{Baseline, MutantsOutcome, parse_list, parse_outcomes};
+use crate::{
+    AdapterError, Binding, Budget, MutantReport, MutantStatus, Score, ScoreOutcome, Seed, Tally, ToolVersions, cap,
+    exit_text, tally,
+};
+use proob_facts::parsers::cargo_mutants::{Baseline, Listed, MutantsOutcome, Ran, parse_listing, parse_outcomes};
 use proob_spawn::Output;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -99,7 +104,7 @@ pub fn plan(
         .env(proptest::DISABLE_FAILURE_PERSISTENCE, "1")
 }
 
-/// Every mutant name the run's filters select, or why they could not be listed.
+/// Every mutant the run's filters select, or why they could not be listed.
 fn list(
     cargo: &Path,
     root: &Path,
@@ -107,8 +112,8 @@ fn list(
     features: &Features,
     files: &[Checked],
     tool_env: &[(OsString, OsString)],
-) -> Result<Vec<String>, String> {
-    parse_list(&listing(list_plan(cargo, root, r, features, files).envs(tool_env))?)
+) -> Result<Vec<Listed>, String> {
+    parse_listing(&listing(list_plan(cargo, root, r, features, files).envs(tool_env))?)
         .map_err(|e| format!("cargo mutants --list --json could not be read: {e}"))
 }
 
@@ -195,7 +200,8 @@ pub fn run(
         return Ok(Score { outcome: ScoreOutcome::NoMutants, tool_versions: tools.versions, jobs: None });
     }
     let seed = Seed::for_scoring(binding.id);
-    let chosen = selectors(&listed, adapter.limits().max_mutants, seed);
+    let names: Vec<String> = listed.iter().map(|m| m.name.clone()).collect();
+    let chosen = selectors(&names, adapter.limits().max_mutants, seed);
     let tmp = tempfile::tempdir().map_err(|e| AdapterError::Temp { message: e.to_string() })?;
     let jobs =
         adapter.limits().jobs_for(&std::env::temp_dir(), copy_bytes(&root, &target_base(&root, adapter.tool_env())?));
@@ -219,8 +225,11 @@ pub fn run(
         Err(e) => return Ok(errored(format!("cargo-mutants did not run: {e}"), tools.versions)),
     };
     let outcomes = std::fs::read_to_string(tmp.path().join(OUTCOMES_FILE)).ok().map(|text| parse_outcomes(&text));
-    let in_scope = u32::try_from(listed.len()).unwrap_or(u32::MAX);
-    Ok(Score { outcome: outcome_of(&out, outcomes, in_scope), tool_versions: tools.versions, jobs: Some(jobs) })
+    Ok(Score {
+        outcome: outcome_of(&out, outcomes, adapter.root(), &listed),
+        tool_versions: tools.versions,
+        jobs: Some(jobs),
+    })
 }
 
 /// Names cargo-mutants leaves out of a copy of the tree.
@@ -253,12 +262,13 @@ fn errored(reason: String, tool_versions: ToolVersions) -> Score {
     Score { outcome: ScoreOutcome::Errored { reason }, tool_versions, jobs: None }
 }
 
-/// Exit code and `outcomes.json` to an outcome, with `in_scope` mutants
-/// listed before the run; anything incomplete is `Errored`.
+/// Exit code and `outcomes.json` to an outcome, with the mutants `listed`
+/// under the adapter's `root` before the run; anything incomplete is `Errored`.
 pub fn outcome_of(
     out: &Output,
     outcomes: Option<Result<MutantsOutcome, proob_facts::error::ParseError>>,
-    in_scope: u32,
+    root: &Path,
+    listed: &[Listed],
 ) -> ScoreOutcome {
     let tail = || cap(String::from_utf8_lossy(&out.stderr).trim(), 600);
     match (out.code, outcomes) {
@@ -266,7 +276,7 @@ pub fn outcome_of(
             reason: "baseline failed: the bound test does not pass before any mutation, so nothing can be scored"
                 .into(),
         },
-        (Some(EXIT_SUCCESS | EXIT_FOUND_PROBLEMS | EXIT_TIMEOUT), Some(Ok(o))) => counts(o, in_scope),
+        (Some(EXIT_SUCCESS | EXIT_FOUND_PROBLEMS | EXIT_TIMEOUT), Some(Ok(o))) => scored(&o, root, listed),
         (_, Some(Err(e))) => {
             ScoreOutcome::Errored { reason: format!("cargo-mutants' outcomes.json could not be read: {e}") }
         }
@@ -276,19 +286,100 @@ pub fn outcome_of(
     }
 }
 
-fn counts(o: MutantsOutcome, in_scope: u32) -> ScoreOutcome {
+fn scored(o: &MutantsOutcome, root: &Path, listed: &[Listed]) -> ScoreOutcome {
     match (o.baseline, o.total_mutants) {
         (Baseline::Failed, _) => ScoreOutcome::Errored {
             reason: "baseline failed: the bound test does not pass before any mutation, so nothing can be scored"
                 .into(),
         },
         (_, 0) => ScoreOutcome::NoMutants,
-        _ => ScoreOutcome::Scored {
-            killed: o.caught,
-            survived: o.missed,
-            timeout: o.timeout,
-            unviable: o.unviable,
-            unsampled: in_scope.saturating_sub(o.total_mutants),
+        _ => match reports(o, root, listed) {
+            Ok(mutants) => ScoreOutcome::Scored { mutants },
+            Err(why) => ScoreOutcome::Errored {
+                reason: format!("cargo-mutants' outcomes.json cannot be scored: {why}; it counted {}", o.counts_text()),
+            },
         },
+    }
+}
+
+/// Every listed mutant with what the run made of it, or why the two do not fit.
+fn reports(o: &MutantsOutcome, root: &Path, listed: &[Listed]) -> Result<Vec<MutantReport>, String> {
+    let mut ran: BTreeMap<&str, VecDeque<Ran>> = BTreeMap::new();
+    o.ran.iter().for_each(|(name, fate)| ran.entry(name).or_default().push_back(*fate));
+    let mut status = |m: &Listed| match ran.get_mut(m.name.as_str()).and_then(VecDeque::pop_front) {
+        Some(Ran::Caught) => MutantStatus::Killed,
+        Some(Ran::Missed) => MutantStatus::Survived,
+        Some(Ran::Timeout) => MutantStatus::Timeout,
+        Some(Ran::Unviable) => MutantStatus::Unviable,
+        None => MutantStatus::Unsampled,
+    };
+    let mutants: Vec<MutantReport> = listed.iter().map(|m| MutantReport::listed(root, m, status(m))).collect();
+    if let Some((name, _)) = ran.iter().find(|(_, left)| !left.is_empty()) {
+        return Err(format!("mutant `{name}` ran and was not listed"));
+    }
+    let t = tally(&mutants);
+    let own = Tally { killed: o.caught, survived: o.missed, timeout: o.timeout, unviable: o.unviable, ..t };
+    let all_ran = o.ran.len() == o.total_mutants as usize;
+    if t == own && all_ran { Ok(mutants) } else { Err("its entries do not add up to its counts".to_string()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(name: &str) -> Listed {
+        Listed {
+            name: name.into(),
+            file: "src/a.rs".into(),
+            line: 4,
+            column: 5,
+            edit: "replace f with 0".into(),
+            function: Some("f".into()),
+            diff: String::new(),
+        }
+    }
+
+    fn outcome(names: &[&str], ran: &[(&str, Ran)], missed: u32) -> ScoreOutcome {
+        let o = MutantsOutcome {
+            total_mutants: ran.len() as u32,
+            caught: ran.iter().filter(|(_, r)| *r == Ran::Caught).count() as u32,
+            missed,
+            timeout: 0,
+            unviable: 0,
+            baseline: Baseline::Passed,
+            ran: ran.iter().map(|(n, r)| (n.to_string(), *r)).collect(),
+        };
+        let out = Output { code: Some(EXIT_FOUND_PROBLEMS), stdout: Vec::new(), stderr: Vec::new() };
+        let listed: Vec<Listed> = names.iter().map(|n| listed(n)).collect();
+        outcome_of(&out, Some(Ok(o)), Path::new("services/api"), &listed)
+    }
+
+    #[test]
+    fn every_listed_mutant_keeps_its_place_and_its_fate() {
+        let got = outcome(
+            &["a", "b", "twice", "twice", "c"],
+            &[("twice", Ran::Caught), ("a", Ran::Missed), ("twice", Ran::Missed)],
+            2,
+        );
+        let ScoreOutcome::Scored { mutants } = &got else { panic!("{got:?}") };
+        use MutantStatus::{Killed, Survived, Unsampled};
+        let seen: Vec<MutantStatus> = mutants.iter().map(|m| m.status).collect();
+        assert_eq!(seen, [Survived, Unsampled, Killed, Survived, Unsampled]);
+        assert_eq!(mutants[0].file, "services/api/src/a.rs", "from the repository's root");
+        assert_eq!((mutants[0].symbol.as_deref(), mutants[0].line), (Some("f"), Some(4)));
+        assert_eq!(got.tally(), Some(Tally { killed: 1, survived: 2, unsampled: 2, ..Tally::default() }));
+    }
+
+    #[test]
+    fn a_run_that_does_not_fit_its_listing_or_its_counts_is_no_score_and_keeps_the_counts() {
+        for (names, ran, missed, why) in [
+            (vec!["a"], vec![("a", Ran::Missed), ("b", Ran::Missed)], 2, "`b` ran and was not listed"),
+            (vec!["a"], vec![("a", Ran::Missed), ("a", Ran::Missed)], 2, "`a` ran and was not listed"),
+            (vec!["a", "b"], vec![("a", Ran::Missed)], 2, "do not add up"),
+        ] {
+            let got = outcome(&names, &ran, missed);
+            let ScoreOutcome::Errored { reason } = &got else { panic!("{got:?}") };
+            assert!(reason.contains(why) && reason.contains("0 caught, 2 missed"), "{reason}");
+        }
     }
 }

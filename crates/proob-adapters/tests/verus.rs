@@ -17,7 +17,7 @@ use proob_adapters::verus::score::{Fate, fate};
 use proob_adapters::verus::tools::{Resolution, Toolchain, resolve};
 use proob_adapters::verus::{VerusAdapter, parse_check_ref};
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, ProofMeasure, ScoreOutcome, Seed, TokenProblem,
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, ProofMeasure, ScoreOutcome, Seed, Tally, TokenProblem,
 };
 use proob_core::types::Kind;
 use proob_facts::ulid;
@@ -1068,8 +1068,8 @@ fn the_weak_spec_scores_zero_and_the_meaningful_one_kills() {
     let weak = adapter().score(&fixture(), &binding(&fixture(), B), &paths(&["clamp/src/lib.rs"])).expect("score runs");
     eprintln!("score(smaller) took {:?}", started.elapsed());
     assert_eq!(
-        weak.outcome,
-        ScoreOutcome::Scored { killed: 0, survived: 3, timeout: 0, unviable: 0, unsampled: 0 },
+        weak.outcome.tally(),
+        Some(Tally { killed: 0, survived: 3, timeout: 0, unviable: 0, unsampled: 0 }),
         "{:?}",
         weak.outcome
     );
@@ -1083,8 +1083,8 @@ fn the_weak_spec_scores_zero_and_the_meaningful_one_kills() {
     let strong =
         adapter().score(&fixture(), &binding(&fixture(), A), &paths(&["clamp/src/lib.rs"])).expect("score runs");
     eprintln!("score(clamp) took {:?}", started.elapsed());
-    match strong.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => {
+    match strong.outcome.tally() {
+        Some(Tally { killed, survived, timeout, unviable, unsampled }) => {
             assert!(killed >= 1, "swapping a comparison returns the wrong bound: {killed} killed, {survived} survived");
             assert_eq!(killed + survived, 5, "five mutants of clamp");
             assert_eq!((timeout, unviable, unsampled), (0, 0, 0));
@@ -1108,8 +1108,8 @@ fn the_dispatch_item_and_the_braced_spec_item_score_under_v2() {
         adapter().score(&fixture(), &binding(&fixture(), E), &paths(&["clamp/src/lib.rs"])).expect("score runs");
     eprintln!("score(classify) took {:?}", started.elapsed());
     assert_eq!(
-        classify.outcome,
-        ScoreOutcome::Scored { killed: 2, survived: 0, timeout: 0, unviable: 0, unsampled: 0 },
+        classify.outcome.tally(),
+        Some(Tally { killed: 2, survived: 0, timeout: 0, unviable: 0, unsampled: 0 }),
         "{:?}",
         classify.outcome
     );
@@ -1118,8 +1118,8 @@ fn the_dispatch_item_and_the_braced_spec_item_score_under_v2() {
     let ordered =
         adapter().score(&fixture(), &binding(&fixture(), F), &paths(&["clamp/src/lib.rs"])).expect("score runs");
     eprintln!("score(ordered) took {:?}", started.elapsed());
-    match ordered.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => {
+    match ordered.outcome.tally() {
+        Some(Tally { killed, survived, timeout, unviable, unsampled }) => {
             assert!(killed >= 1, "{killed} killed, {survived} survived");
             assert_eq!(killed + survived, 3, "three mutants of ordered");
             assert_eq!((timeout, unviable, unsampled), (0, 0, 0));
@@ -1135,8 +1135,8 @@ fn the_mutant_cap_leaves_the_rest_unsampled() {
     }
     let capped = adapter().with_max_mutants(1);
     let out = capped.score(&fixture(), &binding(&fixture(), A), &paths(&["clamp/src/lib.rs"])).expect("score runs");
-    match out.outcome {
-        ScoreOutcome::Scored { killed, survived, unsampled, .. } => {
+    match out.outcome.tally() {
+        Some(Tally { killed, survived, unsampled, .. }) => {
             assert_eq!(killed + survived, 1);
             assert_eq!(unsampled, 4);
         }

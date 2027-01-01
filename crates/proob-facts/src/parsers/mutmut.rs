@@ -113,6 +113,15 @@ impl MutmutCounts {
     }
 }
 
+/// The function (`merge`) or method (`TokenBucket.__init__`) a mutant's key
+/// names, as the module doc spells keys; `None` for any other shape.
+pub fn symbol_of_key(key: &str) -> Option<String> {
+    let (function, _) = key.rsplit_once("__mutmut_")?;
+    let name = function.rsplit('.').next()?;
+    let method = name.strip_prefix("xǁ").map(|path| path.replace('ǁ', "."));
+    method.or_else(|| name.strip_prefix("x_").map(str::to_string))
+}
+
 #[derive(Deserialize)]
 struct Raw {
     exit_code_by_key: BTreeMap<String, Option<i64>>,
@@ -151,6 +160,20 @@ mod tests {
         assert_eq!(c.interrupted, 1);
         assert_eq!(c.total(), 10);
         assert_eq!(c.plus(c).total(), 20);
+    }
+
+    #[test]
+    fn a_key_names_its_function_or_its_method() {
+        for (key, symbol) in [
+            ("interval.merge.x_merge__mutmut_1", Some("merge")),
+            ("interval.count.x_count_covering__mutmut_12", Some("count_covering")),
+            ("interval.bucket.xǁTokenBucketǁ__init____mutmut_1", Some("TokenBucket.__init__")),
+            ("m.x__priv__mutmut_1", Some("_priv")),
+            ("m.x_f", None),
+            ("m.f__mutmut_1", None),
+        ] {
+            assert_eq!(symbol_of_key(key).as_deref(), symbol, "{key}");
+        }
     }
 
     #[test]

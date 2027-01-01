@@ -41,7 +41,7 @@ use crate::kani::settings::refusal;
 use crate::kani::tools::{Resolution, Toolchain, resolve};
 use crate::kani::{CheckRef, KaniAdapter, parse_check_ref};
 use crate::label::Label;
-use crate::mutation::sample;
+use crate::mutation::{placed, sample};
 use crate::rust::Features;
 use crate::rust::discover::crates;
 use crate::rust::scan::{Bound, scan};
@@ -50,7 +50,7 @@ use crate::rust::tools::{self as rust_tools, Need};
 use crate::target::target_base;
 use crate::verus::check::lock;
 use crate::verus::score::{BASELINE_TIMEOUT, MIN_MUTANT_TIMEOUT, TIMEOUT_MULTIPLIER, copy_tree};
-use crate::{AdapterError, Binding, CheckOutcome, Score, ScoreOutcome, Seed, ToolVersions};
+use crate::{AdapterError, Binding, CheckOutcome, MutantReport, MutantStatus, Score, ScoreOutcome, Seed, ToolVersions};
 use proob_facts::parsers::cargo_mutants::{Listed, parse_listing};
 use proob_facts::parsers::kani::{Class, Failure, classify};
 use proob_spawn::{Output, SpawnError};
@@ -77,6 +77,17 @@ pub enum Fate {
     Survived,
     Timeout,
     Unviable,
+}
+
+impl From<Fate> for MutantStatus {
+    fn from(f: Fate) -> MutantStatus {
+        match f {
+            Fate::Killed => MutantStatus::Killed,
+            Fate::Survived | Fate::Safety => MutantStatus::Survived,
+            Fate::Timeout => MutantStatus::Timeout,
+            Fate::Unviable => MutantStatus::Unviable,
+        }
+    }
 }
 
 /// Pure: the fate of a finished run's class and exit code.
@@ -113,16 +124,17 @@ pub fn fate(run: Result<&Output, &SpawnError>, sarif: Option<&str>, harness: &st
     }
 }
 
-/// Pure: the counts of a sample, safety folded into survived.
-pub fn scored(fates: &[Fate], unsampled: u32) -> ScoreOutcome {
-    let count = |f: &[Fate]| fates.iter().filter(|x| f.contains(x)).count() as u32;
-    ScoreOutcome::Scored {
-        killed: count(&[Fate::Killed]),
-        survived: count(&[Fate::Survived, Fate::Safety]),
-        timeout: count(&[Fate::Timeout]),
-        unviable: count(&[Fate::Unviable]),
-        unsampled,
-    }
+/// What a survivor only a safety check failed on says of itself.
+pub const SAFETY_ONLY: &str = "only a Kani safety check failed, not the harness's assertion";
+
+/// Pure: every mutant under the adapter's `root`, with the fates of the
+/// `chosen` ones; safety is a survivor that says so.
+pub fn scored(root: &Path, all: &[Listed], chosen: &[usize], fates: &[Fate]) -> ScoreOutcome {
+    let report = |(m, fate): (&Listed, Option<Fate>)| MutantReport {
+        detail: (fate == Some(Fate::Safety)).then(|| SAFETY_ONLY.to_string()),
+        ..MutantReport::listed(root, m, fate.map_or(MutantStatus::Unsampled, MutantStatus::from))
+    };
+    ScoreOutcome::Scored { mutants: all.iter().zip(placed(all.len(), chosen, fates)).map(report).collect() }
 }
 
 /// Where harness code sits under the adapter root, root-relative.
@@ -298,8 +310,8 @@ pub fn run(
             Err(e) => return Ok(errored(format!("mutant {} did not run: {e}", m.name), versions)),
         }
     }
-    let unsampled = u32::try_from(kept.len() - chosen.len()).unwrap_or(u32::MAX);
-    Ok(Score { outcome: scored(&fates, unsampled), tool_versions: versions, jobs: None })
+    let outcome = scored(adapter.root(), &kept, &chosen, &fates);
+    Ok(Score { outcome, tool_versions: versions, jobs: None })
 }
 
 /// Every mutant in the scope files, or why they could not be listed. The
@@ -458,9 +470,23 @@ mod tests {
     #[test]
     fn safety_is_counted_as_survived_and_unviable_apart() {
         let fates = [Fate::Killed, Fate::Safety, Fate::Survived, Fate::Unviable, Fate::Timeout, Fate::Killed];
-        assert_eq!(
-            scored(&fates, 3),
-            ScoreOutcome::Scored { killed: 2, survived: 2, timeout: 1, unviable: 1, unsampled: 3 }
-        );
+        let at = |line| Listed {
+            name: format!("src/lib.rs:{line}:5: replace f with 0"),
+            file: "src/lib.rs".into(),
+            line,
+            column: 5,
+            edit: "replace f with 0".into(),
+            function: Some("f".into()),
+            diff: String::new(),
+        };
+        let all: Vec<Listed> = (1..=9).map(at).collect();
+        let outcome = scored(Path::new("services/api"), &all, &[0, 1, 2, 4, 6, 8], &fates);
+        let counts = crate::Tally { killed: 2, survived: 2, timeout: 1, unviable: 1, unsampled: 3 };
+        assert_eq!(outcome.tally(), Some(counts));
+        let ScoreOutcome::Scored { mutants } = outcome else { unreachable!("it has a tally") };
+        assert_eq!((mutants[1].status, mutants[1].detail.as_deref()), (MutantStatus::Survived, Some(SAFETY_ONLY)));
+        assert_eq!((mutants[2].status, &mutants[2].detail), (MutantStatus::Survived, &None));
+        assert_eq!((mutants[3].status, mutants[3].line), (MutantStatus::Unsampled, Some(4)));
+        assert!(mutants.iter().all(|m| m.file == "services/api/src/lib.rs"), "{mutants:?}");
     }
 }

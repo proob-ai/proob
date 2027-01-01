@@ -29,6 +29,12 @@ pub const OPERATOR_SET: &str = "tla-spec-mutants-v1";
 pub struct Mutant {
     /// `<module>:<line>:<column>: <edit>`, unique within a module.
     pub name: String,
+    /// The definition the edit is in: an action, or an operator it uses.
+    pub definition: String,
+    /// 1-based position of the edit, as `column`.
+    pub line: usize,
+    pub column: usize,
+    pub edit: String,
     pub range: Range<usize>,
     pub replacement: String,
 }
@@ -43,20 +49,23 @@ impl Mutant {
 pub fn mutants(text: &str, module: &str, roots: &[String], excluded: &[String]) -> Vec<Mutant> {
     let m = masked(text);
     let defs = definitions(&m);
-    let mut edits: Vec<(Range<usize>, String, String)> = reachable(&defs, &m, roots, excluded)
+    let mut edits: Vec<(usize, Edit)> = reachable(&defs, &m, roots, excluded)
         .into_iter()
         .flat_map(|d| {
             let body = defs[d].body.clone();
             [swaps(&m, body.clone()), steps(&m, body.clone()), truths(&m, body.clone()), conjuncts(text, &m, body)]
                 .concat()
+                .into_iter()
+                .map(move |e| (d, e))
         })
         .collect();
-    edits.sort_by_key(|(r, _, _)| (r.start, r.end));
+    edits.sort_by_key(|(_, (r, _, _))| (r.start, r.end));
     edits
         .into_iter()
-        .map(|(range, replacement, what)| {
-            let (line, col) = position(text, range.start);
-            Mutant { name: format!("{module}:{line}:{col}: {what}"), range, replacement }
+        .map(|(d, (range, replacement, edit))| {
+            let (line, column) = position(text, range.start);
+            let name = format!("{module}:{line}:{column}: {edit}");
+            Mutant { name, definition: defs[d].name.clone(), line, column, edit, range, replacement }
         })
         .collect()
 }
@@ -315,10 +324,21 @@ mod tests {
     fn only_what_the_roots_reach_is_mutated() {
         let text = "---- MODULE M ----\nInit == x = 0\nA == x' = x + 1\nB == x < 3\nNext == A /\\ B\nSpec == Init /\\ [][Next]_x\nInv == x < 5\n====\n";
         let roots = ["Spec".to_string()];
-        let names: Vec<String> = mutants(text, "M.tla", &roots, &["Init".to_string(), "Inv".to_string()])
-            .into_iter()
-            .map(|m| m.name)
-            .collect();
-        assert_eq!(names, vec!["M.tla:3:13: replace + 1 with - 1", "M.tla:4:8: replace < with <="]);
+        let found: Vec<(String, String, usize, usize, String)> =
+            mutants(text, "M.tla", &roots, &["Init".to_string(), "Inv".to_string()])
+                .into_iter()
+                .map(|m| (m.name, m.definition, m.line, m.column, m.edit))
+                .collect();
+        let at = |name: &str, definition: &str, line, column, edit: &str| {
+            (name.to_string(), definition.to_string(), line, column, edit.to_string())
+        };
+        assert_eq!(
+            found,
+            [
+                at("M.tla:3:13: replace + 1 with - 1", "A", 3, 13, "replace + 1 with - 1"),
+                at("M.tla:4:8: replace < with <=", "B", 4, 8, "replace < with <="),
+            ],
+            "each names the action it is in"
+        );
     }
 }

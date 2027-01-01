@@ -23,7 +23,8 @@ use proob_adapters::python::tools::{MUTMUT, Need, Resolution, pinned, resolve};
 use proob_adapters::python::{PythonAdapter, check, parse_check_ref, score};
 use proob_adapters::rust::score::Outside;
 use proob_adapters::{
-    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, Count, ScoreOutcome, Seed, TokenProblem, Witness,
+    Adapter, AdapterError, Binding, Budget, Cases, CheckOutcome, Count, ScoreOutcome, Seed, Tally, TokenProblem,
+    Witness,
 };
 use proob_facts::parsers::mutmut::{counts, parse_meta};
 use proob_facts::ulid;
@@ -470,15 +471,12 @@ fn captured_meta_files_count_as_the_adapter_scores_them() {
     };
     let merge = meta("merge.py.meta");
     assert_eq!((merge.killed, merge.total()), (21, 21));
-    assert_eq!(
-        score::scored(merge),
-        ScoreOutcome::Scored { killed: 21, survived: 0, timeout: 0, unviable: 0, unsampled: 0 }
-    );
+    assert_eq!(score::unmeasured(merge), None, "a score");
     let bucket = meta("bucket.py.meta");
     assert_eq!((bucket.no_tests, bucket.total()), (12, 12), "methods are keyed with ǁ and counted like functions");
     assert_eq!(
-        score::scored(bucket),
-        ScoreOutcome::Errored { reason: score::NOT_TRACED.to_string() },
+        score::unmeasured(bucket),
+        Some(ScoreOutcome::Errored { reason: score::NOT_TRACED.to_string() }),
         "no mutant traced to the test: not a score"
     );
     let count = meta("count.py.meta");
@@ -825,7 +823,7 @@ fn a_sample_that_misses_the_code_the_test_runs_says_so_and_how_to_sample_more() 
         assert!(reason.contains(part), "{part}: {reason}");
     }
     let all = scored(&files, ".", "", 100, "calc.py");
-    assert!(matches!(all, ScoreOutcome::Scored { killed: 1.., unsampled: 0, .. }), "what it advises works: {all:?}");
+    assert!(matches!(all.tally(), Some(Tally { killed: 1.., unsampled: 0, .. })), "what it advises works: {all:?}");
 }
 
 #[test]
@@ -842,7 +840,12 @@ fn a_test_that_runs_no_mutated_code_names_every_cause_and_guesses_none() {
         }
     }
     let moved = scored(&deeper, "lib", "lib", 30, "lib/calc.py");
-    assert!(matches!(moved, ScoreOutcome::Scored { killed: 1.., .. }), "what it advises works: {moved:?}");
+    assert!(matches!(moved.tally(), Some(Tally { killed: 1.., .. })), "what it advises works: {moved:?}");
+    let ScoreOutcome::Scored { mutants } = &moved else { unreachable!("it has counts") };
+    assert!(
+        mutants.iter().all(|m| m.file == "lib/calc.py" && m.symbol.as_deref() == Some("one")),
+        "the path is the repository's, not the adapter root's: {mutants:?}"
+    );
 }
 
 /// Around five seconds: mutmut copies the fixture, maps the test to the
@@ -853,8 +856,8 @@ fn the_killing_property_scores_at_least_one_kill_with_the_pinned_mutmut() {
     let scored =
         adapter().score(&fixture(), &binding(&fixture(), A), &paths(&["interval/merge.py"])).expect("score runs");
     eprintln!("score(merge) took {:?}", started.elapsed());
-    match scored.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled: 0 } => {
+    match scored.outcome.tally() {
+        Some(Tally { killed, survived, timeout, unviable, unsampled: 0 }) => {
             assert!(killed >= 1, "the property kills mutants of merge: {killed}");
             assert!(killed + survived >= 10, "merge.py has mutants: {killed} + {survived}");
             assert_eq!((timeout, unviable), (0, 0));
@@ -875,8 +878,8 @@ fn a_capped_score_runs_exactly_the_sample_and_reports_the_rest_unsampled() {
     let capped = adapter().with_limits(Limits { max_mutants: 5, jobs: Some(2) });
     let b = binding(&fixture(), A);
     let scored = capped.score(&fixture(), &b, &paths(&["interval/merge.py"])).expect("score runs");
-    match scored.outcome {
-        ScoreOutcome::Scored { killed, survived, timeout, unviable, unsampled } => {
+    match scored.outcome.tally() {
+        Some(Tally { killed, survived, timeout, unviable, unsampled }) => {
             assert_eq!(killed + survived + timeout + unviable, 5, "exactly the sample ran and was counted");
             assert!(unsampled >= 5, "merge.py has more mutants than the cap: {unsampled}");
         }
