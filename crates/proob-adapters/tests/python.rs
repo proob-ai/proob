@@ -722,6 +722,35 @@ fn a_fixture_that_raises_is_errored_not_a_counterexample() {
 }
 
 #[test]
+fn hypothesis_generator_exhaustion_is_errored_not_a_counterexample() {
+    let health_check = errored(check_bound(
+        "from hypothesis import assume\n",
+        "@given(st.integers())\ndef test_bound(x):\n    assume(False)\n",
+        Cases::Exactly(Budget(32)),
+    ));
+    assert!(health_check.contains("test_bound") && health_check.contains("FailedHealthCheck"), "{health_check}");
+
+    let unsatisfiable = errored(check_bound(
+        "from hypothesis import HealthCheck, assume\n",
+        "@settings(suppress_health_check=[HealthCheck.filter_too_much])\n@given(st.integers())\ndef test_bound(x):\n    assume(False)\n",
+        Cases::Exactly(Budget(32)),
+    ));
+    assert!(unsatisfiable.contains("test_bound") && unsatisfiable.contains("Unsatisfiable"), "{unsatisfiable}");
+
+    let real_failure = check_bound(
+        "from hypothesis import assume\n",
+        "@given(st.integers(0, 100))\ndef test_bound(x):\n    assume(x > 0)\n    assert x < 10\n",
+        Cases::Exactly(Budget(64)),
+    );
+    match real_failure {
+        CheckOutcome::Counterexample { witness: Witness::Full(text), .. } => {
+            assert!(text.contains("x=10"), "{text}");
+        }
+        other => panic!("valid input failing assert must remain Counterexample, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_test_module_that_does_not_import_is_a_runner_error_not_a_pass() {
     let copy = copy_fixture();
     edit(copy.path(), "tests/test_props.py", |t| {

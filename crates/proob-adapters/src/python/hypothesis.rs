@@ -185,6 +185,36 @@ pub fn parse_records(text: &str) -> Vec<Ran> {
 /// The lines Hypothesis puts in front of the shrunk input, by version
 /// (6.169 says `Failing test case:`; earlier releases `Falsifying example:`).
 const INPUT_MARKS: [&str; 3] = ["Failing test case:", "Falsifying example:", "Falsifying explicit example:"];
+/// Hypothesis exceptions raised when generation could not proceed without
+/// finding a failing input.
+const GAVE_UP_ERRORS: [&str; 2] = ["hypothesis.errors.FailedHealthCheck", "hypothesis.errors.Unsatisfiable"];
+
+/// Why a failed case is no counterexample: Hypothesis raised
+/// `FailedHealthCheck` or `Unsatisfiable` without finding a failing input. A
+/// failure that carries a failing example mark (`Failing test case:`,
+/// `Falsifying example:`, `Falsifying explicit example:`) still broke the
+/// property and returns `None`.
+pub fn gave_up(message: &str, body: &str) -> Option<String> {
+    if has_input(message, body) {
+        return None;
+    }
+    let line = reason(message, body);
+    let (error, detail) = GAVE_UP_ERRORS.iter().find_map(|prefix| {
+        let rest = line.strip_prefix(prefix)?;
+        if rest.is_empty() { Some((*prefix, "")) } else { rest.strip_prefix(':').map(|d| (*prefix, d.trim())) }
+    })?;
+    let name = error.rsplit('.').next().unwrap_or(error);
+    if detail.is_empty() {
+        Some(format!("Hypothesis raised {name} without finding a failing input"))
+    } else {
+        Some(format!("Hypothesis raised {name}: {detail}"))
+    }
+}
+
+fn has_input(message: &str, body: &str) -> bool {
+    let marked = |text: &str| clean_lines(text).iter().any(|l| INPUT_MARKS.iter().any(|m| l.starts_with(m)));
+    marked(message) || marked(body)
+}
 
 /// The witness text for a failed case: for a Hypothesis failure, the shrunk
 /// arguments and the failure's first line (`takes=[6]; AssertionError: took 6
@@ -279,6 +309,41 @@ mod tests {
     fn plain_failure_yields_its_first_line() {
         assert_eq!(witness_text("assert 1 == 2\n +  where 1 = f()", ""), "assert 1 == 2");
         assert_eq!(witness_text("", "E   AssertionError\n"), "AssertionError");
+    }
+
+    #[test]
+    fn hypothesis_health_check_and_unsatisfiable_without_example_are_gave_up() {
+        let hc = "hypothesis.errors.FailedHealthCheck: It looks like this test is filtering out a lot of inputs.\n\nMore details";
+        assert!(
+            gave_up(hc, "").is_some_and(|w| w.contains("FailedHealthCheck") && w.contains("filtering out a lot")),
+            "{:?}",
+            gave_up(hc, "")
+        );
+
+        let unsat = "hypothesis.errors.Unsatisfiable: Unable to satisfy assumptions of test_x.";
+        assert!(
+            gave_up(unsat, "").is_some_and(|w| w.contains("Unsatisfiable") && w.contains("Unable to satisfy")),
+            "{:?}",
+            gave_up(unsat, "")
+        );
+
+        assert!(
+            gave_up("", "E   hypothesis.errors.Unsatisfiable: Unable to satisfy assumptions\n").is_some(),
+            "fallback to body E line"
+        );
+        assert!(gave_up("hypothesis.errors.FailedHealthCheck", "").is_some());
+
+        // Raised on a concrete input (with Failing test case / Falsifying example): stays Counterexample.
+        let on_input = "hypothesis.errors.Unsatisfiable: raised inside test\nFailing test case: test_x(\n    x=0,\n)";
+        assert_eq!(gave_up(on_input, ""), None);
+        let legacy_on_input =
+            "hypothesis.errors.FailedHealthCheck: raised inside test\nFalsifying example: test_x(\n    x=0,\n)";
+        assert_eq!(gave_up(legacy_on_input, ""), None);
+
+        // Genuine failures without Hypothesis generator errors stay Counterexample.
+        assert_eq!(gave_up(MESSAGE, ""), None);
+        assert_eq!(gave_up("assert 1 == 2", ""), None);
+        assert_eq!(gave_up("ValueError: bad input", ""), None);
     }
 
     #[test]

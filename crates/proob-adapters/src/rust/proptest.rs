@@ -52,6 +52,32 @@ pub fn given_count(printed: &str, given: Budget) -> Count {
 
 const INPUT_MARK: &str = "minimal failing input:";
 const WHY_MARK: &str = "Test failed:";
+const ABORT_MARK: &str = "Test aborted:";
+
+/// Why a failed case is no counterexample: proptest aborted the run
+/// (`Test aborted: ...`, for example too many global or local rejects from
+/// `prop_assume!` or `prop_filter`) without finding a failing input. A failure
+/// carrying `minimal failing input:` (or `Test failed:`) still broke the
+/// property and returns `None`.
+pub fn gave_up(message: &str, body: &str) -> Option<String> {
+    if body.contains(INPUT_MARK) || message.contains(INPUT_MARK) || why(body).is_some() || why(message).is_some() {
+        return None;
+    }
+    let detail = abort_reason(body).or_else(|| abort_reason(message))?;
+    if detail.is_empty() {
+        Some("proptest aborted the test without finding a counterexample".to_string())
+    } else if detail.contains("rejects") {
+        Some(format!(
+            "proptest aborted ({detail}): too many inputs were rejected; generate valid ones instead of filtering"
+        ))
+    } else {
+        Some(format!("proptest aborted: {detail}"))
+    }
+}
+
+fn abort_reason(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| l.trim_start().strip_prefix(ABORT_MARK)).map(|rest| rest.trim().trim_end_matches('.'))
+}
 
 /// The witness text for a failed case: for a proptest failure, the shrunk
 /// input and the reason (`x = 1, (lo, hi) = (0, 0); clamp_to(1, 0, 0) = 1`);
@@ -158,5 +184,31 @@ mod tests {
             "assertion `left == right` failed; left: 1; right: 2"
         );
         assert_eq!(witness_text("short", ""), "short");
+    }
+
+    #[test]
+    fn proptest_abort_without_failing_input_is_gave_up() {
+        let global = "thread 't' panicked at tests/props.rs:5:1:\nTest aborted: Too many global rejects\n\tsuccesses: 0\n\tlocal rejects: 0\n\tglobal rejects: 1024\n";
+        let why = gave_up("thread 't' panicked", global).expect("abort");
+        assert!(why.contains("Too many global rejects") && why.contains("generate valid ones"), "{why}");
+
+        let local = "Test aborted: Too many local rejects\n\tsuccesses: 0\n";
+        assert!(gave_up("", local).is_some_and(|w| w.contains("Too many local rejects")));
+
+        let other = "Test aborted: Giving up after 10000 child processes crashed.\n";
+        assert_eq!(
+            gave_up("", other).as_deref(),
+            Some("proptest aborted: Giving up after 10000 child processes crashed")
+        );
+
+        assert!(gave_up("Test aborted: Too many global rejects", "").is_some(), "fallback to message");
+
+        // A genuine failing input must never be hidden as an abort, even if shrinking
+        // or the failure reason itself mentions `Test aborted:`.
+        let real_fail = "thread 't' panicked at tests/props.rs:5:1:\nTest failed: Test aborted: bad at tests/props.rs:8.\nminimal failing input: x = 1\n";
+        assert_eq!(gave_up("", real_fail), None);
+        let abort_with_input = "Test aborted: shrinking stopped\nminimal failing input: x = 1\n";
+        assert_eq!(gave_up("", abort_with_input), None);
+        assert_eq!(gave_up("", "assertion `left == right` failed\n  left: 1\n right: 2\n"), None);
     }
 }

@@ -173,10 +173,15 @@ fn errored(reason: String, tool_versions: ToolVersions) -> Check {
 pub fn outcome_of(report: &JUnitReport, r: &CheckRef, ran: Count, seed: Seed, policy: WitnessPolicy) -> CheckOutcome {
     match report.case(r.binary_id.as_str(), r.test_path.as_str()).map(|c| &c.status) {
         Some(CaseStatus::Passed) => CheckOutcome::NoCounterexample { ran, replay: seed },
-        Some(CaseStatus::Failed { message, body }) => CheckOutcome::Counterexample {
-            witness: Witness::new(policy, &proptest::witness_text(message, body)),
-            count: ran,
-            replay: seed,
+        Some(CaseStatus::Failed { message, body }) => match proptest::gave_up(message, body) {
+            None => CheckOutcome::Counterexample {
+                witness: Witness::new(policy, &proptest::witness_text(message, body)),
+                count: ran,
+                replay: seed,
+            },
+            Some(why) => CheckOutcome::Errored {
+                reason: format!("bound test `{}` has no result: {}", r.test_path.as_str(), cap(&why, 600)),
+            },
         },
         Some(CaseStatus::Errored { message, .. }) => CheckOutcome::Errored {
             reason: format!(
@@ -214,6 +219,35 @@ mod tests {
             CheckOutcome::Errored { reason } => {
                 assert!(reason.contains("signal 9") && reason.contains("m::t"), "{reason}")
             }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_proptest_abort_is_errored_and_a_failing_input_stays_counterexample() {
+        let aborted = parse_junit(
+            r#"<testsuites><testsuite name="pkg::props"><testcase classname="pkg::props" name="m::t"><failure message="thread 'm::t' panicked">thread 'm::t' panicked at tests/props.rs:5:1:
+Test aborted: Too many global rejects
+	successes: 0
+	global rejects: 1024</failure></testcase></testsuite></testsuites>"#,
+        )
+        .expect("parses");
+        let r = parse_check_ref("pkg::props m::t").expect("ref");
+        match outcome_of(&aborted, &r, Count::Cases(Budget(256)), Seed(1), WitnessPolicy::Full) {
+            CheckOutcome::Errored { reason } => {
+                assert!(reason.contains("m::t") && reason.contains("Too many global rejects"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let failing = parse_junit(
+            r#"<testsuites><testsuite name="pkg::props"><testcase classname="pkg::props" name="m::t"><failure message="thread 'm::t' panicked">Test failed: assertion failed at tests/props.rs:9.
+minimal failing input: x = 10
+	successes: 1</failure></testcase></testsuite></testsuites>"#,
+        )
+        .expect("parses");
+        match outcome_of(&failing, &r, Count::Cases(Budget(256)), Seed(1), WitnessPolicy::Full) {
+            CheckOutcome::Counterexample { witness: Witness::Full(w), .. } => assert!(w.contains("x = 10"), "{w}"),
             other => panic!("{other:?}"),
         }
     }

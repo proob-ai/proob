@@ -600,6 +600,69 @@ fn a_test_runs_the_count_it_asks_for_and_never_fewer_than_the_minimum() {
     assert!(matches!(failed, CheckOutcome::Counterexample { count: Count::NoCases, .. }), "{failed:?}");
 }
 
+const ASSUME_CASES: &str = r#"
+use proptest::prelude::*;
+
+proptest! {
+    // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHA
+    #[test]
+    fn too_many_global_rejects(x in 0..100u32) {
+        prop_assume!(false);
+        prop_assert!(x < 100);
+    }
+
+    // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHB
+    #[test]
+    fn too_many_local_rejects(x in (0..100u32).prop_filter("impossible", |_| false)) {
+        prop_assert!(x < 100);
+    }
+
+    // proob:01K8V5NQ4A0F3R7Y2M9D6P1XHD
+    #[test]
+    fn assume_then_real_failure(x in 0..100u32) {
+        prop_assume!(x > 0);
+        prop_assert!(x < 10);
+    }
+}
+"#;
+
+#[test]
+fn proptest_generator_rejects_are_errored_not_counterexamples() {
+    let copy = copy_fixture();
+    edit(copy.path(), "tests/props.rs", |_| ASSUME_CASES.to_string());
+    std::fs::remove_file(copy.path().join("tests/vacuous.rs")).expect("its token is bound here");
+    let check = |id: &str| {
+        adapter()
+            .check(copy.path(), &binding(copy.path(), id), Cases::Exactly(Budget(32)), Seed(7))
+            .expect("check runs")
+            .outcome
+    };
+
+    match check(A) {
+        CheckOutcome::Errored { reason } => {
+            assert!(
+                reason.contains("too_many_global_rejects") && reason.contains("Too many global rejects"),
+                "{reason}"
+            );
+        }
+        other => panic!("prop_assume!(false) must be Errored, got {other:?}"),
+    }
+
+    match check(B) {
+        CheckOutcome::Errored { reason } => {
+            assert!(reason.contains("too_many_local_rejects") && reason.contains("Too many local rejects"), "{reason}");
+        }
+        other => panic!("prop_filter rejecting all inputs must be Errored, got {other:?}"),
+    }
+
+    match check(D) {
+        CheckOutcome::Counterexample { witness: Witness::Full(text), .. } => {
+            assert!(text.contains("x = 10"), "{text}");
+        }
+        other => panic!("valid input failing prop_assert! must remain Counterexample, got {other:?}"),
+    }
+}
+
 /// The one mutation run of this suite: around twenty seconds on a laptop
 /// (a cold build of the fixture copy, then five mutants of src/parity.rs).
 #[test]

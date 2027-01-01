@@ -14,7 +14,7 @@ use crate::python::hypothesis::{
 use crate::python::tools::{Need, Resolution, resolve};
 use crate::python::{CheckRef, PythonAdapter, last, parse_check_ref};
 use crate::{
-    AdapterError, Binding, Budget, Cases, Check, CheckOutcome, Count, Seed, ToolVersions, Witness, WitnessPolicy,
+    AdapterError, Binding, Budget, Cases, Check, CheckOutcome, Count, Seed, ToolVersions, Witness, WitnessPolicy, cap,
     exit_text,
 };
 use proob_facts::evidence::SKIPPED;
@@ -190,16 +190,23 @@ pub fn outcome_of(
     records: &[Ran],
 ) -> CheckOutcome {
     let cases = report.cases_of(&classname(&r.file), r.function.as_str());
-    let failed = cases.iter().find_map(|c| match &c.status {
-        CaseStatus::Failed { message, body } => Some((c, message, body)),
-        _ => None,
-    });
+    let mut counterexample = None;
+    let mut gave_up = None;
+    for c in &cases {
+        if let CaseStatus::Failed { message, body } = &c.status {
+            match hypothesis::gave_up(message, body) {
+                None if counterexample.is_none() => counterexample = Some((c, message, body)),
+                Some(why) if gave_up.is_none() => gave_up = Some((c, why)),
+                _ => {}
+            }
+        }
+    }
     let errored = cases.iter().find_map(|c| match &c.status {
         CaseStatus::Errored { message, body } => Some((c, message, body)),
         _ => None,
     });
     let skipped = cases.iter().find(|c| c.status == CaseStatus::Skipped);
-    match (cases.first(), failed, errored, skipped) {
+    match (cases.first(), counterexample, gave_up, errored, skipped) {
         (None, ..) => CheckOutcome::Errored { reason: not_found(report, r, out) },
         (_, Some((case, message, body)), ..) => CheckOutcome::Counterexample {
             witness: Witness::new(policy, &named(case, r, hypothesis::witness_text(message, body))),
@@ -211,20 +218,23 @@ pub fn outcome_of(
                 .map_or(Count::Unread, |n| Count::Cases(Budget(n))),
             replay: seed,
         },
-        (_, None, Some((case, message, body)), _) => CheckOutcome::Errored {
+        (_, None, Some((case, why)), ..) => CheckOutcome::Errored {
+            reason: format!("bound test `{}` has no result: {}", node_of(case, r), cap(&why, TAIL)),
+        },
+        (_, None, None, Some((case, message, body)), _) => CheckOutcome::Errored {
             reason: format!(
                 "bound test `{}` could not run (a fixture, setup or teardown error, not a counterexample): {}",
                 node_of(case, r),
                 last(&hypothesis::witness_text(message, body), TAIL)
             ),
         },
-        (_, None, None, Some(case)) => CheckOutcome::Errored {
+        (_, None, None, None, Some(case)) => CheckOutcome::Errored {
             reason: format!(
                 "{SKIPPED}; bound test `{}` was skipped by pytest: run it where nothing is skipped, or remove the skip",
                 node_of(case, r)
             ),
         },
-        (Some(_), None, None, None) => cases
+        (Some(_), None, None, None, None) => cases
             .iter()
             .map(|c| examples_run(&node_of(c, r), records.iter().filter(|x| x.name == c.name), budget))
             .try_fold(Budget(u32::MAX), |fewest, ran| ran.map(|n| fewest.min(n)))
@@ -454,6 +464,37 @@ mod tests {
                 assert!(reason.contains("could not run") && reason.contains("ConnectionError"), "{reason}")
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn hypothesis_gave_up_is_errored_unless_another_parametrization_found_a_counterexample() {
+        let r = crate::python::parse_check_ref("tests/test_x.py::test_x").expect("ref");
+        let out = Output { code: Some(1), stdout: Vec::new(), stderr: Vec::new() };
+
+        let gave_up_only = proob_facts::parsers::junit::parse_junit(
+            r#"<testsuite><testcase classname="tests.test_x" name="test_x"><failure message="hypothesis.errors.Unsatisfiable: Unable to satisfy assumptions of test_x.">E   hypothesis.errors.Unsatisfiable: Unable to satisfy assumptions of test_x.</failure></testcase></testsuite>"#,
+        )
+        .expect("parses");
+        match outcome_of(&gave_up_only, &r, Budget(256), Seed(1), WitnessPolicy::Full, &out, &[]) {
+            CheckOutcome::Errored { reason } => {
+                assert!(reason.contains("tests/test_x.py::test_x") && reason.contains("Unsatisfiable"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let mixed = proob_facts::parsers::junit::parse_junit(
+            r#"<testsuite>
+                <testcase classname="tests.test_x" name="test_x[0]"><failure message="hypothesis.errors.Unsatisfiable: Unable to satisfy assumptions.">E   hypothesis.errors.Unsatisfiable: Unable to satisfy assumptions.</failure></testcase>
+                <testcase classname="tests.test_x" name="test_x[1]"><failure message="assert 10 &lt; 10&#10;Failing test case: test_x(&#10;    x=10,&#10;)">E   assert 10 &lt; 10</failure></testcase>
+            </testsuite>"#,
+        )
+        .expect("parses");
+        match outcome_of(&mixed, &r, Budget(256), Seed(1), WitnessPolicy::Full, &out, &[]) {
+            CheckOutcome::Counterexample { witness: Witness::Full(w), .. } => {
+                assert!(w.contains("tests/test_x.py::test_x[1]") && w.contains("x=10"), "{w}")
+            }
+            other => panic!("real counterexample in another parametrization must win: {other:?}"),
         }
     }
 
