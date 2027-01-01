@@ -254,19 +254,24 @@ fn long_race(error: &str) -> String {
 }
 
 #[test]
-fn a_violation_trace_past_the_witness_cap_keeps_the_first_and_last_states_and_counts_the_rest() {
-    let CheckOutcome::Violation { trace } =
-        outcome(classify(&long_race("Error: Invariant Inv is violated."), ""), Some(12), "Inv")
-    else {
-        panic!()
-    };
-    assert!(trace.len() <= WITNESS_CAP, "{} bytes", trace.len());
-    assert!(trace.starts_with("Invariant Inv is violated.\nState 1: <Step"), "{trace}");
-    let shown = trace.lines().filter(|l| l.starts_with("State ")).count();
-    let gap =
-        format!("… {} states left out (15 in all); TLC's raw output has the full trace\nState 15: <Step", 15 - shown);
-    assert!(trace.contains(&gap), "{trace}");
-    assert!(trace.ends_with("/\\ epoch = <<\"req15\", 15, 105>>"), "the last state whole: {trace}");
+fn a_violation_trace_past_the_witness_cap_keeps_the_first_state_and_the_steps_into_the_violation() {
+    for (error, what) in [
+        ("Error: Invariant Inv is violated.", "Invariant Inv is violated."),
+        ("Error: Action property Inv is violated.", "Property Inv is violated."),
+        ("Error: Temporal properties were violated.", "Temporal property Inv is violated."),
+    ] {
+        let CheckOutcome::Violation { trace } = outcome(classify(&long_race(error), ""), Some(12), "Inv") else {
+            panic!("{error}")
+        };
+        assert!(trace.len() <= WITNESS_CAP, "{} bytes", trace.len());
+        assert!(trace.starts_with(&format!("{what}\nState 1: <Step")), "{trace}");
+        let shown: Vec<&str> =
+            trace.lines().filter_map(|l| l.strip_prefix("State ")?.split_once(':')).map(|(n, _)| n).collect();
+        assert!(shown.ends_with(&["13", "14", "15"]), "the steps into the violation: {trace}");
+        let gap = format!("\n… {} states left out (15 in all)\nState {}: <Step", 15 - shown.len(), shown[1]);
+        assert!(trace.contains(&gap), "{trace}");
+        assert!(trace.ends_with("/\\ epoch = <<\"req15\", 15, 105>>"), "the last state whole: {trace}");
+    }
 }
 
 #[test]

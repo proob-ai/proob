@@ -106,6 +106,12 @@ version as a comment.
   example) now report `errored` (exit 2) instead of `counterexample` (exit 1),
   matching Go `rapid`. Genuine property failures with a failing input still
   report `counterexample`.
+- A TLC trace too long for the witness now keeps the steps that lead into the
+  violation: the first state, a line counting the states left out, and as many
+  of the last states as fit. It used to fill up from the start and keep only
+  the last state of the end, so the step that broke the rule was often missing.
+  It also no longer says that TLC's raw output has the full trace: proob does
+  not keep that output.
 - `proob run check` now says how to recover when a property's scope matches no
   tracked file: stage only intended new files, or correct the scope or ignore
   rule. It warns not to force-add an ignored file solely for proob.
