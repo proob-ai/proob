@@ -100,6 +100,12 @@ version as a comment.
 
 ### Fixed
 
+- Rust and Python generator aborts (`proptest`'s `Test aborted: ...` such as
+  too many global or local rejects from `prop_assume!` or `prop_filter`, and
+  Hypothesis's `FailedHealthCheck` and `Unsatisfiable` without a failing
+  example) now report `errored` (exit 2) instead of `counterexample` (exit 1),
+  matching Go `rapid`. Genuine property failures with a failing input still
+  report `counterexample`.
 - `proob run check` now says how to recover when a property's scope matches no
   tracked file: stage only intended new files, or correct the scope or ignore
   rule. It warns not to force-add an ignored file solely for proob.

@@ -970,3 +970,72 @@ fn run_all_never_passes_when_nothing_ran() {
     std::fs::remove_dir_all(r.repo.root().join("proob/properties")).expect("remove");
     refused(&["check", "--all"], "no check ran: there is no property");
 }
+
+#[test]
+fn run_check_reports_rust_proptest_rejects_as_errored_exit_2() {
+    let r = RustRepo::new();
+    r.repo.write(
+        "tests/props.rs",
+        &format!(
+            "use proptest::prelude::*;\n\nproptest! {{\n    // proob:{A}\n    #[test]\n    fn all_rejected(x in 0..100u32) {{ prop_assume!(false); prop_assert!(x < 100); }}\n\n    // proob:{B}\n    #[test]\n    fn assume_then_fail(x in 0..100u32) {{ prop_assume!(x > 0); prop_assert!(x < 10); }}\n}}\n"
+        ),
+    );
+
+    let rejected = run(r.proob().args(["run", "check", A, "--json", "--budget", "32", "--seed", "7"]));
+    assert_eq!(rejected.code, 2, "proptest abort must exit 2: {}{}", rejected.stdout, rejected.stderr);
+    let record = rejected.json();
+    assert_eq!(record["outcome"]["result"], "errored", "{record}");
+    assert!(record["outcome"]["reason"].as_str().unwrap_or("").contains("Too many global rejects"), "{record}");
+
+    let failing = run(r.proob().args(["run", "check", B, "--json", "--budget", "32", "--seed", "7"]));
+    assert_eq!(failing.code, 1, "genuine property failure must exit 1: {}{}", failing.stdout, failing.stderr);
+    let record = failing.json();
+    assert_eq!(record["outcome"]["result"], "counterexample", "{record}");
+    assert!(record["outcome"]["witness"].as_str().unwrap_or("").contains("x = 10"), "{record}");
+}
+
+#[test]
+fn run_check_reports_python_hypothesis_exhaustion_as_errored_exit_2() {
+    let py_fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/py-repo").canonicalize().expect("fixture");
+    let repo = TempRepo::new();
+    copy_tree(&py_fixture, repo.root());
+    repo.write(
+        "tests/test_props.py",
+        "from hypothesis import HealthCheck, assume, given, settings, strategies as st\n\n\
+         # proob:01K8V5NQ4A0F3R7Y2M9D6P1XPA\n\
+         @given(st.integers())\n\
+         def test_health_check_rejects(x):\n    assume(False)\n\n\
+         # proob:01K8V5NQ4A0F3R7Y2M9D6P1XPB\n\
+         @settings(suppress_health_check=[HealthCheck.filter_too_much])\n\
+         @given(st.integers())\n\
+         def test_unsatisfiable_rejects(x):\n    assume(False)\n\n\
+         # proob:01K8V5NQ4A0F3R7Y2M9D6P1XPD\n\
+         @given(st.integers(0, 100))\n\
+         def test_assume_then_fail(x):\n    assume(x > 0)\n    assert x < 10\n",
+    );
+    std::fs::remove_file(repo.root().join("tests/test_vacuous.py")).expect("token D moved");
+    repo.commit("hypothesis assume regression tests", NOW - 10 * DAY);
+
+    let run_py = |args: &[&str]| {
+        let mut cmd = repo.proob();
+        cmd.env("PATH", std::env::var_os("PATH").expect("PATH"));
+        run(cmd.args(args))
+    };
+
+    for (id, expected) in
+        [("01K8V5NQ4A0F3R7Y2M9D6P1XPA", "FailedHealthCheck"), ("01K8V5NQ4A0F3R7Y2M9D6P1XPB", "Unsatisfiable")]
+    {
+        let out = run_py(&["run", "check", id, "--json", "--budget", "32", "--seed", "7"]);
+        assert_eq!(out.code, 2, "{id} must exit 2: {}{}", out.stdout, out.stderr);
+        let record = out.json();
+        assert_eq!(record["outcome"]["result"], "errored", "{record}");
+        assert!(record["outcome"]["reason"].as_str().unwrap_or("").contains(expected), "{record}");
+    }
+
+    let out = run_py(&["run", "check", "01K8V5NQ4A0F3R7Y2M9D6P1XPD", "--json", "--budget", "64", "--seed", "7"]);
+    assert_eq!(out.code, 1, "genuine property failure must exit 1: {}{}", out.stdout, out.stderr);
+    let record = out.json();
+    assert_eq!(record["outcome"]["result"], "counterexample", "{record}");
+    assert!(record["outcome"]["witness"].as_str().unwrap_or("").contains("x=10"), "{record}");
+}
