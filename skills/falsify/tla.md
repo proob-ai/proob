@@ -141,8 +141,8 @@ repository.
 - `no_violation`: "model-checked locally over the constants in the cfg: unverified until the
   default-branch run". Name the constants. Never "holds", "verified", "proved", and never say
   the code is correct or conforms to the spec: TLC checked the spec, not the code.
-- `violation`: quote `outcome.trace` verbatim (the violated property and the trace's first and
-  last states), then say in one plain sentence what the trace does in the scoped code's terms.
+- `violation`: quote `outcome.trace` verbatim (the violated property and the trace's states;
+  a line counts any left out), then say in one plain sentence what the trace does in the scoped code's terms.
   Give the human exactly two exits: the design is wrong (fix the code, and the spec with it, so
   the action models what the code now does), or the statement is wrong (amend it as a new PR to
   the property file, which re-enters review). That ends the work on this property, not the run: touch neither the

@@ -228,30 +228,41 @@ fn detail_after(lines: &[&str], marker: &str) -> String {
 /// The error trace's states as text of at most `budget` bytes, so the
 /// caller's own cap never cuts it: every state when they fit, since the
 /// middle states are the interleaving that explains a race. Otherwise the
-/// last (violating) state whole, after the first states that fit in order
-/// and one line saying how many were left out.
+/// first state, one line saying how many were left out, and as many of the
+/// last states as fit: the steps into the violation are what explains it. A
+/// first state that does not fit beside the last is left out too.
 pub fn trace(states: &[String], budget: usize) -> String {
     let whole = states.join("\n");
+    // A lasso's closing `Back to state` line is a block of its own, but no state.
+    let all = states.iter().filter(|s| s.starts_with("State ")).count();
+    // That line and `Stuttering` show no values, so either stays with the state before it.
+    let joined = match states {
+        [head @ .., last, closing] if !closing.contains('\n') => [head, &[format!("{last}\n{closing}")]].concat(),
+        _ => states.to_vec(),
+    };
+    let states = joined.as_slice();
+    let least = gap(all, all).len() + 1 + states.last().map_or(0, String::len);
     match states {
         [] => "(TLC printed no trace)".to_string(),
         [only] => only.clone(),
         _ if whole.len() <= budget => whole,
         // shortcut: the last state alone does not fit, so print the first and
         // last as before and let the caller's cap cut it.
-        [first, .., last] if gap(states.len(), states.len()).len() + 1 + last.len() > budget => {
-            format!("{first}\n… ({} states in all)\n{last}", states.len())
-        }
-        [head @ .., last] => {
-            let room = budget - gap(states.len(), states.len()).len() - 1 - last.len();
-            let kept: Vec<&str> = head
+        [first, .., last] if least > budget => format!("{first}\n… ({all} states in all)\n{last}"),
+        [head @ .., _] => {
+            let room = budget - least;
+            let (opening, middle) = head.split_at(usize::from(head[0].len() < room));
+            let used = opening.iter().map(|s| s.len() + 1).sum::<usize>();
+            let kept = middle
                 .iter()
-                .scan(0, |used, s| {
+                .rev()
+                .scan(used, |used, s| {
                     *used += s.len() + 1;
-                    (*used <= room).then_some(s.as_str())
+                    (*used <= room).then_some(())
                 })
-                .collect();
-            let shown = kept.iter().map(|s| format!("{s}\n")).collect::<String>();
-            format!("{shown}{}\n{last}", gap(head.len() - kept.len(), states.len()))
+                .count();
+            let left_out = middle.len() - kept;
+            [opening, &[gap(left_out, all)], &states[opening.len() + left_out..]].concat().join("\n")
         }
     }
 }
@@ -259,7 +270,8 @@ pub fn trace(states: &[String], budget: usize) -> String {
 /// The line that stands for the states a budget left out; `gap(n, n)` is
 /// the longest it gets for an `n`-state trace.
 fn gap(left_out: usize, all: usize) -> String {
-    format!("… {left_out} states left out ({all} in all); TLC's raw output has the full trace")
+    let noun = if left_out == 1 { "state" } else { "states" };
+    format!("… {left_out} {noun} left out ({all} in all)")
 }
 
 fn states<'a>(lines: &[&'a str]) -> Vec<Vec<&'a str>> {
@@ -501,15 +513,65 @@ mod tests {
     }
 
     #[test]
-    fn a_trace_past_its_budget_keeps_the_first_states_that_fit_then_says_what_it_left_out_then_the_last() {
-        let race = steps(15);
-        let gap = "… 10 states left out (15 in all); TLC's raw output has the full trace";
-        let want = format!("{}\n{gap}\n{}", race[..4].join("\n"), race[14]);
-        // A budget one byte short of the fifth state.
-        let budget = want.len() + race[4].len();
-        let shown = trace(&race, budget);
-        assert_eq!(shown, want);
-        assert!(shown.len() <= budget);
+    fn a_trace_past_its_budget_keeps_the_first_state_and_the_steps_into_the_violation() {
+        let race = steps(10);
+        let want = format!("{}\n… 6 states left out (10 in all)\n{}", race[0], race[7..].join("\n"));
+        // A budget one byte short of the seventh state.
+        let budget = want.len() + race[6].len();
+        assert_eq!(trace(&race, budget), want);
+        assert_eq!(
+            trace(&race, want.len() + 1),
+            want,
+            "the least budget that holds it: `gap` is reserved at its longest"
+        );
+    }
+
+    #[test]
+    fn a_trace_one_state_past_its_budget_leaves_out_the_second() {
+        let race = steps(10);
+        let want = format!("{}\n… 1 state left out (10 in all)\n{}", race[0], race[2..].join("\n"));
+        let long = [&race[..1], &[format!("{}{}", race[1], "0".repeat(99))], &race[2..]].concat();
+        assert_eq!(trace(&long, want.len() + 2), want);
+    }
+
+    #[test]
+    fn a_first_state_too_big_for_the_budget_leaves_its_room_to_the_last_ones() {
+        let race = [vec![format!("State 1: <Init>\nx = {}", "0".repeat(500))], steps(4)[1..].to_vec()].concat();
+        let want = format!("… 2 states left out (4 in all)\n{}", race[2..].join("\n"));
+        assert_eq!(trace(&race, want.len() + 2), want);
+        let two = format!("… 1 state left out (2 in all)\n{}", race[1]);
+        assert_eq!(trace(&race[..2], two.len() + 2), two);
+    }
+
+    #[test]
+    fn a_lasso_past_its_budget_keeps_where_it_loops_and_does_not_count_that_line_as_a_state() {
+        let lasso = [steps(10), vec!["Back to state 3: <Step>".to_string()]].concat();
+        let want = format!("{}\n… 7 states left out (10 in all)\n{}", lasso[0], lasso[8..].join("\n"));
+        assert_eq!(trace(&lasso, want.len() + 2), want);
+    }
+
+    #[test]
+    fn a_closing_line_without_values_never_takes_the_place_of_the_last_state() {
+        let big = |i: usize| format!("State {i}: <Step>\nx = {}", "0".repeat(300));
+        for closing in ["State 4: Stuttering", "Back to state 2: <Step>"] {
+            let states = [big(1), big(2), big(3), closing.to_string()];
+            let all = if closing.starts_with("State ") { 4 } else { 3 };
+            let want = format!("… 2 states left out ({all} in all)\n{}\n{closing}", states[2]);
+            assert_eq!(trace(&states, 450), want);
+            assert_eq!(trace(&states[2..], 10), format!("{}\n{closing}", states[2]), "one state and its closing line");
+        }
+    }
+
+    #[test]
+    fn a_shortened_trace_never_passes_a_budget_its_last_state_fits() {
+        let race = steps(12);
+        let least = gap(race.len(), race.len()).len() + 1 + race[11].len();
+        for budget in least..all(&race).len() {
+            let shown = trace(&race, budget);
+            assert!(shown.len() <= budget && shown.ends_with(&race[11]), "{budget}: {shown}");
+            let left_out = race.len() - headers(&shown).len();
+            assert!(shown.contains(&gap(left_out, race.len())), "{budget}: {shown}");
+        }
     }
 
     #[test]
