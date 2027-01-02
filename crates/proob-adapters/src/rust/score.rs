@@ -368,6 +368,14 @@ mod tests {
         assert_eq!(mutants[0].file, "services/api/src/a.rs", "from the repository's root");
         assert_eq!((mutants[0].symbol.as_deref(), mutants[0].line), (Some("f"), Some(4)));
         assert_eq!(got.tally(), Some(Tally { killed: 1, survived: 2, unsampled: 2, ..Tally::default() }));
+
+        let forward = outcome(&["twice", "twice"], &[("twice", Ran::Caught), ("twice", Ran::Missed)], 1);
+        let reversed = outcome(&["twice", "twice"], &[("twice", Ran::Missed), ("twice", Ran::Caught)], 1);
+        let ScoreOutcome::Scored { mutants } = &reversed else { panic!("{reversed:?}") };
+        let seen: Vec<MutantStatus> = mutants.iter().map(|m| m.status).collect();
+        assert_eq!(seen, [Survived, Killed]);
+        assert_eq!(reversed.tally(), Some(Tally { killed: 1, survived: 1, ..Tally::default() }));
+        assert_eq!(reversed.tally(), forward.tally());
     }
 
     #[test]

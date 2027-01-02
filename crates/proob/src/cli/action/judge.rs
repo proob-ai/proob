@@ -27,8 +27,7 @@ use crate::cli::render::{markdown, summary_line};
 use crate::cli::report::{Mode as ReportMode, Report, Row};
 use crate::cli::vocab;
 use crate::cli::workspace::Workspace;
-use crate::cli::{Common, Exit, base_config, check_report, load, status_report};
-use proob_core::types::PropertyId;
+use crate::cli::{Common, Exit, base_config, check_report, check_results_by_id, load, status_report};
 use proob_effects::git::{Git, Repo};
 use proob_facts::evidence::{EvidenceRecord, OutcomeRecord, RECORDS_FILE};
 use proob_facts::hex;
@@ -36,7 +35,6 @@ use proob_facts::paths::{EVIDENCE_DIR, EVIDENCE_WORKFLOW, RESULTS_DIR};
 use proob_facts::results::{MANIFEST_FILE, Manifest, RESULTS_FILE, RunResultRecord, parse_manifest, parse_results};
 use proob_facts::ulid;
 use serde::Serialize;
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -132,14 +130,6 @@ fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
-/// Records by property, the last line per id winning, as `check --results` reads them.
-fn by_id(records: Vec<RunResultRecord>) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError> {
-    records
-        .into_iter()
-        .map(|r| ulid::decode(&r.id).map(|id| (id, r)).map_err(|e| CliError::invalid(RESULTS_FILE, format!("id: {e}"))))
-        .collect()
-}
-
 // ---------------------------------------------------------------------------
 // Check mode
 // ---------------------------------------------------------------------------
@@ -167,7 +157,7 @@ fn judge_check(
         return nothing(common, env, Mode::Check);
     }
     let loaded = load(common)?;
-    let records = by_id(own.records)?;
+    let records = check_results_by_id(own.records.into_iter().map(|r| (None, r)), RESULTS_FILE)?;
     let mut report = check_report(common, &loaded, &base, &env.sha, Some(&records), Some(pr.number))?;
     report.notes.extend(own.notes);
     report.notes.extend(skipped_notes(&own.manifest));

@@ -37,6 +37,7 @@ use proob_effects::gather::{GlobSet, glob_set};
 use proob_effects::git::{Git, Repo};
 use proob_facts::config::Config;
 use proob_facts::date::SECS_PER_DAY;
+use proob_facts::evidence::EvidenceKind;
 use proob_facts::paths::{CONFIG, PROOB_DIR, PROPERTIES_DIR};
 use proob_facts::results::{RunResultRecord, parse_results};
 use proob_facts::trace::SUFFIX;
@@ -521,23 +522,44 @@ fn cmd_status(common: &Common, base: Option<&str>, summary: bool) -> Result<Exit
     Ok(Exit::Pass)
 }
 
+/// Check results by property id, the last check line per id winning. Scores
+/// are left out: a score measures test strength, not whether the check passed,
+/// so it must neither overwrite a check result nor stand in for a missing one.
+pub(crate) fn check_results_by_id<I>(records: I, label: &str) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError>
+where
+    I: IntoIterator<Item = (Option<usize>, RunResultRecord)>,
+{
+    let mut by_id = BTreeMap::new();
+    for (line, record) in records {
+        let id = ulid::decode(&record.id).map_err(|e| match line {
+            Some(n) => CliError::invalid(label, format!("line {n}: id: {e}")),
+            None => CliError::invalid(label, format!("id: {e}")),
+        })?;
+        if record.kind == EvidenceKind::Score {
+            continue;
+        }
+        by_id.insert(id, record);
+    }
+    Ok(by_id)
+}
+
 /// `results.jsonl` by property id; a malformed line names its number. A result
 /// that names another commit than `head` is left out, as the Action does: a
 /// shadow's result on uncommitted changes names a commit only the shadow has.
 fn load_results(path: &std::path::Path, head: &str) -> Result<BTreeMap<PropertyId, RunResultRecord>, CliError> {
     let label = path.display().to_string();
     let text = std::fs::read_to_string(path).map_err(|e| CliError::failed(format!("cannot read {label}: {e}")))?;
-    let mut by_id = BTreeMap::new();
+    let mut own = Vec::new();
     for (line, parsed) in parse_results(&text) {
         let record = parsed.map_err(|e| CliError::invalid(&label, format!("line {line}: {e}")))?;
-        let id = ulid::decode(&record.id).map_err(|e| CliError::invalid(&label, format!("line {line}: id: {e}")))?;
         if record.head_sha.as_deref().is_some_and(|sha| sha != head) {
+            ulid::decode(&record.id).map_err(|e| CliError::invalid(&label, format!("line {line}: id: {e}")))?;
             eprintln!("proob: {label}: line {line}: the result for {} names another commit and was ignored", record.id);
             continue;
         }
-        by_id.insert(id, record);
+        own.push((Some(line), record));
     }
-    Ok(by_id)
+    check_results_by_id(own, &label)
 }
 
 /// The base ref's `proob/config.toml`, the candidate that governs a check;

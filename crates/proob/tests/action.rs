@@ -863,6 +863,93 @@ fn parity_the_judge_and_the_cli_print_the_same_json_from_the_same_inputs() {
     assert_eq!(judge, check);
 }
 
+#[test]
+fn score_records_do_not_overwrite_check_results_in_either_order() {
+    let score_outcome = json!({ "result": "scored", "killed": 5, "survived": 0, "timeout": 0, "unviable": 0 });
+    let fail_outcome = json!({ "result": "counterexample", "witness": "f(0)" });
+    let j_outcome = json!({ "result": "verified", "rlimit": 10 });
+
+    for score_last in [true, false] {
+        let k = with_code_pr();
+        let a_hashes = hashes_of(&k.c.repo, &k.c.fixture, PROP_A);
+        let j_hashes = hashes_of(&k.c.repo, &k.c.fixture, PROP_J);
+        let check_a = result_line(PROP_A, "check", &a_hashes, fail_outcome.clone());
+        let score_a = result_line(PROP_A, "score", &a_hashes, score_outcome.clone());
+        let check_j = result_line(PROP_J, "proof", &j_hashes, j_outcome.clone());
+        let lines = if score_last {
+            format!("{check_a}\n{score_a}\n{check_j}\n")
+        } else {
+            format!("{score_a}\n{check_a}\n{check_j}\n")
+        };
+        write_artifact(
+            &k.c.repo,
+            &manifest(
+                RUN_ID,
+                &k.c4,
+                "check",
+                "pull_request",
+                &[(PROP_A, "check", "counterexample"), (PROP_J, "check", "verified")],
+            ),
+            &lines,
+        );
+        let actions = Actions::pull_request(8, &k.c.c2, &k.c4, RUN_ID);
+        let results = results_dir(&k.c.repo).join("results.jsonl");
+        let mut cli = k.c.proob();
+        cli.args(["check", "--base", &k.c.c2, "--head", &k.c4, "--pr", "8", "--results"]).arg(&results).arg("--json");
+        let check = run(&mut cli);
+        let judge = action(actions.apply(k.c.proob().arg("--json")), "check", "judge");
+        let label = if score_last { "[check=counterexample, score]" } else { "[score, check=counterexample]" };
+        assert_eq!(check.code, 1, "{label} cli check: {}\n{}", check.stdout, check.stderr);
+        assert_eq!(judge.code, 1, "{label} action judge: {}\n{}", judge.stdout, judge.stderr);
+        let check_json = check.json();
+        let judge_json = judge.json();
+        assert_eq!(judge_json, check_json, "{label}: judge and cli must agree");
+        let rows = rows_by_id(&judge_json);
+        assert_eq!(rows[PROP_A]["outcome"], "block", "{label}: {}", rows[PROP_A]);
+        assert_eq!(rows[PROP_A]["verdict"]["word"], "broken", "{label}: {}", rows[PROP_A]);
+        assert_eq!(rows[PROP_A]["verdict"]["why"]["source"], "this_pr", "{label}: {}", rows[PROP_A]);
+        assert_eq!(rows[PROP_A]["this_pr"], "counterexample", "{label}: {}", rows[PROP_A]);
+    }
+}
+
+#[test]
+fn a_standalone_score_record_does_not_satisfy_a_missing_check_result() {
+    let k = with_code_pr();
+    let a_hashes = hashes_of(&k.c.repo, &k.c.fixture, PROP_A);
+    let j_hashes = hashes_of(&k.c.repo, &k.c.fixture, PROP_J);
+    let score_a = result_line(
+        PROP_A,
+        "score",
+        &a_hashes,
+        json!({ "result": "scored", "killed": 5, "survived": 0, "timeout": 0, "unviable": 0 }),
+    );
+    let check_j = result_line(PROP_J, "proof", &j_hashes, json!({ "result": "verified", "rlimit": 10 }));
+    let lines = format!("{score_a}\n{check_j}\n");
+    write_artifact(
+        &k.c.repo,
+        &manifest(RUN_ID, &k.c4, "check", "pull_request", &[(PROP_J, "check", "verified")]),
+        &lines,
+    );
+    let actions = Actions::pull_request(8, &k.c.c2, &k.c4, RUN_ID);
+    let results = results_dir(&k.c.repo).join("results.jsonl");
+    let mut cli = k.c.proob();
+    cli.args(["check", "--base", &k.c.c2, "--head", &k.c4, "--pr", "8", "--results"]).arg(&results).arg("--json");
+    let check = run(&mut cli);
+    let judge = action(actions.apply(k.c.proob().arg("--json")), "check", "judge");
+    assert_eq!(check.code, 1, "cli check: {}\n{}", check.stdout, check.stderr);
+    assert_eq!(judge.code, 1, "action judge: {}\n{}", judge.stdout, judge.stderr);
+    let check_json = check.json();
+    let judge_json = judge.json();
+    assert_eq!(judge_json, check_json, "judge and cli must agree");
+    let rows = rows_by_id(&judge_json);
+    assert_eq!(rows[PROP_A]["outcome"], "block", "{}", rows[PROP_A]);
+    assert_eq!(rows[PROP_A]["verdict"]["word"], "broken", "{}", rows[PROP_A]);
+    assert_eq!(rows[PROP_A]["verdict"]["why"]["kind"], "runner_errored", "{}", rows[PROP_A]);
+    assert_eq!(rows[PROP_A]["this_pr"], "not run", "{}", rows[PROP_A]);
+    let notes = judge_json["notes"].to_string();
+    assert!(notes.contains("1 affected check left no result") && notes.contains("A holds"), "{notes}");
+}
+
 // ---------------------------------------------------------------------------
 // The Rust fixture: real adapter runs in execute, none in judge
 // ---------------------------------------------------------------------------
