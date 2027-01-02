@@ -119,6 +119,9 @@ version as a comment.
 
 ### Fixed
 
+- A score recorded after a failing check no longer hides the failure in
+  `proob check --results` and the gate, and a score alone no longer counts as
+  the missing check result.
 - Rust and Python generator aborts (`proptest`'s `Test aborted: ...` such as
   too many global or local rejects from `prop_assume!` or `prop_filter`, and
   Hypothesis's `FailedHealthCheck` and `Unsatisfiable` without a failing
